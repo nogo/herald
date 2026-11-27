@@ -84,12 +84,10 @@ deploy directory can read that stack's secrets.
 
 ### Status page
 
-- **HTTP Basic Auth** with constant-time comparison of both username and password (`crypto/subtle`)
-- An empty/unset status password disables the page entirely (no blank-password bypass)
-- **Rate limited per client IP**, counted only on failed attempts: 6 failures/minute with burst of 5
+- `GET /` is a **public, unauthenticated** availability page
+- It shows only stacks that opt in with `availability.public`: name, up/degraded/down, uptime and day bars
+- It carries no domain, repo, ref, commit, preview, webhook or path information; that lives in the CLI (`herald status`, `herald doctor`)
 - Error responses never expose Docker internals
-- Behind Caddy TLS — credentials encrypted in transit
-- **Recommendation**: Use a strong, random password (`openssl rand -base64 32`)
 
 ### Health endpoint
 
