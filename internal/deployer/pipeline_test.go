@@ -47,7 +47,8 @@ func newPipelineEnv(t *testing.T) *pipelineEnv {
 // installPipelineFakes puts fake docker and git binaries at the front of PATH.
 //
 // docker appends its arguments to logPath, one call per line. A call containing
-// " up " fails when HERALD_TEST_DOCKER_FAIL_UP=1, and blocks until the file named
+// " config " prints HERALD_TEST_COMPOSE_CONFIG, or an empty compose model when
+// that is unset. A call containing " up " fails when HERALD_TEST_DOCKER_FAIL_UP=1, and blocks until the file named
 // by HERALD_TEST_DOCKER_GATE exists when that variable is set.
 //
 // git creates the destination with a one-service compose.yml on clone, prints
@@ -58,6 +59,13 @@ func installPipelineFakes(t *testing.T, logPath string) {
 	docker := fmt.Sprintf(`#!/bin/sh
 echo "$*" >> %q
 case " $* " in
+*" config "*)
+	if [ -n "$HERALD_TEST_COMPOSE_CONFIG" ]; then
+		echo "$HERALD_TEST_COMPOSE_CONFIG"
+	else
+		echo '{"services":{}}'
+	fi
+	;;
 *" up "*)
 	if [ "$HERALD_TEST_DOCKER_FAIL_UP" = "1" ]; then
 		echo fake compose up failure >&2
@@ -195,6 +203,30 @@ func TestDeploy_RepoStack(t *testing.T) {
 	}
 	if (Instance{Dir: dir}).ConfigDrifted(stack) {
 		t.Error("ConfigDrifted = true right after a deploy")
+	}
+}
+
+// A compose file from an app repo that reaches the host stops the deploy before
+// compose up. The check renders the app's file without Herald's override, so
+// host access granted in config.yml is not refused.
+func TestDeploy_RefusesHostAccessFromAppRepo(t *testing.T) {
+	e := newPipelineEnv(t)
+	t.Setenv("HERALD_TEST_COMPOSE_CONFIG", `{"services":{"web":{"privileged":true}}}`)
+	d := e.deployer(map[string]config.Stack{"app": {Repo: "acme/app", Branch: "main", Compose: "compose.yml", Domain: "app.example.com"}})
+
+	err := d.Deploy(context.Background(), "app", "")
+	if err == nil || !strings.Contains(err.Error(), "service web: privileged") {
+		t.Fatalf("Deploy error = %v, want a host access refusal", err)
+	}
+	if ups := e.composeUpCalls(t); len(ups) != 0 {
+		t.Errorf("compose up ran after the refusal: %q", ups)
+	}
+	log := readFile(t, e.dockerLog)
+	if !strings.Contains(log, " config --format json --no-env-resolution") {
+		t.Fatalf("no compose config call in docker log:\n%s", log)
+	}
+	if strings.Contains(log, "compose.override.yml config") {
+		t.Errorf("compose config included the override:\n%s", log)
 	}
 }
 

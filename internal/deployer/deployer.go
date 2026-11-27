@@ -246,6 +246,7 @@ func (d *Deployer) Deploy(ctx context.Context, stackName, ref string) error {
 		Port:           stack.Port,
 		Upstream:       stack.Upstream,
 		InlineOverride: stack.Override,
+		FromAppRepo:    stack.Repo != "",
 	}, d.Logger, u)
 	if deployErr != nil {
 		return deployErr

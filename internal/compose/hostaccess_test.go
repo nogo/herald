@@ -1,0 +1,85 @@
+package compose
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestCheckHostAccess(t *testing.T) {
+	repo := t.TempDir()
+	// A committed symlink that points out of the repo.
+	if err := os.Symlink("/", filepath.Join(repo, "escape")); err != nil {
+		t.Fatal(err)
+	}
+	// $REPO stands for the repo dir, as compose prints absolute paths.
+	cases := []struct {
+		name  string
+		model string
+		want  string // substring of the error; "" means allowed
+	}{
+		{"plain service", `{"services":{"app":{"image":"x"}}}`, ""},
+		{"repo contents", `{"services":{"app":{
+			"volumes":[{"type":"bind","source":"$REPO"},{"type":"bind","source":"$REPO/data/new"},
+				{"type":"volume","source":"db"},{"type":"tmpfs"}],
+			"env_file":[{"path":"$REPO/.env.app"}],
+			"build":{"context":"$REPO","dockerfile":"Dockerfile","additional_contexts":{"img":"docker-image://alpine"}},
+			"network_mode":"service:db","ipc":"private"}},
+			"volumes":{"db":{}},
+			"secrets":{"s":{"file":"$REPO/secret.txt"}}}`, ""},
+		{"git build context", `{"services":{"app":{"build":{"context":"https://github.com/a/b.git"}}}}`, ""},
+		{"privileged", `{"services":{"app":{"privileged":true}}}`, "service app: privileged"},
+		{"cap_add", `{"services":{"app":{"cap_add":["SYS_ADMIN"]}}}`, "cap_add [SYS_ADMIN]"},
+		{"devices", `{"services":{"app":{"devices":[{"source":"/dev/sda"}]}}}`, "devices"},
+		{"security_opt", `{"services":{"app":{"security_opt":["apparmor=unconfined"]}}}`, "security_opt"},
+		{"host network", `{"services":{"app":{"network_mode":"host"}}}`, `network_mode "host"`},
+		{"other container network", `{"services":{"app":{"network_mode":"container:herald-prod-app-1"}}}`, "network_mode"},
+		{"host pid", `{"services":{"app":{"pid":"host"}}}`, `pid "host"`},
+		{"host ipc", `{"services":{"app":{"ipc":"host"}}}`, `ipc "host"`},
+		{"host userns", `{"services":{"app":{"userns_mode":"host"}}}`, "userns_mode"},
+		{"root bind mount", `{"services":{"app":{"volumes":[{"type":"bind","source":"/"}]}}}`, `bind mount "/" is outside`},
+		{"docker socket", `{"services":{"app":{"volumes":[{"type":"bind","source":"/var/run/docker.sock"}]}}}`, "outside the repo"},
+		{"parent dir bind", `{"services":{"app":{"volumes":[{"type":"bind","source":"$REPO/../other"}]}}}`, "outside the repo"},
+		{"bind through symlink", `{"services":{"app":{"volumes":[{"type":"bind","source":"$REPO/escape/etc"}]}}}`, "outside the repo"},
+		{"npipe volume", `{"services":{"app":{"volumes":[{"type":"npipe","source":"x"}]}}}`, `volume type "npipe"`},
+		{"another stack's env_file", `{"services":{"app":{"env_file":[{"path":"$REPO/../../prod/.env"}]}}}`, "env_file"},
+		{"build context outside", `{"services":{"app":{"build":{"context":"/etc"}}}}`, "build context"},
+		{"dockerfile outside", `{"services":{"app":{"build":{"context":"$REPO","dockerfile":"/etc/herald/x"}}}}`, "dockerfile"},
+		{"additional context outside", `{"services":{"app":{"build":{"context":"$REPO","additional_contexts":{"h":"/"}}}}}`, "additional_context"},
+		{"volume device", `{"volumes":{"v":{"driver_opts":{"type":"none","o":"bind","device":"/"}}}}`, "volume v device"},
+		{"secret file outside", `{"secrets":{"s":{"file":"/etc/herald/age.key"}}}`, "secret s file"},
+		{"config file outside", `{"configs":{"c":{"file":"/etc/passwd"}}}`, "config c file"},
+		{"secret from herald env", `{"secrets":{"s":{"environment":"GITHUB_TOKEN"}}}`, "reads environment variable"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			model := strings.ReplaceAll(tc.model, "$REPO", repo)
+			err := CheckHostAccess([]byte(model), repo)
+			if tc.want == "" {
+				if err != nil {
+					t.Fatalf("want allowed, got %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("got %v, want error containing %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// A compose file with several problems reports all of them, so the operator
+// fixes them in one round instead of one per failed deploy.
+func TestCheckHostAccess_ReportsEveryProblem(t *testing.T) {
+	model := `{"services":{"app":{"privileged":true,"pid":"host","volumes":[{"type":"bind","source":"/"}]}}}`
+	err := CheckHostAccess([]byte(model), t.TempDir())
+	if err == nil {
+		t.Fatal("want error")
+	}
+	for _, want := range []string{"privileged", "pid", "bind mount"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not mention %q", err, want)
+		}
+	}
+}

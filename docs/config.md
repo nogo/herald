@@ -224,6 +224,8 @@ At deploy time herald reads this file, then overlays all `type: env` secrets on 
 
 Raw YAML merged into the generated compose override. Use this to reach services that herald doesn't inject automatically (workers, migration runners, etc.).
 
+This is also the only place to grant host access. Herald refuses a repo stack or preview whose own compose file reaches the host: `privileged`, `cap_add`, `devices`, host `network_mode` or `pid`, or a bind mount or `env_file` outside the repo. Whoever can push to the app repo controls that file. Put such keys here instead, in the IaC repo. See [security.md](security.md).
+
 ```yaml
 override: |
   services:

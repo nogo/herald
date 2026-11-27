@@ -228,6 +228,7 @@ func (m *PreviewManager) Deploy(ctx context.Context, appName, branch, commit str
 		Service:        app.Service,
 		Port:           app.Port,
 		InlineOverride: app.Override,
+		FromAppRepo:    true,
 	}, m.Logger, nil)
 	if err != nil {
 		return fmt.Errorf("bringing up preview: %w", err)

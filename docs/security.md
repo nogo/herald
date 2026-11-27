@@ -28,10 +28,12 @@ The server repo (`config.yml`, compose files, deploy scripts) has the same effec
 App repos contain Dockerfiles and application code. Herald clones and builds them. Mitigations:
 
 - **Git hooks are disabled** (`core.hooksPath=/dev/null`) on all clone/fetch operations, preventing code execution during git operations
-- Apps run as unprivileged containers (unless the IaC repo compose override grants privileges)
-- Apps cannot access other apps' data or secrets unless explicitly configured
+- **Host access is refused.** Before `compose up`, herald renders the app's compose file with `docker compose config` and refuses the deploy if it reaches the host: `privileged`, `cap_add`, `devices`, `security_opt`, host or foreign `network_mode`/`pid`/`ipc`/`uts`/`userns_mode`/`cgroup`, or a bind mount, `env_file`, build context, volume device, secret or config file outside the repo (symlinks resolved). This covers production deploys of repo stacks and every preview. Path stacks live in the IaC repo and are not checked.
+- **Host access is granted only in the IaC repo**, through the stack's `override` in `config.yml`. The check runs on the app's file alone, so the override is not refused.
 
-A compromised app repo can run arbitrary code **inside its container** but cannot escape to the host (assuming no Docker vulnerabilities and no privileged compose overrides).
+A compromised app repo can run arbitrary code **inside its container** but cannot reach the host through its compose file (assuming no Docker vulnerabilities).
+
+**Not covered:** an app's compose file can still join a Docker network that another stack uses (for example another stack's `-internal` network, declared `external`), or set Caddy labels that claim another domain. Treat push access to an app repo as access to the other stacks' networks.
 
 ## Credential Handling
 

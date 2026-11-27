@@ -201,7 +201,7 @@ func makeTestOverrideData(t *testing.T, dir, composeFile, inlineOverride string)
 func installFakeDocker(t *testing.T) {
 	t.Helper()
 	bin := t.TempDir()
-	script := "#!/bin/sh\nif [ -n \"$HERALD_TEST_DOCKER_LOG\" ]; then echo \"$*\" >> \"$HERALD_TEST_DOCKER_LOG\"; fi\nif [ \"$HERALD_TEST_DOCKER_FAIL\" = \"1\" ]; then\n\techo fake docker failure >&2\n\texit 1\nfi\nexit 0\n"
+	script := "#!/bin/sh\nif [ -n \"$HERALD_TEST_DOCKER_LOG\" ]; then echo \"$*\" >> \"$HERALD_TEST_DOCKER_LOG\"; fi\nif [ \"$HERALD_TEST_DOCKER_FAIL\" = \"1\" ]; then\n\techo fake docker failure >&2\n\texit 1\nfi\ncase \" $* \" in *\" config \"*) echo '{\"services\":{}}' ;; esac\nexit 0\n"
 	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte(script), 0755); err != nil {
 		t.Fatal(err)
 	}
@@ -250,6 +250,9 @@ if [ "$HERALD_TEST_DOCKER_FAIL" = "1" ]; then
 	exit 1
 fi
 case " $* " in
+*" config "*)
+	echo '{"services":{}}'
+	;;
 *" up "*)
 	: > %q
 	while [ ! -f %q ]; do

@@ -2,12 +2,16 @@ package deployer
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 
 	"github.com/nogo/herald/internal/caddy"
+	"github.com/nogo/herald/internal/compose"
 	"github.com/nogo/herald/internal/runner"
 	"github.com/nogo/herald/internal/ui"
 )
@@ -23,6 +27,10 @@ type UpSpec struct {
 	Port           string            // explicit container port; empty to detect
 	Upstream       string            // fixed host:port or ip:port instead of the caddy network
 	InlineOverride string            // raw YAML deep-merged into the generated override
+	// FromAppRepo marks a compose file cloned from an app repo. Whoever can
+	// push there controls it, so Up refuses it if it reaches the host. Path
+	// stacks live in the IaC repo, which is trusted like root, and skip this.
+	FromAppRepo bool
 }
 
 // Up is the last stage every deploy shares, production or preview: it writes
@@ -32,6 +40,11 @@ type UpSpec struct {
 func Up(ctx context.Context, inst Instance, spec UpSpec, logger *slog.Logger, u ui.UI) error {
 	if u == nil {
 		u = ui.Nop()
+	}
+	if spec.FromAppRepo {
+		if err := runStep(u, "Host access check", func() error { return checkHostAccess(ctx, inst, spec.ComposeFile) }); err != nil {
+			return err
+		}
 	}
 	if err := runStep(u, "Compose override", func() error { return writeOverride(inst, spec) }); err != nil {
 		return err
@@ -84,6 +97,26 @@ func writeOverride(inst Instance, spec UpSpec) error {
 		return fmt.Errorf("writing override: %w", err)
 	}
 	return nil
+}
+
+// checkHostAccess renders the app's compose file the way compose up will read
+// it and refuses it if it reaches the host. Herald's override is left out on
+// purpose: it comes from config.yml and may grant host access.
+func checkHostAccess(ctx context.Context, inst Instance, composeFile string) error {
+	cctx := inst.composeContext(composeFile)
+	cctx.OverrideFile = ""
+	args := append(cctx.BaseArgs(), "config", "--format", "json", "--no-env-resolution")
+	cmd := exec.CommandContext(ctx, "docker", args...)
+	cmd.Dir = cctx.WorkDir
+	out, err := cmd.Output()
+	if err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			return fmt.Errorf("rendering compose config: %w: %s", err, strings.TrimSpace(string(exitErr.Stderr)))
+		}
+		return fmt.Errorf("rendering compose config: %w", err)
+	}
+	return compose.CheckHostAccess(out, inst.RepoDir())
 }
 
 // composeUp executes docker compose up -d --build --remove-orphans.
