@@ -22,6 +22,7 @@ import (
 // Store manages an age-encrypted secrets file.
 type Store struct {
 	keyPath     string // path to age.key
+	sealedPath  string // path to age.key.cred, the key sealed with systemd-creds
 	secretsPath string // path to secrets.age
 }
 
@@ -29,13 +30,18 @@ type Store struct {
 func NewStore(dataDir string) *Store {
 	return &Store{
 		keyPath:     filepath.Join(dataDir, "age.key"),
+		sealedPath:  filepath.Join(dataDir, sealedKeyFile),
 		secretsPath: filepath.Join(dataDir, "secrets.age"),
 	}
 }
 
 // Init generates the age key if it doesn't exist. If the key file has
-// wrong permissions it fixes them and logs a warning.
+// wrong permissions it fixes them and logs a warning. A sealed key counts as
+// existing: generating a new one beside it would orphan secrets.age.
 func (s *Store) Init() error {
+	if plaintext, sealed := s.KeyState(); !plaintext && sealed {
+		return nil
+	}
 	info, err := os.Stat(s.keyPath)
 	if err == nil {
 		if info.Mode().Perm() != 0600 {
@@ -72,9 +78,18 @@ func (s *Store) Init() error {
 	return nil
 }
 
+// loadIdentity reads the master key. A sealed key wins over a plaintext one:
+// once the operator sealed it, a failing decrypt is an error to see, not a
+// reason to quietly keep using the plaintext copy.
 func (s *Store) loadIdentity() (*age.X25519Identity, error) {
-	data, err := os.ReadFile(s.keyPath)
-	if err != nil {
+	var data []byte
+	var err error
+	if s.sealed() {
+		data, err = s.unseal(s.sealedPath)
+		if err != nil {
+			return nil, err
+		}
+	} else if data, err = os.ReadFile(s.keyPath); err != nil {
 		return nil, fmt.Errorf("reading age key %s: %w", s.keyPath, err)
 	}
 	identity, err := age.ParseX25519Identity(strings.TrimSpace(string(data)))
@@ -206,12 +221,16 @@ func (s *Store) SetIfAbsent(key, value string) (bool, error) {
 // the secrets store decrypts. It is read-only — unlike Init it does not fix
 // permissions — so it is safe for diagnosis. Returns nil when healthy.
 func (s *Store) HealthCheck() error {
-	info, err := os.Stat(s.keyPath)
+	path := s.keyPath
+	if s.sealed() {
+		path = s.sealedPath
+	}
+	info, err := os.Stat(path)
 	if err != nil {
-		return fmt.Errorf("age key %s: %w", s.keyPath, err)
+		return fmt.Errorf("age key %s: %w", path, err)
 	}
 	if info.Mode().Perm() != 0600 {
-		return fmt.Errorf("age key %s has insecure permissions %#o (want 0600)", s.keyPath, info.Mode().Perm())
+		return fmt.Errorf("age key %s has insecure permissions %#o (want 0600)", path, info.Mode().Perm())
 	}
 	if _, err := s.readSecrets(); err != nil {
 		return err

@@ -52,11 +52,20 @@ A compromised app repo can run arbitrary code **inside its container** but canno
 - Atomic writes with file locking prevent corruption
 - **Back up `age.key`** — if lost, all secrets are unrecoverable
 
+### Sealed master key
+
+`herald secret seal-key`, run as the herald user, encrypts `age.key` with `systemd-creds` into `age.key.cred` (systemd 256 or later). Herald then reads only the sealed key, and a failing decrypt is an error, never a fallback to the plaintext.
+
+- **Protects:** the data dir at rest. A disk image, a backup or a copy on another machine cannot decrypt `secrets.age`, because the credential is bound to this machine (TPM2 where present, else the host key) and to the herald user.
+- **Does not protect:** a running server. Whoever runs code as the herald user can still decrypt the key, as herald itself does.
+- **The offline backup is mandatory.** Herald never deletes `age.key`; back it up offline, then delete it (`shred -u`). Lose the machine or its TPM without that backup, and every secret is gone.
+
 ### File permissions
 
 | File | Mode | Contains |
 |------|------|----------|
 | `/etc/herald/age.key` | 0600 | Master encryption key |
+| `/etc/herald/age.key.cred` | 0600 | Master key sealed with systemd-creds |
 | `/etc/herald/secrets.age` | 0600 | Encrypted secrets |
 | `/etc/herald/environment` | 0600 | Systemd env vars |
 | `.env` files per app | 0600 | Resolved secrets for containers |

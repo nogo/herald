@@ -196,11 +196,45 @@ var secretDeleteCmd = &cobra.Command{
 	},
 }
 
+var secretSealKeyCmd = &cobra.Command{
+	Use:   "seal-key",
+	Short: "Seal the master age key with systemd-creds",
+	Long: `Encrypt age.key with systemd-creds into age.key.cred, scoped to this user
+and bound to this machine (TPM2 where present). Herald then reads the sealed
+key and ignores the plaintext one. Run it as the herald user:
+
+  sudo -iu herald herald secret seal-key
+
+Herald verifies the sealed key decrypts before it installs it, and never
+deletes age.key. Back it up offline first, then delete it yourself.`,
+	Args: cobra.NoArgs,
+	RunE: func(cmd *cobra.Command, args []string) error {
+		cmd.SilenceUsage = true
+		store := secrets.NewStore(dataDir)
+		plaintext, sealed := store.KeyState()
+		if !plaintext {
+			if sealed {
+				fmt.Fprintf(cmd.OutOrStdout(), "age key is already sealed: %s\n", store.SealedKeyPath())
+				return nil
+			}
+			return fmt.Errorf("no age key at %s; run herald init first", store.KeyPath())
+		}
+		if err := store.Seal(cmd.Context()); err != nil {
+			return err
+		}
+		w := cmd.OutOrStdout()
+		fmt.Fprintf(w, "sealed age key: %s (verified)\n", store.SealedKeyPath())
+		fmt.Fprintf(w, "Back up %s offline, then delete it: shred -u %s\n", store.KeyPath(), store.KeyPath())
+		fmt.Fprintln(w, "Without that backup, losing this machine or its TPM loses every secret.")
+		return nil
+	},
+}
+
 func init() {
 	secretSetCmd.Flags().String("generate", "", "Generate a random value: base64, hex, or alphanumeric")
 	secretSetCmd.Flags().Int("length", 32, "Length for --generate (16–512)")
 	secretSetCmd.Flags().Bool("force", false, "Overwrite the key if it already exists (with --generate)")
-	secretCmd.AddCommand(secretSetCmd, secretGetCmd, secretListCmd, secretImportCmd, secretDeleteCmd)
+	secretCmd.AddCommand(secretSetCmd, secretGetCmd, secretListCmd, secretImportCmd, secretDeleteCmd, secretSealKeyCmd)
 	secretCmd.GroupID = "secrets"
 	rootCmd.AddCommand(secretCmd)
 }

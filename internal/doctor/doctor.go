@@ -172,6 +172,14 @@ func (di *Diagnosis) checkEnvironment(ctx context.Context, d Deps) {
 	} else {
 		di.pass(catSystem, "secrets store")
 	}
+
+	// A sealed key protects nothing while the plaintext copy still sits next
+	// to it: backups and disk images keep carrying the key in clear text.
+	if plaintext, sealed := d.Secrets.KeyState(); plaintext && sealed {
+		di.warn(catSystem, "plaintext age.key still present",
+			"the key is sealed in "+d.Secrets.SealedKeyPath()+", but the plaintext copy remains",
+			"back it up offline, then shred -u "+d.Secrets.KeyPath())
+	}
 }
 
 func (di *Diagnosis) checkConfigAndRepo(ctx context.Context, d Deps) {
