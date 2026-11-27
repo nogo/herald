@@ -67,7 +67,11 @@ var statusCmd = &cobra.Command{
 		if Cfg != nil && Cfg.Server.DeployDomain != "" {
 			statusURL = "https://" + Cfg.Server.DeployDomain
 		}
-		printStatus(cmd.OutOrStdout(), s, collectContainerStats(ctx), statusURL)
+		var stats map[string]containerStats
+		if Cfg == nil || Cfg.HasComposeStacks() {
+			stats = collectContainerStats(ctx)
+		}
+		printStatus(cmd.OutOrStdout(), s, stats, statusURL)
 		return nil
 	},
 }
@@ -84,6 +88,9 @@ type containerStats struct {
 // docker calls total, independent of stack count: `docker ps` to map each
 // container to its compose project, then `docker stats --no-stream`.
 func collectContainerStats(ctx context.Context) map[string]containerStats {
+	if _, err := exec.LookPath("docker"); err != nil {
+		return nil
+	}
 	psOut, err := exec.CommandContext(ctx, "docker", "ps",
 		"--format", "{{.ID}}\t{{.Label \"com.docker.compose.project\"}}").Output()
 	if err != nil {
@@ -224,7 +231,9 @@ func printStatus(w io.Writer, s *status.ServerStatus, stats map[string]container
 	}
 
 	caddy := "○ stopped"
-	if s.Caddy.Running {
+	if !s.Caddy.Needed {
+		caddy = "– not needed (no domains)"
+	} else if s.Caddy.Running {
 		parts := []string{"● running"}
 		if s.Caddy.Uptime != "" {
 			parts = append(parts, "up "+s.Caddy.Uptime)
@@ -304,7 +313,7 @@ func printStatus(w io.Writer, s *status.ServerStatus, stats map[string]container
 // statusHasIssues reports whether the collected status shows anything that
 // warrants a closer look, gating the doctor hint so it stays signal not noise.
 func statusHasIssues(s *status.ServerStatus) bool {
-	if !s.Caddy.Running {
+	if s.Caddy.Needed && !s.Caddy.Running {
 		return true
 	}
 	for _, st := range s.Stacks {

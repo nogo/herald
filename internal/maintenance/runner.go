@@ -180,7 +180,7 @@ func (r *Runner) token() string {
 }
 
 func (r *Runner) ensureCaddy(ctx context.Context, cfg *config.Config) string {
-	if !needsProxy(cfg) {
+	if !cfg.NeedsProxy() {
 		return "not needed"
 	}
 	mgr := &caddy.CaddyManager{Config: cfg, Logger: r.Logger, HeraldPort: r.HeraldPort, Secrets: r.Secrets}
@@ -201,22 +201,6 @@ func (r *Runner) ensureCaddy(ctx context.Context, cfg *config.Config) string {
 		return "failed to start: " + err.Error()
 	}
 	return "started"
-}
-
-// needsProxy reports whether anything in cfg is served through Caddy: the
-// webhook site, a route, a wildcard certificate, or a stack with a domain. A server that only runs
-// stacks without domains (a mail server that terminates its own TLS) needs no
-// proxy, and on a Podman-only server there is no Docker to run Caddy in.
-func needsProxy(cfg *config.Config) bool {
-	if cfg.Server.DeployDomain != "" || len(cfg.Routes) > 0 || (cfg.Server.TLS != nil && cfg.Server.TLS.Wildcard != "") {
-		return true
-	}
-	for _, stack := range cfg.Stacks {
-		if stack.Domain != "" {
-			return true
-		}
-	}
-	return false
 }
 
 // acmeAccountKey is where the backup of Caddy's ACME account lives in the
@@ -495,6 +479,10 @@ func sameRepoSet(known map[string]int64, desired []string) bool {
 func DetectOrphans(ctx context.Context, cfg *config.Config) []string {
 	type projectInfo struct {
 		Name string `json:"Name"`
+	}
+	// A Podman-only server has no docker binary, and so no compose projects.
+	if _, err := exec.LookPath("docker"); err != nil {
+		return nil
 	}
 	out, err := exec.CommandContext(ctx, "docker", "compose", "ls", "--format", "json", "--all").Output()
 	if err != nil {

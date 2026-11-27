@@ -132,3 +132,23 @@ func TestPendingConfig(t *testing.T) {
 		t.Error("after a push: PendingConfig ok = true, want false")
 	}
 }
+
+// On a server without Docker the starter config sets server.proxy: quadlet,
+// so the first domain does not ask for a Docker Caddy that cannot start.
+func TestBareCompletion_ProxyQuadletWithoutDocker(t *testing.T) {
+	var with, without bytes.Buffer
+	t.Setenv("PATH", t.TempDir())
+	printBareCompletion(&without, BareOptions{DataDir: t.TempDir()}, nil)
+	if !strings.Contains(without.String(), "proxy: quadlet") {
+		t.Errorf("starter config without Docker lacks proxy: quadlet:\n%s", without.String())
+	}
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte("#!/bin/sh\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	printBareCompletion(&with, BareOptions{DataDir: t.TempDir()}, nil)
+	if strings.Contains(with.String(), "proxy:") {
+		t.Errorf("starter config with Docker sets proxy:\n%s", with.String())
+	}
+}

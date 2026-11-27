@@ -327,7 +327,7 @@ func TestEnsureCaddy_ReappliesDNSSetupWhileRunning(t *testing.T) {
 			t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
 
 			r := &Runner{Logger: discardLogger(t), HeraldPort: 9483, Secrets: secrets.NewStore(dir)}
-			cfg := &config.Config{Server: config.Server{ServicesDir: dir, DeployDomain: "herald.example.com", TLS: tc.tls}}
+			cfg := &config.Config{Server: config.Server{ServicesDir: dir, DeployDomain: "herald.example.com", TLS: tc.tls}, Stacks: map[string]config.Stack{"app": {Path: "stacks/app", Domain: "app.example.com"}}}
 			if tc.tls == nil {
 				// First pass writes the compose file; the case under test is the next one.
 				r.ensureCaddy(context.Background(), cfg)
@@ -388,7 +388,7 @@ func TestEnsureCaddy_ReappliesWhenRoutesChange(t *testing.T) {
 	}
 	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
 	r := &Runner{Logger: discardLogger(t), HeraldPort: 9483, Secrets: secrets.NewStore(dir)}
-	cfg := &config.Config{Server: config.Server{ServicesDir: dir, DeployDomain: "herald.example.com"}}
+	cfg := &config.Config{Server: config.Server{ServicesDir: dir, DeployDomain: "herald.example.com"}, Stacks: map[string]config.Stack{"app": {Path: "stacks/app", Domain: "app.example.com"}}}
 	ctx := context.Background()
 
 	steps := []struct {
@@ -435,10 +435,5 @@ func TestEnsureCaddy_NotNeededWithoutDomains(t *testing.T) {
 	}
 	if _, err := os.Stat(called); err == nil {
 		t.Error("docker ran although no proxy is needed")
-	}
-
-	cfg.Stacks["wiki"] = config.Stack{Path: "stacks/wiki", Domain: "wiki.example.com"}
-	if !needsProxy(cfg) {
-		t.Error("needsProxy = false with a stack domain, want true")
 	}
 }

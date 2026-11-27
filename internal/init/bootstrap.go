@@ -35,21 +35,19 @@ type Options struct {
 func CheckPrerequisites(ctx context.Context, w io.Writer, dataDir string) error {
 	fmt.Fprintln(w, "Checking prerequisites...")
 
-	// 1. Docker
-	dockerVersion, err := CheckDocker(ctx)
-	if err != nil {
-		fmt.Fprintf(w, "  Docker:          ✗ not found\n")
-		return fmt.Errorf("docker is not installed or not accessible; install Docker and ensure the current user is in the 'docker' group")
+	// 1. Docker and Compose run compose stacks and the caddy-docker-proxy that
+	// routes them. A server with only Quadlet stacks needs neither, and the
+	// config is not cloned yet, so a missing Docker is reported, not fatal.
+	if dockerVersion, err := CheckDocker(ctx); err != nil {
+		fmt.Fprintf(w, "  Docker:          – not found (needed only for compose stacks)\n")
+	} else {
+		fmt.Fprintf(w, "  Docker:          ✓ %s\n", dockerVersion)
+		if composeVersion, err := CheckDockerCompose(ctx); err != nil {
+			fmt.Fprintf(w, "  Docker Compose:  – not found (needed only for compose stacks)\n")
+		} else {
+			fmt.Fprintf(w, "  Docker Compose:  ✓ %s\n", composeVersion)
+		}
 	}
-	fmt.Fprintf(w, "  Docker:          ✓ %s\n", dockerVersion)
-
-	// 2. Docker Compose
-	composeVersion, err := CheckDockerCompose(ctx)
-	if err != nil {
-		fmt.Fprintf(w, "  Docker Compose:  ✗ not found\n")
-		return fmt.Errorf("docker Compose plugin is not installed")
-	}
-	fmt.Fprintf(w, "  Docker Compose:  ✓ %s\n", composeVersion)
 
 	// 3. Git
 	gitVersion, err := CheckGit(ctx)
@@ -59,13 +57,13 @@ func CheckPrerequisites(ctx context.Context, w io.Writer, dataDir string) error 
 	}
 	fmt.Fprintf(w, "  Git:             ✓ %s\n", gitVersion)
 
-	// 4. Ports 80/443
-	portsOK, err := checkPorts(ctx)
-	if err != nil || !portsOK {
-		fmt.Fprintf(w, "  Ports 80/443:    ✗ in use\n")
-		return fmt.Errorf("ports 80/443 are in use; stop the existing proxy before running init")
+	// 4. Ports 80/443 matter only to Caddy, which runs only when a domain is
+	// configured; startCaddy refuses then. A mail server may hold 443 itself.
+	if portsOK, err := checkPorts(ctx); err != nil || !portsOK {
+		fmt.Fprintf(w, "  Ports 80/443:    – in use (Caddy needs them when a domain is configured)\n")
+	} else {
+		fmt.Fprintf(w, "  Ports 80/443:    ✓ available\n")
 	}
-	fmt.Fprintf(w, "  Ports 80/443:    ✓ available\n")
 
 	// 5. Data dir
 	if err := CheckDataDir(dataDir); err != nil {
@@ -248,24 +246,9 @@ func Bootstrap(ctx context.Context, w io.Writer, opts Options) error {
 	}
 	fmt.Fprintln(w, "  ✓ Directories created")
 
-	// Step 7: Start Caddy
-	fmt.Fprintln(w, "\nStarting Caddy reverse proxy...")
-	caddyMgr := &caddy.CaddyManager{
-		Config:     cfg,
-		Logger:     slog.Default(),
-		HeraldPort: opts.HeraldPort,
-	}
-	running, _ := caddyMgr.IsRunning(ctx)
-	if running {
-		fmt.Fprintln(w, "  → Caddy already running, skipping")
-		fmt.Fprintln(w, "  ✓ Caddy running on :80/:443")
-	} else {
-		fmt.Fprintln(w, "  → Creating 'caddy' Docker network")
-		fmt.Fprintln(w, "  → Starting caddy-docker-proxy")
-		if err := caddyMgr.Start(ctx); err != nil {
-			return fmt.Errorf("starting Caddy: %w", err)
-		}
-		fmt.Fprintln(w, "  ✓ Caddy running on :80/:443")
+	// Step 7: Start Caddy, only when something is served through it.
+	if err := startCaddy(ctx, w, cfg, opts.HeraldPort); err != nil {
+		return err
 	}
 
 	// Step 8: Register GitHub webhooks
@@ -419,4 +402,39 @@ func printWebhookSummary(w io.Writer, cfg *config.Config, registered int) {
 	if registered > 0 {
 		fmt.Fprintf(w, "  Webhook: https://%s/webhook\n", cfg.Server.DeployDomain)
 	}
+}
+
+// startCaddy starts Caddy for init. A server with no domain anywhere (a mail
+// server that terminates its own TLS) runs no Caddy, so on a Podman-only
+// server init needs neither Docker nor a proxy.
+func startCaddy(ctx context.Context, w io.Writer, cfg *config.Config, heraldPort int) error {
+	if !cfg.NeedsProxy() {
+		fmt.Fprintln(w, "\nCaddy: not needed (no domains)")
+		return nil
+	}
+	fmt.Fprintln(w, "\nStarting Caddy reverse proxy...")
+	caddyMgr := &caddy.CaddyManager{
+		Config:     cfg,
+		Logger:     slog.Default(),
+		HeraldPort: heraldPort,
+	}
+	if running, _ := caddyMgr.IsRunning(ctx); running {
+		fmt.Fprintln(w, "  → Caddy already running, skipping")
+		fmt.Fprintln(w, "  ✓ Caddy running on :80/:443")
+		return nil
+	}
+	if portsOK, err := checkPorts(ctx); err == nil && !portsOK {
+		return fmt.Errorf("ports 80/443 are in use; stop the existing proxy before running init")
+	}
+	if caddyMgr.UsesDocker() {
+		fmt.Fprintln(w, "  → Creating 'caddy' Docker network")
+		fmt.Fprintln(w, "  → Starting caddy-docker-proxy")
+	} else {
+		fmt.Fprintln(w, "  → Starting rootless Caddy (Quadlet unit herald-caddy)")
+	}
+	if err := caddyMgr.Start(ctx); err != nil {
+		return fmt.Errorf("starting Caddy: %w", err)
+	}
+	fmt.Fprintln(w, "  ✓ Caddy running on :80/:443")
+	return nil
 }

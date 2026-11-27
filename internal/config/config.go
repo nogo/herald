@@ -46,7 +46,22 @@ type Server struct {
 	// Bind is the listen address. Empty means all interfaces (":port"). Set to
 	// "127.0.0.1" to bind loopback-only when Caddy runs on the same host.
 	Bind string `yaml:"bind,omitempty" json:"bind,omitzero"`
+	// Proxy picks how Caddy runs: ProxyDocker (the default, also when empty)
+	// as caddy-docker-proxy, or ProxyQuadlet as a rootless Quadlet unit with
+	// a Caddyfile herald writes. It is a server setting, not derived from the
+	// stacks: switching starts Caddy with an empty certificate store, so it
+	// must never happen as a side effect of adding or removing a stack.
+	Proxy string `yaml:"proxy,omitempty" json:"proxy,omitzero"`
 }
+
+// Proxy runtimes for server.proxy.
+const (
+	ProxyDocker  = "docker"
+	ProxyQuadlet = "quadlet"
+)
+
+// ProxyIsQuadlet reports whether Caddy runs as a Quadlet unit.
+func (s Server) ProxyIsQuadlet() bool { return s.Proxy == ProxyQuadlet }
 
 // RequireDeployDomain reports a missing deploy_domain when a GitHub token is
 // set: GitHub webhooks need a public Herald site. Call it again after filling
@@ -138,6 +153,39 @@ type Stack struct {
 	// Public status page opt-in. A stack appears on the public availability page
 	// by name only when Availability.Public is true; everything else stays private.
 	Availability *AvailabilityConfig `yaml:"availability,omitempty" json:"availability,omitzero"`
+}
+
+// NeedsDocker reports whether this server needs Docker: for a compose stack,
+// or for caddy-docker-proxy when something needs Caddy and server.proxy is
+// not quadlet.
+func (c *Config) NeedsDocker() bool {
+	return c.HasComposeStacks() || (c.NeedsProxy() && !c.Server.ProxyIsQuadlet())
+}
+
+// HasComposeStacks reports whether any stack runs as a compose project.
+func (c *Config) HasComposeStacks() bool {
+	for _, stack := range c.Stacks {
+		if !stack.IsQuadlet() {
+			return true
+		}
+	}
+	return false
+}
+
+// NeedsProxy reports whether anything is served through Caddy: the webhook
+// site, a route, a wildcard certificate, or a stack with a domain. A server
+// that only runs stacks without domains (a mail server that terminates its
+// own TLS) runs no Caddy at all.
+func (c *Config) NeedsProxy() bool {
+	if c.Server.DeployDomain != "" || len(c.Routes) > 0 || (c.Server.TLS != nil && c.Server.TLS.Wildcard != "") {
+		return true
+	}
+	for _, stack := range c.Stacks {
+		if stack.Domain != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // Runtimes a stack can name in `runtime:`.
@@ -340,6 +388,18 @@ func validate(cfg *Config) error {
 		if tls.PropagationDelay != "" {
 			if d, err := time.ParseDuration(tls.PropagationDelay); err != nil || d <= 0 {
 				return fmt.Errorf("server.tls.propagation_delay: %q is not a positive duration such as 30s", tls.PropagationDelay)
+			}
+		}
+	}
+	switch cfg.Server.Proxy {
+	case "", ProxyDocker, ProxyQuadlet:
+	default:
+		return fmt.Errorf("server.proxy must be %q or %q, got %q", ProxyDocker, ProxyQuadlet, cfg.Server.Proxy)
+	}
+	if cfg.Server.ProxyIsQuadlet() {
+		for _, name := range slices.Sorted(maps.Keys(cfg.Stacks)) {
+			if !cfg.Stacks[name].IsQuadlet() {
+				return fmt.Errorf("stack %q: a compose stack is routed through caddy-docker-proxy labels; set server.proxy: docker, or runtime: quadlet on the stack", name)
 			}
 		}
 	}

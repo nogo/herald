@@ -10,7 +10,6 @@ import (
 	"encoding/pem"
 	"fmt"
 	"io"
-	"os/exec"
 	"path"
 	"strings"
 	"time"
@@ -49,23 +48,23 @@ func (c CertInfo) Remaining() time.Duration { return time.Until(c.NotAfter) }
 func (c CertInfo) Expired() bool { return c.Remaining() < 0 }
 
 // ListCertificates reads Caddy's certificate store out of the running container.
-// `docker cp` streams a tar over the Docker API, which is the only way in: the
-// caddy-docker-proxy image is built from scratch so `docker exec` has no shell,
-// and the data volume is root-owned on the host.
+// `cp` streams a tar over the engine API (docker, or podman in Quadlet mode),
+// which is the only way in: the caddy-docker-proxy image is built from scratch
+// so `docker exec` has no shell, and the data volume is root-owned on the host.
 //
 // A server that has not issued anything yet has no certificates directory; that
 // is reported as an empty list, not an error.
 func ListCertificates(ctx context.Context) ([]CertInfo, error) {
-	cmd := exec.CommandContext(ctx, "docker", "cp", caddyContainerName+":/data/caddy/certificates", "-")
+	cmd := containerCmd(ctx, "cp", caddyContainerName+":/data/caddy/certificates", "-")
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
 		msg := strings.TrimSpace(stderr.String())
-		if strings.Contains(msg, "not find") || strings.Contains(msg, "No such") {
+		if missingPath(msg) {
 			return nil, nil
 		}
-		return nil, fmt.Errorf("docker cp: %w: %s", err, msg)
+		return nil, fmt.Errorf("copying from caddy: %w: %s", err, msg)
 	}
 	return parseCertificates(out)
 }
@@ -114,16 +113,16 @@ func parseCertificates(tarball []byte) ([]CertInfo, error) {
 // binds Herald to its ACME identity — it exists only inside the caddy_data
 // volume, and Caddy silently registers a new account if it goes missing.
 func ExportACMEAccount(ctx context.Context) (string, error) {
-	cmd := exec.CommandContext(ctx, "docker", "cp", caddyContainerName+":/data/caddy/acme", "-")
+	cmd := containerCmd(ctx, "cp", caddyContainerName+":/data/caddy/acme", "-")
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
 		msg := strings.TrimSpace(stderr.String())
-		if strings.Contains(msg, "not find") || strings.Contains(msg, "No such") {
+		if missingPath(msg) {
 			return "", nil
 		}
-		return "", fmt.Errorf("docker cp: %w: %s", err, msg)
+		return "", fmt.Errorf("copying from caddy: %w: %s", err, msg)
 	}
 	return base64.StdEncoding.EncodeToString(out), nil
 }
@@ -136,14 +135,22 @@ func ImportACMEAccount(ctx context.Context, encoded string) error {
 	if err != nil {
 		return fmt.Errorf("decoding ACME account backup: %w", err)
 	}
-	cmd := exec.CommandContext(ctx, "docker", "cp", "-", caddyContainerName+":/data/caddy")
+	cmd := containerCmd(ctx, "cp", "-", caddyContainerName+":/data/caddy")
 	cmd.Stdin = bytes.NewReader(tarball)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("docker cp: %w: %s", err, strings.TrimSpace(stderr.String()))
+		return fmt.Errorf("copying from caddy: %w: %s", err, strings.TrimSpace(stderr.String()))
 	}
 	return nil
+}
+
+// missingPath reports whether a cp error means the path does not exist yet.
+// Docker says "Could not find the file" / "No such container:path"; Podman
+// says "could not be found … no such file or directory".
+func missingPath(msg string) bool {
+	msg = strings.ToLower(msg)
+	return strings.Contains(msg, "not find") || strings.Contains(msg, "no such") || strings.Contains(msg, "could not be found")
 }
 
 // RenewalError is an ACME failure Caddy logged.
@@ -160,9 +167,9 @@ type RenewalError struct {
 func RecentRenewalError(ctx context.Context, window time.Duration) (*RenewalError, error) {
 	since := fmt.Sprintf("%ds", int(window.Seconds()))
 	// Caddy logs to stderr, so stdout alone would come back empty.
-	out, err := exec.CommandContext(ctx, "docker", "logs", "--since", since, caddyContainerName).CombinedOutput()
+	out, err := containerCmd(ctx, "logs", "--since", since, caddyContainerName).CombinedOutput()
 	if err != nil {
-		return nil, fmt.Errorf("docker logs: %w", err)
+		return nil, fmt.Errorf("reading caddy logs: %w", err)
 	}
 	return parseRenewalError(out), nil
 }

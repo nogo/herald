@@ -1081,3 +1081,88 @@ stacks:
 	}
 	assertContains(t, err.Error(), "already used by stack:mail")
 }
+
+// NeedsProxy is true for anything Caddy serves, and false for a server whose
+// stacks have no domain, such as a mail server that terminates its own TLS.
+func TestNeedsProxy(t *testing.T) {
+	quadlet := config.Stack{Path: "stacks/mail", Runtime: config.RuntimeQuadlet}
+	tests := []struct {
+		name string
+		cfg  config.Config
+		want bool
+	}{
+		{"nothing", config.Config{Stacks: map[string]config.Stack{"mail": quadlet}}, false},
+		{"deploy domain", config.Config{Server: config.Server{DeployDomain: "herald.example.com"}}, true},
+		{"route", config.Config{Routes: map[string]config.Route{"r": {Domain: "a.example.com", Upstream: "10.0.0.1:80"}}}, true},
+		{"wildcard", config.Config{Server: config.Server{TLS: &config.TLSConfig{DNS: "hetzner", Wildcard: "*.example.com"}}}, true},
+		{"stack domain", config.Config{Stacks: map[string]config.Stack{"wiki": {Path: "stacks/wiki", Domain: "wiki.example.com"}}}, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.cfg.NeedsProxy(); got != tt.want {
+				t.Errorf("NeedsProxy() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestHasComposeStacks(t *testing.T) {
+	cfg := config.Config{Stacks: map[string]config.Stack{"mail": {Path: "stacks/mail", Runtime: config.RuntimeQuadlet}}}
+	if cfg.HasComposeStacks() {
+		t.Error("HasComposeStacks() = true with only a quadlet stack")
+	}
+	cfg.Stacks["app"] = config.Stack{Path: "stacks/app", Domain: "app.example.com"}
+	if !cfg.HasComposeStacks() {
+		t.Error("HasComposeStacks() = false with a compose stack")
+	}
+}
+
+// server.proxy is an explicit server choice. A compose stack cannot be served
+// by the Quadlet Caddy, which reads no Docker labels.
+func TestLoad_ServerProxy(t *testing.T) {
+	const head = "server:\n  name: test\n  acme_email: ops@example.com\n  services_dir: /opt\n"
+	tests := []struct {
+		name, yaml, wantErr string
+	}{
+		{"default", head, ""},
+		{"quadlet with quadlet stacks", head + "  proxy: quadlet\nstacks:\n  mail:\n    path: stacks/mail\n    runtime: quadlet\n", ""},
+		{"unknown value", head + "  proxy: nginx\n", `server.proxy must be "docker" or "quadlet"`},
+		{"quadlet with compose stack", head + "  proxy: quadlet\nstacks:\n  wiki:\n    path: stacks/wiki\n    domain: wiki.example.com\n", `stack "wiki": a compose stack is routed through caddy-docker-proxy`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := config.Load(writeTempConfig(t, tt.yaml))
+			if tt.wantErr == "" {
+				if err != nil {
+					t.Fatalf("Load: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("Load error = %v, want it to contain %q", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestNeedsDocker(t *testing.T) {
+	quadlet := config.Stack{Path: "stacks/mail", Runtime: config.RuntimeQuadlet}
+	tests := []struct {
+		name string
+		cfg  config.Config
+		want bool
+	}{
+		{"nothing", config.Config{}, false},
+		{"quadlet stack without domain", config.Config{Stacks: map[string]config.Stack{"mail": quadlet}}, false},
+		{"compose stack", config.Config{Stacks: map[string]config.Stack{"wiki": {Path: "stacks/wiki", Domain: "w.example.com"}}}, true},
+		{"domain with default proxy", config.Config{Server: config.Server{DeployDomain: "h.example.com"}}, true},
+		{"domain with quadlet proxy", config.Config{Server: config.Server{DeployDomain: "h.example.com", Proxy: config.ProxyQuadlet}}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.cfg.NeedsDocker(); got != tt.want {
+				t.Errorf("NeedsDocker = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}

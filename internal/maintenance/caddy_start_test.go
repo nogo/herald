@@ -42,7 +42,7 @@ esac
 			t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
 			capture := filepath.Join(dir, "capture")
 			t.Setenv("DNS_TEST_CAPTURE", capture)
-			m := &caddy.CaddyManager{Config: &config.Config{Server: config.Server{ServicesDir: dir, TLS: &config.TLSConfig{DNS: "hetzner", Wildcard: "*.example.com"}}}, Secrets: store, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), HeraldPort: 9483}
+			m := &caddy.CaddyManager{Config: &config.Config{Server: config.Server{ServicesDir: dir, TLS: &config.TLSConfig{DNS: "hetzner", Wildcard: "*.example.com"}}, Stacks: map[string]config.Stack{"app": {Path: "stacks/app", Domain: "app.example.com"}}}, Secrets: store, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), HeraldPort: 9483}
 			if err := m.Start(context.Background()); err != nil {
 				t.Fatal(err)
 			}

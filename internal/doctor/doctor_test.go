@@ -202,3 +202,100 @@ func TestCheckLinger(t *testing.T) {
 		})
 	}
 }
+
+// fakeBinDir writes each script into a fresh directory and makes it the whole
+// PATH, so binaries not listed (docker) are absent, as on a Podman-only server.
+func fakeBinDir(t *testing.T, scripts map[string]string) {
+	t.Helper()
+	bin := t.TempDir()
+	for name, body := range scripts {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin)
+}
+
+func checkLabels(di *Diagnosis) []string {
+	var out []string
+	for _, c := range di.Checks {
+		out = append(out, c.Label)
+	}
+	return out
+}
+
+// Docker is checked only for a server with compose stacks; a Podman-only
+// server gets a Podman check and no Docker failure.
+func TestCheckEnvironment_DockerOnlyForComposeStacks(t *testing.T) {
+	quadlet := &config.Config{Stacks: map[string]config.Stack{"stalwart": {Path: "stacks/stalwart", Runtime: config.RuntimeQuadlet}}}
+	compose := &config.Config{Stacks: map[string]config.Stack{"wiki": {Path: "stacks/wiki", Domain: "wiki.example.com"}}}
+	deps := func(cfg *config.Config) Deps {
+		dir := t.TempDir()
+		return Deps{Config: cfg, DataDir: dir, Secrets: secrets.NewStore(dir)}
+	}
+
+	t.Run("quadlet only, no docker installed", func(t *testing.T) {
+		fakeBinDir(t, map[string]string{"git": "echo git version 2.50.0", "podman": "echo 6.2.1"})
+		di := &Diagnosis{}
+		di.checkEnvironment(context.Background(), deps(quadlet))
+		labels := checkLabels(di)
+		if !slices.Contains(labels, "docker: not needed (no compose stacks)") {
+			t.Errorf("labels = %q, want the docker-not-needed pass", labels)
+		}
+		if !slices.Contains(labels, "podman 6.2.1") {
+			t.Errorf("labels = %q, want a podman version", labels)
+		}
+		for _, c := range di.Checks {
+			if c.Label == "docker" || c.Label == "compose" {
+				t.Errorf("docker check ran: %+v", c)
+			}
+		}
+	})
+
+	t.Run("compose stack without docker fails", func(t *testing.T) {
+		fakeBinDir(t, map[string]string{"git": "echo git version 2.50.0"})
+		di := &Diagnosis{}
+		di.checkEnvironment(context.Background(), deps(compose))
+		var failed []string
+		for _, c := range di.Checks {
+			if c.Severity == SeverityAttention {
+				failed = append(failed, c.Label)
+			}
+		}
+		if !slices.Contains(failed, "docker") || !slices.Contains(failed, "compose") {
+			t.Errorf("failed checks = %q, want docker and compose", failed)
+		}
+		if slices.ContainsFunc(checkLabels(di), func(l string) bool { return strings.HasPrefix(l, "podman") }) {
+			t.Error("podman checked without a quadlet stack")
+		}
+	})
+
+	t.Run("quadlet stack without podman fails", func(t *testing.T) {
+		fakeBinDir(t, map[string]string{"git": "echo git version 2.50.0"})
+		di := &Diagnosis{}
+		di.checkEnvironment(context.Background(), deps(quadlet))
+		for _, c := range di.Checks {
+			if c.Label == "podman" && c.Severity == SeverityAttention && c.Fix == "install Podman" {
+				return
+			}
+		}
+		t.Errorf("checks = %+v, want a failed podman check", di.Checks)
+	})
+}
+
+// A server whose stacks have no domain runs no Caddy, so doctor reports no
+// Caddy checks at all; it would otherwise fail on a container that never exists.
+func TestRun_NoCaddyChecksWithoutDomains(t *testing.T) {
+	fakeBinDir(t, map[string]string{"git": "echo git version 2.50.0", "podman": "echo 6.2.1", "loginctl": "echo yes", "systemctl": "exit 0"})
+	dir := t.TempDir()
+	cfg := &config.Config{
+		Server: config.Server{Name: "mail", ServicesDir: t.TempDir()},
+		Stacks: map[string]config.Stack{"stalwart": {Path: "stacks/stalwart", Runtime: config.RuntimeQuadlet}},
+	}
+	di := Run(context.Background(), Deps{Config: cfg, DataDir: dir, Secrets: secrets.NewStore(dir), Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	for _, c := range di.Checks {
+		if c.Category == catCaddy {
+			t.Errorf("caddy check without any domain: %+v", c)
+		}
+	}
+}

@@ -12,10 +12,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/nogo/herald/internal/config"
+	"github.com/nogo/herald/internal/systemd"
 	"github.com/nogo/herald/internal/ui"
 )
 
@@ -65,15 +65,14 @@ func (u quadletUnit) main() bool {
 // must happen before the containers using it restart.
 func (u quadletUnit) rebuild() bool { return u.ext == ".build" || u.ext == ".image" }
 
-// QuadletRoot is the directory herald installs Quadlet units into, one
-// subdirectory per stack: ~/.config/containers/systemd/herald. Quadlet scans
-// it recursively for the herald user's systemd manager.
+// QuadletRoot is the directory herald installs stack units into, one
+// subdirectory per stack: ~/.config/containers/systemd/herald.
 func QuadletRoot() (string, error) {
-	dir, err := os.UserConfigDir()
+	dir, err := systemd.QuadletDir()
 	if err != nil {
-		return "", fmt.Errorf("finding the user config dir: %w", err)
+		return "", err
 	}
-	return filepath.Join(dir, "containers", "systemd", "herald"), nil
+	return filepath.Join(dir, "herald"), nil
 }
 
 // QuadletServices lists the systemd services herald starts for an installed
@@ -89,15 +88,6 @@ func QuadletServices(stackName string) ([]string, error) {
 		return nil, err
 	}
 	return mainServices(units), nil
-}
-
-// UserCommand builds a command that talks to the herald user's own systemd
-// manager (systemctl --user, systemd-run --user, loginctl). It sets
-// XDG_RUNTIME_DIR, which a system service does not have.
-func UserCommand(ctx context.Context, name string, args ...string) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, name, args...)
-	cmd.Env = append(os.Environ(), "XDG_RUNTIME_DIR=/run/user/"+strconv.Itoa(os.Getuid()))
-	return cmd
 }
 
 // listQuadletUnits returns the Quadlet files at the top level of dir, sorted.
@@ -260,7 +250,7 @@ func (d *Deployer) deliverQuadletSecrets(ctx context.Context, stackName string, 
 	}
 	for _, target := range slices.Sorted(maps.Keys(values)) {
 		name := stackName + "." + target
-		cmd := UserCommand(ctx, "systemd-run", "--user", "--wait", "--pipe", "--quiet",
+		cmd := systemd.UserCommand(ctx, "systemd-run", "--user", "--wait", "--pipe", "--quiet",
 			"podman", "secret", "create", "--replace", name, "-")
 		cmd.Stdin = strings.NewReader(values[target])
 		if out, err := cmd.CombinedOutput(); err != nil {
@@ -336,7 +326,7 @@ func reloadAndVerify(ctx context.Context, units []quadletUnit) error {
 	for _, u := range units {
 		services = append(services, u.service())
 	}
-	out, err := UserCommand(ctx, "systemctl", append([]string{"--user", "show", "-p", "LoadState", "--value"}, services...)...).Output()
+	out, err := systemd.UserCommand(ctx, "systemctl", append([]string{"--user", "show", "-p", "LoadState", "--value"}, services...)...).Output()
 	if err != nil {
 		return fmt.Errorf("reading unit state: %w", err)
 	}
@@ -367,7 +357,7 @@ func restartQuadlet(ctx context.Context, units []quadletUnit) error {
 }
 
 func systemctlUser(ctx context.Context, args ...string) error {
-	out, err := UserCommand(ctx, "systemctl", append([]string{"--user"}, args...)...).CombinedOutput()
+	out, err := systemd.UserCommand(ctx, "systemctl", append([]string{"--user"}, args...)...).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("systemctl --user %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(string(out)))
 	}

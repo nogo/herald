@@ -108,7 +108,13 @@ func printBareCompletion(w io.Writer, opts BareOptions, remotes []string) {
 		fmt.Fprintln(w, "  "+command)
 	}
 	fmt.Fprintf(w, "\nPush an existing server repo with config.yml:\n  git push %s HEAD:main\n", name)
-	fmt.Fprintf(w, "\nOr start a new repo on your laptop:\n  mkdir server && cd server\n  git init -b main\n  cat > config.yml <<'EOF'\nserver:\n  name: %q\n  services_dir: %q\n  acme_email: ops@example.com\nEOF\n", name, services)
+	// Without Docker, the default caddy-docker-proxy cannot start once a domain
+	// appears, so the starter config picks the Quadlet Caddy up front.
+	proxy := ""
+	if _, err := exec.LookPath("docker"); err != nil {
+		proxy = "  proxy: quadlet   # no Docker here: Caddy runs as a Quadlet unit\n"
+	}
+	fmt.Fprintf(w, "\nOr start a new repo on your laptop:\n  mkdir server && cd server\n  git init -b main\n  cat > config.yml <<'EOF'\nserver:\n  name: %q\n  services_dir: %q\n  acme_email: ops@example.com\n%sEOF\n", name, services, proxy)
 	fmt.Fprintln(w, "  # Replace acme_email with your email; add stacks to config.yml.")
 	fmt.Fprintln(w, "  # Run one of the git remote add commands above here.")
 	fmt.Fprintf(w, "  git add config.yml\n  git commit -m 'Configure server'\n  git push %s HEAD:main\n", name)

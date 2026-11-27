@@ -32,14 +32,27 @@ need_cmd() {
 # propagate. ExecStart omits --config so the daemon auto-detects
 # $DATA_DIR/repo/config.yml after `herald init` runs. A custom services_dir
 # requires editing ReadWritePaths below by hand.
+#
+# Docker is optional: only compose stacks need it. The Docker lines go into the
+# unit only when Docker is installed now; a ReadWritePaths entry for a missing
+# socket would stop the unit from starting. Install Docker later and rerun
+# this script: the update path rewrites the unit.
 write_service() {
+    DOCKER_UNIT=""
+    DOCKER_REQUIRES=""
+    DOCKER_SOCK=""
+    if command -v docker >/dev/null 2>&1; then
+        DOCKER_UNIT=" docker.service"
+        DOCKER_REQUIRES="Requires=docker.service"
+        DOCKER_SOCK=" /var/run/docker.sock"
+    fi
     cat > "$UNIT_PATH" <<EOF
 [Unit]
 Description=Herald - deployment daemon
 Documentation=https://github.com/${REPO}
-After=network-online.target docker.service
-Wants=network-online.target docker.service
-Requires=docker.service
+After=network-online.target${DOCKER_UNIT}
+Wants=network-online.target${DOCKER_UNIT}
+${DOCKER_REQUIRES}
 
 [Service]
 Type=simple
@@ -57,7 +70,7 @@ EnvironmentFile=-${DATA_DIR}/environment
 # Security hardening
 NoNewPrivileges=true
 ProtectSystem=strict
-ReadWritePaths=${DATA_DIR} ${DEPLOY_DIR} /var/run/docker.sock /home/${USER}
+ReadWritePaths=${DATA_DIR} ${DEPLOY_DIR}${DOCKER_SOCK} /home/${USER}
 PrivateTmp=true
 ProtectHome=read-only
 ProtectKernelTunables=true
@@ -118,6 +131,17 @@ setup_podman() {
     if command -v loginctl >/dev/null 2>&1; then
         loginctl enable-linger "$USER"
     fi
+    # Rootless Caddy (a Quadlet unit when no compose stack exists) binds 80 and
+    # 443, below the kernel's default of 1024. Lower the limit to 80, never
+    # raise it: a rootless mail server may already rely on a lower value (25).
+    if command -v sysctl >/dev/null 2>&1; then
+        current=$(sysctl -n net.ipv4.ip_unprivileged_port_start 2>/dev/null || echo 0)
+        if [ "$current" -gt 80 ]; then
+            echo "net.ipv4.ip_unprivileged_port_start=80" > /etc/sysctl.d/50-herald.conf
+            sysctl -q -w net.ipv4.ip_unprivileged_port_start=80
+            ok "Unprivileged ports start at 80 (/etc/sysctl.d/50-herald.conf)"
+        fi
+    fi
     ok "Podman ready for '$USER' (subuid/subgid ranges, linger)"
 }
 
@@ -127,8 +151,11 @@ if [ "$(id -u)" -ne 0 ]; then
     die "This script must be run as root. Try: sudo sh install.sh"
 fi
 
-need_cmd docker
 need_cmd git
+# Compose stacks run on Docker, Quadlet stacks on Podman; one of them is enough.
+if ! command -v docker >/dev/null 2>&1 && ! command -v podman >/dev/null 2>&1; then
+    die "Docker or Podman is required"
+fi
 
 # Detect downloader
 if command -v curl >/dev/null 2>&1; then
@@ -250,12 +277,17 @@ if id "$USER" >/dev/null 2>&1; then
     ok "User '$USER' already exists"
 else
     info "Creating user '$USER'..."
-    useradd -r -m -d "/home/$USER" -s /bin/bash -G docker "$USER"
-    ok "User '$USER' created (docker group)"
+    if getent group docker >/dev/null 2>&1; then
+        useradd -r -m -d "/home/$USER" -s /bin/bash -G docker "$USER"
+        ok "User '$USER' created (docker group)"
+    else
+        useradd -r -m -d "/home/$USER" -s /bin/bash "$USER"
+        ok "User '$USER' created"
+    fi
 fi
 
 # Ensure user is in docker group
-if ! id -nG "$USER" | grep -qw docker; then
+if getent group docker >/dev/null 2>&1 && ! id -nG "$USER" | grep -qw docker; then
     usermod -aG docker "$USER"
     ok "Added '$USER' to docker group"
 fi

@@ -30,6 +30,7 @@ routes:    # optional — domains served for services on other machines
 | `bind` | no | all interfaces | Listen address. Empty binds all interfaces (`:port`). Set `127.0.0.1` to bind loopback-only when Caddy runs on the same host. |
 | `acme_email` | yes | — | Email for ACME/Let's Encrypt registration via Caddy. Required, never derived: Caddy keys its ACME account by contact email, so a derived value silently registers a **new account** whenever the value it was derived from changes — invalidating any CAA `accounturi` pin and orphaning the old account. |
 | `acme_ca` | no | Caddy's default chain | ACME directory URL. Empty leaves Caddy's default issuers (Let's Encrypt, then ZeroSSL). Pin a single CA here, or point at `https://acme-staging-v02.api.letsencrypt.org/directory` to bring up a server without spending production rate limit. |
+| `proxy` | no | `docker` | How Caddy runs: `docker` (caddy-docker-proxy, routes compose stacks by labels) or `quadlet` (a rootless Quadlet unit with a Caddyfile herald writes; no Docker). `quadlet` refuses compose stacks. Herald never switches this on its own; see [runtime: quadlet](#runtime-quadlet--stacks-as-podman-units). |
 | `tls` | no | stock Caddy | Optional Hetzner DNS-01 and wildcard certificates. See [server.tls](#servertls). |
 | `github_token` | no | — | GitHub personal access token. Supports `${ENV_VAR}` expansion. Prefer `herald auth login` instead. |
 
@@ -307,6 +308,8 @@ The stack directory holds ordinary Quadlet files: `.container`, `.pod`, `.networ
 `herald deploy` checks the files and runs Quadlet's dry run on them, so a bad key fails the deploy before anything changes. Then it stores the secrets, installs the units to `~/.config/containers/systemd/herald/<stack>/`, reloads systemd, and restarts the stack's services. Units removed from the directory are stopped first. `herald down` stops the services and uninstalls the units. It never deletes volumes or secrets.
 
 Quadlet stacks are tested on Podman 6.2 and systemd 262. They need linger for the herald user, so its systemd manager runs without a login: `sudo loginctl enable-linger herald`. `herald doctor` checks linger.
+
+A server without compose stacks needs no Docker when it sets `server.proxy: quadlet`. Caddy then runs as the rootless Quadlet unit `herald-caddy`, from a Caddyfile herald writes, and only when something has a domain. Without any domain, the server runs no Caddy at all. Rootless Caddy binds ports 80 and 443 only when `net.ipv4.ip_unprivileged_port_start` is 80 or lower; `install.sh` sets that when Podman is installed. Switching an existing server to `proxy: quadlet` stops the Docker Caddy and keeps its container and volumes, but the Quadlet Caddy starts with an empty certificate store: Caddy issues every certificate again, so watch the Let's Encrypt rate limits.
 
 ---
 

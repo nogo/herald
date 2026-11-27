@@ -52,6 +52,13 @@ type CaddyManager struct {
 	Secrets    SecretStore
 }
 
+// UsesDocker reports whether Caddy runs as caddy-docker-proxy in Docker, the
+// default. With server.proxy: quadlet it runs as a rootless Quadlet unit with
+// a Caddyfile herald writes, and the server needs no Docker for it.
+func (m *CaddyManager) UsesDocker() bool {
+	return m.Config == nil || !m.Config.Server.ProxyIsQuadlet()
+}
+
 // CaddyStatus holds the current state of Caddy and its proxied domains.
 type CaddyStatus struct {
 	Running bool
@@ -85,8 +92,12 @@ func NetworkExists(ctx context.Context) bool {
 	return exec.CommandContext(ctx, "docker", "network", "inspect", caddyNetwork).Run() == nil
 }
 
-// EnsureNetwork is a method that delegates to the package-level EnsureNetwork function.
+// EnsureNetwork creates the caddy Docker network. Quadlet mode has no Docker
+// network: Caddy runs on the host network.
 func (m *CaddyManager) EnsureNetwork(ctx context.Context) error {
+	if !m.UsesDocker() {
+		return nil
+	}
 	return EnsureNetwork(ctx, m.Logger)
 }
 
@@ -102,16 +113,24 @@ func (m *CaddyManager) composeContent() (content, token string) {
 		m.Config.Server.DeployDomain, m.HeraldPort, tls, m.Config.Routes, m.Config.Stacks), token
 }
 
-// ComposeStale reports whether the compose file on disk differs from the one the
-// current config renders, so a running Caddy needs Start to pick up the change.
+// ComposeStale reports whether the files on disk differ from the ones the
+// current config renders, so a running Caddy needs Start to pick up the
+// change: the compose file, or in Quadlet mode the Caddyfile and units.
 func (m *CaddyManager) ComposeStale() bool {
+	if !m.UsesDocker() {
+		return m.quadletStale()
+	}
 	want, _ := m.composeContent()
 	have, err := os.ReadFile(m.composeFilePath())
 	return err != nil || string(have) != want
 }
 
 // Start ensures the network exists, writes the compose file, and starts Caddy.
+// In Quadlet mode it writes the Caddyfile and units and restarts the service.
 func (m *CaddyManager) Start(ctx context.Context) error {
+	if !m.UsesDocker() {
+		return m.startQuadlet(ctx)
+	}
 	if err := m.EnsureNetwork(ctx); err != nil {
 		return fmt.Errorf("ensuring caddy network: %w", err)
 	}
@@ -158,6 +177,9 @@ func (m *CaddyManager) Start(ctx context.Context) error {
 
 // Stop tears down the Caddy compose stack without removing the network or volumes.
 func (m *CaddyManager) Stop(ctx context.Context) error {
+	if !m.UsesDocker() {
+		return m.stopQuadlet(ctx)
+	}
 	composePath := m.composeFilePath()
 	cmd := exec.CommandContext(ctx, "docker", "compose", "-f", composePath, "-p", ProjectName, "down")
 	// Compose interpolates environment even for down; no credential is needed.
@@ -171,6 +193,9 @@ func (m *CaddyManager) Stop(ctx context.Context) error {
 
 // IsRunning reports whether the herald-caddy container is running.
 func (m *CaddyManager) IsRunning(ctx context.Context) (bool, error) {
+	if !m.UsesDocker() {
+		return m.isRunningQuadlet(ctx)
+	}
 	out, err := runCmdOutput(ctx, "docker", "ps", "-q", "--filter", "name=herald-caddy", "--filter", "status=running")
 	if err != nil {
 		return false, err
@@ -187,6 +212,14 @@ func (m *CaddyManager) Status(ctx context.Context) (*CaddyStatus, error) {
 		return nil, fmt.Errorf("checking running state: %w", err)
 	}
 	s.Running = running
+
+	if !m.UsesDocker() {
+		if running {
+			s.Uptime = quadletUptime(ctx)
+		}
+		s.Domains = m.quadletDomains()
+		return s, nil
+	}
 
 	if running {
 		out, err := runCmdOutput(ctx, "docker", "inspect", "--format", "{{.State.StartedAt}}", caddyContainerName)

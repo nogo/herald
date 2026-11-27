@@ -52,7 +52,7 @@ func TestHumanizeBytes(t *testing.T) {
 
 func TestStatusHasIssues(t *testing.T) {
 	healthy := &status.ServerStatus{
-		Caddy:  status.CaddyStatus{Running: true},
+		Caddy:  status.CaddyStatus{Needed: true, Running: true},
 		Stacks: []status.StackStatus{{State: "running"}},
 		Webhooks: []status.WebhookStatus{
 			{Repo: "a/b", Registered: true},
@@ -61,22 +61,26 @@ func TestStatusHasIssues(t *testing.T) {
 	if statusHasIssues(healthy) {
 		t.Error("healthy status reported issues")
 	}
+	// A server where nothing has a domain runs no Caddy; that is not an issue.
+	if statusHasIssues(&status.ServerStatus{Caddy: status.CaddyStatus{Needed: false}}) {
+		t.Error("a stopped Caddy that is not needed reported issues")
+	}
 
 	tests := []struct {
 		name string
 		s    *status.ServerStatus
 	}{
-		{"caddy down", &status.ServerStatus{Caddy: status.CaddyStatus{Running: false}}},
+		{"caddy down", &status.ServerStatus{Caddy: status.CaddyStatus{Needed: true, Running: false}}},
 		{"stack stopped", &status.ServerStatus{
-			Caddy:  status.CaddyStatus{Running: true},
+			Caddy:  status.CaddyStatus{Needed: true, Running: true},
 			Stacks: []status.StackStatus{{State: "stopped"}},
 		}},
 		{"webhook unregistered", &status.ServerStatus{
-			Caddy:    status.CaddyStatus{Running: true},
+			Caddy:    status.CaddyStatus{Needed: true, Running: true},
 			Webhooks: []status.WebhookStatus{{Repo: "a/b", Registered: false}},
 		}},
 		{"webhook unknown", &status.ServerStatus{
-			Caddy:    status.CaddyStatus{Running: true},
+			Caddy:    status.CaddyStatus{Needed: true, Running: true},
 			Webhooks: []status.WebhookStatus{{Repo: "a/b", Unknown: true}},
 		}},
 	}

@@ -17,6 +17,7 @@ import (
 	"maps"
 	"net"
 	"os"
+	"os/exec"
 	"os/user"
 	"path/filepath"
 	"slices"
@@ -34,6 +35,7 @@ import (
 	"github.com/nogo/herald/internal/maintenance"
 	"github.com/nogo/herald/internal/secrets"
 	"github.com/nogo/herald/internal/status"
+	"github.com/nogo/herald/internal/systemd"
 )
 
 // Check categories, in display order.
@@ -119,7 +121,9 @@ func Run(ctx context.Context, d Deps) *Diagnosis {
 	di.checkEnvironment(ctx, d)
 	di.checkConfigAndRepo(ctx, d)
 	di.checkGitHub(ctx, d)
-	di.checkCaddy(ctx, d)
+	if d.Config == nil || d.Config.NeedsProxy() {
+		di.checkCaddy(ctx, d)
+	}
 	di.checkRoutes(ctx, d)
 	di.checkStacks(ctx, d)
 	di.checkOrphans(ctx, d)
@@ -142,18 +146,32 @@ func (di *Diagnosis) warn(category, label, detail, fix string) {
 }
 
 func (di *Diagnosis) checkEnvironment(ctx context.Context, d Deps) {
-	if v, err := bootstrap.CheckDocker(ctx); err != nil {
-		di.fail(catSystem, "docker", "docker info failed",
-			"install Docker and ensure your user is in the 'docker' group")
+	// Docker is needed only for compose stacks (and the caddy-docker-proxy that
+	// routes them). Without config, assume it is, as earlier versions did.
+	if d.Config == nil || d.Config.NeedsDocker() {
+		if v, err := bootstrap.CheckDocker(ctx); err != nil {
+			di.fail(catSystem, "docker", "docker info failed",
+				"install Docker and ensure your user is in the 'docker' group")
+		} else {
+			// CheckDocker returns "Docker 29.5.2"; trim the redundant prefix.
+			di.pass(catSystem, "docker "+strings.TrimPrefix(v, "Docker "))
+		}
+
+		if v, err := bootstrap.CheckDockerCompose(ctx); err != nil {
+			di.fail(catSystem, "compose", "plugin not found", "install the Docker Compose plugin")
+		} else {
+			di.pass(catSystem, "compose "+v)
+		}
 	} else {
-		// CheckDocker returns "Docker 29.5.2"; trim the redundant prefix.
-		di.pass(catSystem, "docker "+strings.TrimPrefix(v, "Docker "))
+		di.pass(catSystem, "docker: not needed (no compose stacks)")
 	}
 
-	if v, err := bootstrap.CheckDockerCompose(ctx); err != nil {
-		di.fail(catSystem, "compose", "plugin not found", "install the Docker Compose plugin")
-	} else {
-		di.pass(catSystem, "compose "+v)
+	if d.Config != nil && hasQuadletStacks(d.Config) {
+		if v, err := checkPodman(ctx); err != nil {
+			di.fail(catSystem, "podman", "podman not found", "install Podman")
+		} else {
+			di.pass(catSystem, "podman "+v)
+		}
 	}
 
 	if v, err := bootstrap.CheckGit(ctx); err != nil {
@@ -255,8 +273,33 @@ func (di *Diagnosis) checkGitHub(ctx context.Context, d Deps) {
 	}
 }
 
-// acmeLogHint is the one command that explains any certificate problem here.
-const acmeLogHint = "docker logs herald-caddy 2>&1 | grep -iE 'challenge|caa|renew'"
+func hasQuadletStacks(cfg *config.Config) bool {
+	for _, stack := range cfg.Stacks {
+		if stack.IsQuadlet() {
+			return true
+		}
+	}
+	return false
+}
+
+// checkPodman returns the Podman client version. The CLI runs it directly;
+// doctor is not part of herald.service's sandbox.
+func checkPodman(ctx context.Context) (string, error) {
+	out, err := exec.CommandContext(ctx, "podman", "version", "--format", "{{.Client.Version}}").Output()
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+// acmeLogHint is the one command that explains any certificate problem here:
+// Docker's container log, or the journal of the rootless Quadlet unit.
+func acmeLogHint(mgr *caddy.CaddyManager) string {
+	if mgr.UsesDocker() {
+		return "docker logs herald-caddy 2>&1 | grep -iE 'challenge|caa|renew'"
+	}
+	return "journalctl --user -u herald-caddy | grep -iE 'challenge|caa|renew'"
+}
 
 func (di *Diagnosis) checkCaddy(ctx context.Context, d Deps) {
 	mgr := &caddy.CaddyManager{Config: d.Config, Logger: d.Logger, HeraldPort: d.HeraldPort, Secrets: d.Secrets}
@@ -266,24 +309,29 @@ func (di *Diagnosis) checkCaddy(ctx context.Context, d Deps) {
 	running, err := mgr.IsRunning(ctx)
 	switch {
 	case err != nil:
-		di.warn(catCaddy, "running", "could not query Docker: "+err.Error(), "")
+		di.warn(catCaddy, "running", "could not query herald-caddy: "+err.Error(), "")
 	case !running:
-		di.fail(catCaddy, "running", "herald-caddy container is not running",
+		di.fail(catCaddy, "running", "herald-caddy is not running",
 			"herald caddy start (or restart herald.service)")
 	default:
 		di.pass(catCaddy, "running")
 	}
 
-	if !caddy.NetworkExists(ctx) {
-		di.fail(catCaddy, "network", "docker network 'caddy' does not exist", "herald caddy start creates it")
-	} else {
-		di.pass(catCaddy, "network")
+	// The caddy network carries compose stacks to Caddy; Quadlet Caddy runs on
+	// the host network and has none.
+	if mgr.UsesDocker() {
+		if !caddy.NetworkExists(ctx) {
+			di.fail(catCaddy, "network", "docker network 'caddy' does not exist", "herald caddy start creates it")
+		} else {
+			di.pass(catCaddy, "network")
+		}
 	}
 
 	// Both read out of the running container, so they are meaningless when it is down.
 	if running {
-		di.checkCertificates(ctx, d)
-		di.checkRenewals(ctx)
+		hint := acmeLogHint(mgr)
+		di.checkCertificates(ctx, d, hint)
+		di.checkRenewals(ctx, hint)
 	}
 }
 
@@ -305,7 +353,7 @@ func deployedStackCount(d Deps) int {
 // checkCertificates reports certificates that are expired or too close to expiry
 // to still be renewing normally. A running Caddy serving a dead certificate is
 // otherwise indistinguishable from a healthy one.
-func (di *Diagnosis) checkCertificates(ctx context.Context, d Deps) {
+func (di *Diagnosis) checkCertificates(ctx context.Context, d Deps, acmeLogHint string) {
 	certs, err := caddy.ListCertificates(ctx)
 	if err != nil {
 		di.warn(catCaddy, "certificates", "could not read Caddy's certificate store: "+err.Error(), "")
@@ -350,7 +398,7 @@ func (di *Diagnosis) checkCertificates(ctx context.Context, d Deps) {
 // checkRenewals surfaces the newest ACME failure from Caddy's log. This catches a
 // broken renewal weeks before checkCertificates can — the certificate is still
 // valid while the renewals behind it are already failing.
-func (di *Diagnosis) checkRenewals(ctx context.Context) {
+func (di *Diagnosis) checkRenewals(ctx context.Context, acmeLogHint string) {
 	rerr, err := caddy.RecentRenewalError(ctx, caddy.RenewalErrorWindow)
 	if err != nil {
 		di.warn(catCaddy, "renewals", "could not read Caddy logs: "+err.Error(), "")
@@ -461,14 +509,14 @@ func (di *Diagnosis) checkStacks(ctx context.Context, d Deps) {
 // sessions. Quadlet stacks run in that manager: without linger they never start
 // at boot and stop when the last session of the user ends.
 func (di *Diagnosis) checkLinger(ctx context.Context, cfg *config.Config) {
-	if !slices.ContainsFunc(slices.Collect(maps.Values(cfg.Stacks)), config.Stack.IsQuadlet) {
+	if !hasQuadletStacks(cfg) {
 		return
 	}
 	name := strconv.Itoa(os.Getuid())
 	if u, err := user.Current(); err == nil {
 		name = u.Username
 	}
-	out, err := deployer.UserCommand(ctx, "loginctl", "show-user", strconv.Itoa(os.Getuid()), "-p", "Linger", "--value").Output()
+	out, err := systemd.UserCommand(ctx, "loginctl", "show-user", strconv.Itoa(os.Getuid()), "-p", "Linger", "--value").Output()
 	if err != nil || strings.TrimSpace(string(out)) != "yes" {
 		di.fail(catSystem, "linger", "quadlet stacks need the "+name+" user's systemd manager to run without a login",
 			"sudo loginctl enable-linger "+name)

@@ -32,6 +32,8 @@ git clone https://github.com/nogo/herald.git && cd herald && make
 
 ## Setup
 
+Docker is optional: compose stacks need it, Quadlet stacks (`runtime: quadlet`) run on rootless Podman alone.
+
 ```sh
 # 1. Install the binary, create the herald user, and install the systemd unit (root)
 curl -fsSL https://raw.githubusercontent.com/nogo/herald/main/scripts/install.sh | sudo sh

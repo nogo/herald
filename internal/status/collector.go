@@ -19,6 +19,7 @@ import (
 	"github.com/nogo/herald/internal/deployer"
 	githelper "github.com/nogo/herald/internal/git"
 	"github.com/nogo/herald/internal/preview"
+	"github.com/nogo/herald/internal/systemd"
 )
 
 // StatusCollector gathers live status from Docker, config, and state files.
@@ -43,6 +44,9 @@ type ServerStatus struct {
 
 // CaddyStatus describes the current state of the Caddy reverse proxy.
 type CaddyStatus struct {
+	// Needed is false when nothing in config has a domain: then no Caddy runs,
+	// and a stopped Caddy is not a problem.
+	Needed      bool   `json:"needed"`
 	Running     bool   `json:"running"`
 	Uptime      string `json:"uptime,omitzero"`
 	Email       string `json:"email,omitzero"`
@@ -144,13 +148,16 @@ func (c *StatusCollector) Collect(ctx context.Context) (*ServerStatus, error) {
 	// The server clone is the source of truth after a maintenance pull.
 	s.IaCCommit, _ = readGitHead(ctx, config.DataDir(c.DataDir).Repo())
 
-	// Caddy status.
-	if c.Caddy != nil {
+	// Caddy status. A server where nothing has a domain runs no Caddy, so
+	// there is nothing to ask (and maybe no Docker to ask).
+	s.Caddy.Needed = cfg.NeedsProxy()
+	if c.Caddy != nil && s.Caddy.Needed {
 		cs, err := c.Caddy.Status(ctx)
 		if err != nil {
 			c.Logger.Warn("could not get caddy status", "error", err)
 		} else {
 			s.Caddy = CaddyStatus{
+				Needed:      true,
 				Running:     cs.Running,
 				Uptime:      cs.Uptime,
 				Email:       cs.Email,
@@ -319,7 +326,7 @@ func UnitsState(ctx context.Context, services []string) (up, total int, state st
 		return 0, 0, "stopped", nil
 	}
 	args := append([]string{"--user", "show", "-p", "ActiveState", "--value"}, services...)
-	out, runErr := deployer.UserCommand(ctx, "systemctl", args...).Output()
+	out, runErr := systemd.UserCommand(ctx, "systemctl", args...).Output()
 	if runErr != nil {
 		return 0, len(services), "stopped", nil
 	}
