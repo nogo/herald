@@ -2,7 +2,11 @@ package caddy
 
 import (
 	"bytes"
+	"context"
+	"fmt"
 	"github.com/nogo/herald/internal/config"
+	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -260,5 +264,42 @@ func TestGenerateComposeContent_QuadletStackRoutes(t *testing.T) {
 		if strings.Contains(got, bad) {
 			t.Errorf("unexpected %q in:\n%s", bad, got)
 		}
+	}
+}
+
+// Switching back to server.proxy: docker starts the Docker caddy that the
+// Quadlet switch stopped with restart=no. Start must put restart=always back,
+// or the next reboot leaves the server without Caddy.
+func TestStart_DockerRestoresRestartPolicy(t *testing.T) {
+	dir := t.TempDir()
+	log := filepath.Join(dir, "docker.log")
+	script := fmt.Sprintf(`#!/bin/sh
+echo "$*" >> %q
+case "$1" in
+ network) if [ "$3" = bridge ]; then echo 172.17.0.1; fi ;;
+ ps) echo container ;;
+esac
+`, log)
+	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte(script), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	m := &CaddyManager{
+		Config: &config.Config{Server: config.Server{ServicesDir: dir, AcmeEmail: "ops@example.com"},
+			Stacks: map[string]config.Stack{"app": {Path: "stacks/app", Domain: "app.example.com"}}},
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}
+	if err := m.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	data, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := string(data)
+	up := strings.Index(calls, " up -d")
+	update := strings.Index(calls, "update --restart=always herald-caddy")
+	if up < 0 || update < up {
+		t.Fatalf("want compose up, then docker update --restart=always, got:\n%s", calls)
 	}
 }

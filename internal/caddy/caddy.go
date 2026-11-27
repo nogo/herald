@@ -162,6 +162,13 @@ func (m *CaddyManager) Start(ctx context.Context) error {
 		}
 		return err
 	}
+	// A switch to server.proxy: quadlet turned the restart policy off (see
+	// retireDockerCaddy), and compose up only starts the stopped container
+	// without restoring it. Put back what the compose file says, or a reboot
+	// leaves the server without Caddy.
+	if out, err := exec.CommandContext(ctx, "docker", "update", "--restart=always", caddyContainerName).CombinedOutput(); err != nil {
+		return fmt.Errorf("restoring caddy's restart policy: %w: %s", err, strings.TrimSpace(string(out)))
+	}
 
 	deadline := time.Now().Add(30 * time.Second)
 	for time.Now().Before(deadline) {
