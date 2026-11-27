@@ -202,6 +202,15 @@ func TestDeploy_QuadletRejectedLeavesInstalledUnits(t *testing.T) {
 		{"generator failure", func(t *testing.T, e *quadletEnv) {
 			t.Setenv("HERALD_TEST_GEN_FAIL", "1")
 		}, "unsupported key 'BogusKey'"},
+		// Stacks "mail" and "mail-web" may both ship mail-web.container.
+		{"unit of another stack", func(t *testing.T, e *quadletEnv) {
+			e.writeUnit(t, "mail-web.container", "[Container]\nImage=x\n[Install]\nWantedBy=default.target\n")
+			writeTestFile(t, filepath.Join(e.root, "mail-web", "mail-web.container"), "[Container]\nImage=y\n")
+		}, "generates mail-web.service, which"},
+		// A hand-written unit the stack is meant to replace.
+		{"hand-written unit", func(t *testing.T, e *quadletEnv) {
+			writeTestFile(t, filepath.Join(filepath.Dir(e.root), "mail.container"), "[Container]\nImage=y\n")
+		}, "generates mail.service, which"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -302,5 +311,15 @@ func TestDown_QuadletRefusesVolumes(t *testing.T) {
 	err := e.deployer().Down(context.Background(), "mail", true)
 	if err == nil || !strings.Contains(err.Error(), "podman volume rm") {
 		t.Fatalf("Down error = %v, want a refusal naming podman volume rm", err)
+	}
+}
+
+func writeTestFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0644); err != nil {
+		t.Fatal(err)
 	}
 }

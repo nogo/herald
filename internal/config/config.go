@@ -369,6 +369,22 @@ func validateQuadletStack(name string, stack Stack) error {
 	return nil
 }
 
+// reservedStackName says why a stack name would collide with something
+// herald runs itself, or "" when the name is free. A stack's compose project
+// is herald-<name>, its preview projects are herald-preview-<id>, and its
+// Quadlet units are <name> or <name>-*, next to Caddy's herald-caddy units.
+func reservedStackName(name string) string {
+	switch {
+	case name == "caddy":
+		return "its compose project herald-caddy is Caddy's"
+	case name == "herald", strings.HasPrefix(name, "herald-"):
+		return "its Quadlet units could be named herald-caddy, which is Caddy's"
+	case strings.HasPrefix(name, "preview-"):
+		return "compose projects herald-preview-* belong to preview environments"
+	}
+	return ""
+}
+
 func validate(cfg *Config) error {
 	if tls := cfg.Server.TLS; tls != nil {
 		if tls.DNS != "hetzner" {
@@ -428,6 +444,9 @@ func validate(cfg *Config) error {
 		// names, so restrict them to a safe lowercase set.
 		if !stackNameRe.MatchString(name) {
 			return fmt.Errorf("stack %q: name must match %s (lowercase alphanumeric, '-', '_')", name, stackNameRe.String())
+		}
+		if why := reservedStackName(name); why != "" {
+			return fmt.Errorf("stack %q: name is reserved: %s; pick another name", name, why)
 		}
 
 		// Exactly one source must be set.

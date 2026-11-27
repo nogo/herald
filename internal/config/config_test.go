@@ -1166,3 +1166,21 @@ func TestNeedsDocker(t *testing.T) {
 		})
 	}
 }
+
+// Stack names that would collide with Caddy's compose project or Quadlet
+// units, or with preview projects, are refused before anything deploys.
+func TestLoad_ReservedStackNames(t *testing.T) {
+	const head = "server:\n  name: test\n  acme_email: ops@example.com\n  services_dir: /opt\nstacks:\n"
+	for _, name := range []string{"caddy", "herald", "herald-caddy", "preview-x"} {
+		t.Run(name, func(t *testing.T) {
+			yaml := head + "  " + name + ":\n    path: stacks/x\n    runtime: quadlet\n"
+			_, err := config.Load(writeTempConfig(t, yaml))
+			if err == nil || !strings.Contains(err.Error(), "name is reserved") {
+				t.Fatalf("Load error = %v, want a reserved-name refusal", err)
+			}
+		})
+	}
+	if _, err := config.Load(writeTempConfig(t, head+"  heraldry:\n    path: stacks/x\n    runtime: quadlet\n")); err != nil {
+		t.Errorf("a name merely starting with herald was refused: %v", err)
+	}
+}

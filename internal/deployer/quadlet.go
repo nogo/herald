@@ -356,6 +356,55 @@ func restartQuadlet(ctx context.Context, units []quadletUnit) error {
 	return systemctlUser(ctx, append([]string{"restart"}, mainServices(units)...)...)
 }
 
+// checkUnitCollisions refuses units whose service another Quadlet file of the
+// user already generates: another stack's (stacks "mail" and "mail-web" may
+// both ship mail-web.container), Caddy's herald-caddy, or a hand-written unit
+// such as the stalwart.container a stack is meant to replace. Quadlet would
+// silently keep only one of the two.
+func checkUnitCollisions(stackName string, units []quadletUnit) error {
+	quadletDir, err := systemd.QuadletDir()
+	if err != nil {
+		return err
+	}
+	root, err := QuadletRoot()
+	if err != nil {
+		return err
+	}
+	own := filepath.Join(root, stackName)
+	want := map[string]string{} // service → this stack's file
+	for _, u := range units {
+		want[u.service()] = u.file
+	}
+	var errs []error
+	walkErr := filepath.WalkDir(quadletDir, func(path string, e os.DirEntry, err error) error {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if e.IsDir() {
+			if path == own {
+				return filepath.SkipDir // this stack's installed units are replaced, not collided with
+			}
+			return nil
+		}
+		ext := filepath.Ext(e.Name())
+		if serviceSuffix[ext] == "" {
+			return nil
+		}
+		other := quadletUnit{file: e.Name(), name: strings.TrimSuffix(e.Name(), ext), ext: ext}
+		if file, clash := want[other.service()]; clash {
+			errs = append(errs, fmt.Errorf("%s generates %s, which %s already does; rename one of them", file, other.service(), path))
+		}
+		return nil
+	})
+	if walkErr != nil {
+		return fmt.Errorf("scanning %s for unit collisions: %w", quadletDir, walkErr)
+	}
+	return errors.Join(errs...)
+}
+
 func systemctlUser(ctx context.Context, args ...string) error {
 	out, err := systemd.UserCommand(ctx, "systemctl", append([]string{"--user"}, args...)...).CombinedOutput()
 	if err != nil {
@@ -372,6 +421,9 @@ func (d *Deployer) upQuadlet(ctx context.Context, u ui.UI, stackName string, sta
 		var err error
 		units, err = checkQuadletFiles(inst.RepoDir(), stackName)
 		if err != nil {
+			return err
+		}
+		if err := checkUnitCollisions(stackName, units); err != nil {
 			return err
 		}
 		return stageQuadlet(ctx, d.Logger, inst, units)
