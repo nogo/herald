@@ -4,15 +4,15 @@
 
 Your repo. Your server. Herald in between.
 
-Herald turns a single server into a GitHub-driven Docker Compose deploy target. App repo pushes deploy stacks. Server repo pushes update deployment wiring. Herald handles the glue between GitHub, Docker Compose, Caddy TLS, encrypted secrets, preview environments, and operational status.
+Herald turns a single server into a GitHub-driven deploy target for Docker Compose stacks and rootless Podman Quadlet stacks. App repo pushes deploy stacks. Server repo pushes update deployment wiring. Herald handles the glue between GitHub, Docker Compose or Podman, Caddy TLS, encrypted secrets, preview environments, and operational status.
 
 Without GitHub, the server repo is a bare repo on the server itself (`herald init` with no argument). The operator's `git push` over SSH is the deploy path; no GitHub token or `deploy_domain` is needed.
 
 ## Outcome
 
-A single-binary daemon that runs on one server and reacts to GitHub events. Push app code, and the matching stack deploys. Push server config, and Herald pulls the server repo, reloads config, keeps webhooks and Caddy wiring current, and deploys path-sourced stacks that opted into auto-deploy. Secrets are encrypted. TLS is automatic. The server is reproducible from one repo.
+A single-binary daemon that runs on one server and reacts to GitHub events. Push app code, and the matching stack deploys. Push server config, and Herald pulls the server repo, reloads config, keeps webhooks and Caddy wiring current, and deploys path-sourced stacks that opted into auto-deploy. Secrets are encrypted. TLS is automatic. The server is reproducible from one repo. Stacks run on Docker Compose or on rootless Podman under systemd; a server whose stacks all run on Podman needs no Docker.
 
-Herald manages **stacks** — compose projects with a domain, secrets, and a source — and **routes** from the server's Caddy to services on its network. Whether a stack is your app from GitHub or Nextcloud from your IaC repo, it's the same concept, same config, same deploy command. A route deploys nothing: it gives a domain on this server to a service that runs on another machine.
+Herald manages **stacks** — compose projects or Quadlet units, with secrets, a source and usually a domain — and **routes** from the server's Caddy to services on its network. Whether a stack is your app from GitHub or Nextcloud from your IaC repo, it's the same concept, same config, same deploy command. A route deploys nothing: it gives a domain on this server to a service that runs on another machine.
 
 ## Value Proposition
 
@@ -24,7 +24,7 @@ Herald's value is the wiring you'd never want to do by hand:
 
 3. **Config-as-code without Terraform semantics** — One `config.yml` per server, versioned in git. No database, no web UI state, no provider graph, no remote state. The repo describes what should run on this server; Herald operates it.
 
-4. **Secrets management** — Age-encrypted at rest, auto-generated on first deploy, resolved at deploy time into env files and Docker secrets. No external vault needed for single-server setups.
+4. **Secrets management** — Age-encrypted at rest, auto-generated on first deploy, resolved at deploy time into env files and Docker secrets, or Podman secrets for Quadlet stacks. The master key can be sealed to the machine with systemd-creds. No external vault needed for single-server setups.
 
 5. **Automatic TLS** — Caddy provisions certificates for every domain declared in config. Adding a domain is one line in YAML.
 
@@ -39,7 +39,7 @@ Herald is **not** a Docker Compose wrapper. If the user is running `herald` comm
 ## Constraints
 
 ### Single binary, no database
-Herald stores state in files and git repos. No PostgreSQL, no Redis, no SQLite. Config lives in a git repo. Secrets live in an age-encrypted file. Runtime state is the filesystem and Docker itself.
+Herald stores state in files and git repos. No PostgreSQL, no Redis, no SQLite. Config lives in a git repo. Secrets live in an age-encrypted file. Runtime state is the filesystem, Docker, and the herald user's systemd manager.
 
 ### One server
 Herald deploys to one server. Its Caddy may route to services on other machines of the network. Multi-server orchestration is out of scope. If you need that, use Kubernetes or Nomad.
@@ -49,7 +49,7 @@ Herald deploys to one server. Its Caddy may route to services on other machines 
 Herald runs in one of two modes, chosen by `herald init`:
 
 - **GitHub** (`herald init owner/repo`): GitHub is the event source. Webhook integration is GitHub-specific (HMAC-SHA256 signatures, GitHub event payloads, GitHub OAuth device flow). Requires `server.deploy_domain`. After each server-repo push, Herald sets a commit status (`herald/<server name>`) on the pushed commit: ✓ when the config was applied, ✗ with the reason when it was rejected or a deploy failed.
-- **Bare repo** (`herald init`): the server repo is `<data_dir>/server.git`, cloned to `<data_dir>/repo`. A `pre-receive` hook rejects a push the daemon would refuse — invalid config, or a stack without a route — so the error appears in the pusher's terminal; a `post-receive` hook runs `herald signal` to sync the local daemon. Pushing to it is root-equivalent through Docker, so the operator's own SSH key is the only access control; the repo is group-shared (`core.sharedRepository=group`) so the operator pushes and `herald` reads. `repo:` stacks still clone from GitHub.
+- **Bare repo** (`herald init`): the server repo is `<data_dir>/server.git`, cloned to `<data_dir>/repo`. A `pre-receive` hook rejects a push the daemon would refuse — invalid config, or a stack without a route — so the error appears in the pusher's terminal; a `post-receive` hook runs `herald signal` to sync the local daemon. Pushing to it is root-equivalent through Docker on a server that runs Docker, and reaches every rootless container on one that does not, so the operator's own SSH key is the only access control; the repo is group-shared (`core.sharedRepository=group`) so the operator pushes and `herald` reads. `repo:` stacks still clone from GitHub.
 
 Other forges (Gitea, GitLab) are possible later, but not until these two are excellent.
 
@@ -57,7 +57,7 @@ Other forges (Gitea, GitLab) are possible later, but not until these two are exc
 A stack runs as a Docker Compose project (the default) or as rootless Podman Quadlet units (`runtime: quadlet`). Herald generates compose overrides and runs `docker compose up`, or installs Quadlet files and restarts their systemd services. It does not manage containers directly, so it inherits each runtime's capabilities and limitations. A server needs only the runtimes its stacks use.
 
 ### Caddy as reverse proxy
-TLS and routing are delegated to caddy-docker-proxy via container labels. Herald generates the labels; Caddy does the work.
+TLS and routing are delegated to Caddy. With `server.proxy: docker` (the default) it runs as caddy-docker-proxy and herald generates container labels. With `server.proxy: quadlet` it runs as a rootless Quadlet unit and herald writes its Caddyfile. Either way, Caddy does the work, and no Caddy runs when nothing has a domain.
 
 ## Non-Goals
 
@@ -77,7 +77,7 @@ Everything herald deploys is a stack. A stack has a domain, secrets, and a sourc
 A route is not a second kind of stack. It has a domain and an upstream, and nothing to deploy, so it has its own section (`routes:`) and no deploy command.
 
 ### Herald owns the wiring, not the runtime
-Herald's job ends after `docker compose up` succeeds. It does not monitor containers, restart crashed services, or collect logs. Docker and compose own the runtime. Herald owns the path from "config changed" to "containers running."
+Herald's job ends after `docker compose up` succeeds, or after a Quadlet stack's services restart. It does not monitor containers, restart crashed services, or collect logs. Docker and compose, or systemd and Podman, own the runtime. Herald owns the path from "config changed" to "containers running."
 
 ### Events over polling
 GitHub webhooks are the primary automation path. App repo pushes deploy apps. Server repo pushes update deployment wiring. Polling is a fallback for recovery or future non-GitHub setups, not the product model.

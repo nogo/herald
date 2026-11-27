@@ -93,7 +93,7 @@ Omitting `server.tls` preserves the existing Caddy setup.
 
 Each stack has a domain, secrets, and a source — either a GitHub repo (`repo:`) or a directory in the IaC repo (`path:`). The source field is the only fork in the deploy pipeline; everything else is shared.
 
-Each key under `stacks:` is the stack name used in CLI commands (`herald deploy <name>`).
+Each key under `stacks:` is the stack name used in CLI commands (`herald deploy <name>`). The names `caddy` and `herald`, and names starting with `preview-`, are reserved: they would collide with Caddy's compose project or Quadlet unit, or with preview projects.
 
 | Field | Applies to | Required | Default | Description |
 |---|---|---|---|---|
@@ -298,7 +298,7 @@ stacks:
 
 The stack directory holds ordinary Quadlet files: `.container`, `.pod`, `.network`, `.volume`, `.build`, `.image`, `.kube`. Herald reads the top level only and ignores other files.
 
-- Every file name is the stack name or starts with `<stack>-`, so units of two stacks never collide.
+- Every file name is the stack name or starts with `<stack>-`. A deploy fails when one of its units has the same name as another stack's installed unit (stacks `mail` and `mail-web` could both name a unit `mail-web`) or as Caddy's `herald-caddy`.
 - Every `.container`, `.pod` and `.kube` has an `[Install]` section (`WantedBy=default.target`), or it does not start at boot.
 - Order on host units with plain systemd keys in `[Unit]`: `Requires=storagebox.service`, `After=…`, `BindsTo=…`.
 - Each secret becomes the Podman secret `<stack>.<target>`. The `.container` file picks how the container sees it: `Secret=stalwart.admin_password,type=env,target=ADMIN_PASSWORD`. `type` is not used.
@@ -309,7 +309,7 @@ The stack directory holds ordinary Quadlet files: `.container`, `.pod`, `.networ
 
 Quadlet stacks are tested on Podman 6.2 and systemd 262. They need linger for the herald user, so its systemd manager runs without a login: `sudo loginctl enable-linger herald`. `herald doctor` checks linger.
 
-A server without compose stacks needs no Docker when it sets `server.proxy: quadlet`. Caddy then runs as the rootless Quadlet unit `herald-caddy`, from a Caddyfile herald writes, and only when something has a domain. Without any domain, the server runs no Caddy at all. Rootless Caddy binds ports 80 and 443 only when `net.ipv4.ip_unprivileged_port_start` is 80 or lower; `install.sh` sets that when Podman is installed. Switching an existing server to `proxy: quadlet` stops the Docker Caddy and keeps its container and volumes, but the Quadlet Caddy starts with an empty certificate store: Caddy issues every certificate again, so watch the Let's Encrypt rate limits.
+A server without compose stacks needs no Docker when it sets `server.proxy: quadlet`. Caddy then runs as the rootless Quadlet unit `herald-caddy`, from a Caddyfile herald writes, and only when something has a domain. Without any domain, the server runs no Caddy at all. Rootless Caddy binds ports 80 and 443 only when `net.ipv4.ip_unprivileged_port_start` is 80 or lower; `install.sh` sets that when Podman is installed. Switching an existing server to `proxy: quadlet` stops the Docker Caddy and keeps its container and volumes, but the Quadlet Caddy starts with an empty certificate store: the ACME account is restored from its backup, and Caddy issues every certificate again, so watch the Let's Encrypt rate limits.
 
 ---
 

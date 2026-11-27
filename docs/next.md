@@ -13,6 +13,11 @@ The maintenance pass behind `herald sync`, daemon startup and server-repo pushes
 - **`last-sync.json` is a pass record, not a state cache.** It still carries live state (stack state, orphans). Those fields are advisory "as seen during the last pass"; consumers that need "is it up now" query Docker. Shrink the file to pass history when it is next touched.
 - **`herald doctor --fix`.** Safe, Herald-owned repairs only: start Caddy, create the Caddy network, sync webhooks, generate declared `generate:` secrets, clean stale preview metadata. Never deploy, remove stacks, delete volumes or edit config.
 - **Custom `services_dir`** needs a hand edit of `ReadWritePaths` in the systemd unit. The installer could take the directory as an option.
+- **`runtime: unit`** ([#28](https://github.com/nogo/herald/issues/28)). Deliver a stack's secrets to a systemd user unit, on this server or another machine over SSH, with `systemd-creds encrypt --user` on the target, then restart the unit. Herald deploys nothing there. Tested by hand on systemd 262.
+- **Certificate migration between the two Caddy modes.** Switching `server.proxy` starts the other Caddy with an empty store. The maintenance pass restores the ACME account from its backup in the secrets store, so the account and CAA `accounturi` pins survive, but every certificate is issued again. Copying the certificates across would avoid that burst against the rate limits.
+- **Quadlet dry run on push.** The bare repo's `pre-receive` hook checks routes but not Quadlet files. Running Quadlet's dry run there would reject a bad unit in the pusher's terminal, not at deploy.
+- **A user ID per Quadlet stack.** Every Quadlet stack runs as the herald user, so one stack's container can reach another's files. Separate users with root-owned units under `/etc/containers/systemd/users/<uid>/` need a small privileged helper.
+- **Quadlet repo stacks and previews.** Only path stacks can run on Podman. App repos would ship Quadlet files and a `.build` unit; previews could use template units (`app@.container`). Not verified that `.network` and `.volume` units support templates.
 - **`herald destroy <stack>`** (down plus removing the deploy dir, volumes opt-in) is the fix command an orphan report wants. Manual only, never run by the daemon. Deferred until teardown semantics are designed.
 
 ## Rules for automated maintenance
@@ -21,7 +26,7 @@ Automation may do Herald-owned wiring:
 
 - pull the server repo, fast-forward only
 - apply config only when it validates, routes included; a broken push keeps the previous config and deploys nothing
-- ensure the Caddy container and network exist
+- ensure Caddy runs when something has a domain: the Docker container and network, or the Quadlet unit
 - reconcile GitHub webhooks: create missing, prune stale
 - write the report files
 - redeploy an `auto_deploy` path stack whose directory changed since its last successful deploy

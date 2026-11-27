@@ -1,5 +1,29 @@
 # Migration
 
+## Moving a server to Podman
+
+A server can move to rootless Podman one stack at a time. Compose and Quadlet stacks run side by side until the last compose stack is gone. Repo stacks and previews run on compose only, so a server that needs them keeps Docker.
+
+### Prepare the server
+
+1. Install Podman, then run the installer again. With Podman present it adds subuid/subgid ranges for the `herald` user, enables linger, and lowers `net.ipv4.ip_unprivileged_port_start` to 80 when it is higher.
+2. `sudo -iu herald herald doctor` checks Podman and linger.
+
+### Move a stack
+
+1. Write the stack's Quadlet files into its `path:` directory: `<stack>.container`, `<stack>-*.volume`, and so on, each `.container` with `[Install] WantedBy=default.target`. See [runtime: quadlet](config.md#runtime-quadlet--stacks-as-podman-units).
+2. Copy the stack's data from its Docker volumes or bind mounts to where the Quadlet units expect it. Files inside a rootless container belong to the herald user's subordinate IDs: set their owner with `podman unshare chown`. Test on a copy and keep a backup.
+3. Run `herald down <stack>` while `config.yml` still describes the compose stack. After the next step, `herald down` acts on the Quadlet units instead.
+4. In `config.yml`, add `runtime: quadlet`, drop `type:` from the stack's secrets (the `.container` file's `Secret=` lines pick env or mount), drop compose-only keys, and give a stack with a domain an `upstream:`. Push, then `herald deploy <stack>`.
+
+### Move Caddy
+
+Once no compose stack remains, set `server.proxy: quadlet` and push. The next maintenance pass, or `herald sync`, stops the Docker Caddy with its restart policy turned off and keeps its container and volumes, then starts Caddy as the rootless Quadlet unit `herald-caddy`.
+
+The Quadlet Caddy starts with an empty certificate store. The maintenance pass restores the ACME account from its backup in the secrets store, so the account stays the same, but Caddy issues every certificate again. On a server with many domains, mind the Let's Encrypt rate limits. Setting `server.proxy` back to `docker` starts the old container with its certificates.
+
+When Docker is no longer needed, uninstall it and run the installer again: the unit then drops `docker.service` and the Docker socket.
+
 ## 3.x to 4.0
 
 Herald 4.0 stops guessing how to route a stack and refuses configs that would leave a stack without a route. A 3.x config that relied on the guesses needs one or two fields added. Nothing else in `config.yml`, the secrets store or the data dir changes.

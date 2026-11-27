@@ -2,7 +2,7 @@
 
 Your repo. Your server. Herald in between.
 
-Herald is a single-binary deployment daemon for one Docker Compose server. It reacts to GitHub webhooks, deploys stacks, wires Caddy TLS, resolves encrypted secrets, and keeps the server reproducible from a git repo.
+Herald is a single-binary deployment daemon for one server. It reacts to GitHub webhooks or a `git push` to the server, deploys stacks as Docker Compose projects or rootless Podman Quadlet units, wires Caddy TLS, resolves encrypted secrets, and keeps the server reproducible from a git repo.
 
 No database. No control panel. No SSH deploy scripts.
 
@@ -18,7 +18,7 @@ Or with wget:
 wget -qO- https://raw.githubusercontent.com/nogo/herald/main/scripts/install.sh | sh
 ```
 
-This creates a `herald` user, downloads the latest binary, and sets up directories. Run as root.
+This creates a `herald` user, downloads the latest binary, and sets up directories. Run as root. It needs git and Docker or Podman. With Podman installed it also prepares the `herald` user for rootless containers: subuid/subgid ranges, linger, and `net.ipv4.ip_unprivileged_port_start=80` so a rootless Caddy can bind ports 80 and 443 (a lower value is kept).
 
 ### Upgrading
 
@@ -32,7 +32,7 @@ git clone https://github.com/nogo/herald.git && cd herald && make
 
 ## Setup
 
-Docker is optional: compose stacks need it, Quadlet stacks (`runtime: quadlet`) run on rootless Podman alone.
+Docker is optional: compose stacks need it, Quadlet stacks (`runtime: quadlet`) run on rootless Podman alone. A server without Docker sets `server.proxy: quadlet`, so Caddy runs as a rootless Quadlet unit too. `herald init` without a repo suggests that setting when Docker is missing.
 
 ```sh
 # 1. Install the binary, create the herald user, and install the systemd unit (root)
@@ -67,7 +67,7 @@ curl -fsSL https://raw.githubusercontent.com/nogo/herald/main/scripts/uninstall.
 | `/opt/deploy` (deployed stacks) | — | ✓ |
 | `herald` system user | — | ✓ |
 
-`--purge` is irreversible — the age key is deleted, so encrypted secrets can't be recovered. It asks for confirmation first; add `--yes` to skip the prompt in automation. Neither mode touches Docker: running `herald-*` containers and their volumes are left in place (the script prints how to remove them).
+`--purge` is irreversible — the age key is deleted, so encrypted secrets can't be recovered. It asks for confirmation first; add `--yes` to skip the prompt in automation. Neither mode touches Docker: running `herald-*` containers and their volumes are left in place (the script prints how to remove them). Quadlet units live in the `herald` user's home (`~/.config/containers/systemd/`); `--purge` removes the user but not its home.
 
 After setup, the intended workflow is git-driven:
 
@@ -115,9 +115,17 @@ stacks:
     domain: cloud.example.com
     auto_deploy: false
     update: stacks/nextcloud/update.sh
+
+  mail:
+    path: stacks/mail                # .container / .volume Quadlet files
+    runtime: quadlet                 # rootless Podman under systemd
+    secrets:
+      - key: mail/admin_password
+        target: admin_password       # podman secret "mail.admin_password"
+        generate: alphanumeric
 ```
 
-Each stack has a domain, secrets, and a source — either a GitHub repo (`repo:`) or a directory in the IaC repo (`path:`).
+Each stack has a domain, secrets, and a source — either a GitHub repo (`repo:`) or a directory in the IaC repo (`path:`). A stack runs as a Docker Compose project (the default) or, with `runtime: quadlet`, as rootless Podman Quadlet units in the herald user's systemd manager. One server repo may mix both. A Quadlet stack's domain is optional: a mail server that terminates its own TLS needs no Caddy, and a server where nothing has a domain runs no Caddy at all.
 
 See [docs/config.md](docs/config.md) for the full configuration reference.
 
@@ -126,11 +134,12 @@ See [docs/config.md](docs/config.md) for the full configuration reference.
 ```
 GitHub app push    → webhook → herald → git pull/build → docker compose up → live
 GitHub config push → webhook → herald → reload config → path stacks update
+Quadlet stack      → herald deploy → podman secrets → install units → systemctl --user restart
 ```
 
 Herald registers webhooks on your app repos and on the server repo via the GitHub API. When you push app code, Herald pulls, builds, and deploys the matching stack. When you push server config, Herald pulls the server repo, reloads config, and auto-deploys path-sourced stacks with `auto_deploy: true`. Caddy provisions TLS certificates automatically.
 
-Everything Herald manages is a stack: a Docker Compose project with a domain, secrets, and a source.
+Everything Herald manages is a stack: a Docker Compose project or a set of Quadlet units, with secrets, a source and usually a domain.
 
 A config push that would leave a stack without a route (no `service:` among several services, no declared or explicit `port:`) is rejected as a whole: the daemon keeps the previous config and deploys nothing. On a GitHub server repo the commit gets a ✗ status naming the stack; `herald init` without a repo installs a `pre-receive` hook that rejects such a push before it lands, so `git push` prints the error.
 
@@ -174,7 +183,7 @@ Install and removal are handled by `install.sh` / `uninstall.sh` (systemd is a o
 ```
 herald deploy <stack>       Deploy a stack
 herald deploy --all         Deploy all stacks
-herald down <stack>         Stop and remove a stack's containers
+herald down <stack>         Stop and remove a stack's containers (Quadlet: stop and uninstall its units)
 ```
 
 **Previews**
@@ -188,6 +197,7 @@ herald preview cleanup      Remove previews for deleted branches
 ```
 herald secret set <key>     Set a secret (interactive prompt)
 herald secret list          List secret keys
+herald secret seal-key      Seal age.key with systemd-creds (bound to this machine)
 ```
 
 **Infrastructure**
@@ -224,7 +234,8 @@ To create a GitHub OAuth App: [github.com/settings/applications/new](https://git
 
 See [SECURITY.md](SECURITY.md) for the full security model. Key points:
 
-- Secrets encrypted at rest with [age](https://age-encryption.org/)
+- Secrets encrypted at rest with [age](https://age-encryption.org/); the master key can be sealed to the machine with `systemd-creds` (`herald secret seal-key`)
+- Without Docker (`server.proxy: quadlet`, only Quadlet stacks), the herald user is not root-equivalent: containers and Caddy run rootless
 - GitHub tokens never in URLs, process args, or logs
 - Git hooks disabled on all operations; webhook git refs validated
 - Webhook HMAC-SHA256 + per-IP rate limiting
@@ -262,6 +273,7 @@ doco-cd does more: GitLab, Gitea and other forges, Docker Swarm, several hosts, 
 Herald covers the whole path from push to a live HTTPS URL, from one `config.yml`:
 
 - **Routing and TLS.** A domain is one line; Caddy gets the certificate. doco-cd leaves the reverse proxy to you.
+- **Docker or rootless Podman.** A stack can run as Podman Quadlet units under systemd, ordered on host units such as a mount. A server without Docker runs Caddy as a rootless Quadlet unit too.
 - **Generated secrets.** `generate:` creates a password on first deploy and keeps it age-encrypted on the server. Nobody types or sees it.
 - **Preview environments.** Each branch gets a subdomain, with no secrets and no previews from forks.
 - **Webhooks registered for you.** Herald creates and prunes them through the GitHub API.
@@ -278,6 +290,7 @@ If you already run your own proxy and certificates and want more forges or hosts
 ```
 /etc/herald/                  herald data
   age.key                     encryption key (BACK THIS UP)
+  age.key.cred                the key sealed with systemd-creds (after seal-key)
   secrets.age                 encrypted secrets
   repo/                       cloned server IaC repo
     config.yml
@@ -290,11 +303,16 @@ If you already run your own proxy and certificates and want more forges or hosts
     deployed_ref              last deployed ref (path stacks: IaC commit)
     secrets/<name>            docker secret files
     compose.override.yml      generated by herald
+    quadlet/                  Quadlet stacks: staged units, checked before install
   previews/<stack>-<branch>/  ephemeral preview environments
     repo/
     .env
     compose.override.yml
-  caddy/                      caddy-docker-proxy
+  caddy/                      caddy-docker-proxy, or the Caddyfile of the Quadlet Caddy
+
+~herald/.config/containers/systemd/
+  herald/<stack>/             installed Quadlet units of each Quadlet stack
+  herald-caddy/               Caddy's Quadlet unit (server.proxy: quadlet)
 ```
 
 ## Why port 9483?

@@ -4,7 +4,7 @@
 
 Herald is a git-to-production bridge for self-hosters. You declare what runs on your server in one YAML file. Herald handles everything between a config change and a live site with TLS.
 
-The user thinks in terms of "things with domains," not Docker projects, compose files, or container orchestration.
+The user thinks in terms of "things with domains," not Docker projects, compose files, or container orchestration. A stack runs on one of two runtimes: a Docker Compose project (the default) or rootless Podman Quadlet units in the herald user's systemd manager (`runtime: quadlet`). One server repo may mix both, and a server needs only the runtimes its stacks use.
 
 ## Domain Model
 
@@ -29,7 +29,9 @@ stacks:
 Every deploy, regardless of source, follows the same stages:
 
 ```
-resolve source → preflight → secrets → env + override → compose up
+                                        ┌→ env + override → compose up          (compose)
+resolve source → preflight → secrets ──┤
+                                        └→ check + stage → install units → restart   (quadlet)
 ```
 
 1. **Resolve source** — Clone/fetch from GitHub (`repo:`) or symlink from IaC repo (`path:`). The only stage that differs by source type.
@@ -37,6 +39,15 @@ resolve source → preflight → secrets → env + override → compose up
 3. **Secrets** — Resolve secret refs from the age-encrypted store. Auto-generate any with `generate:` set. Split into env vars and Docker secret files.
 4. **Env + Override** — Merge config file base with resolved secrets into `.env`. Generate `compose.override.yml` with caddy labels, network isolation, secret mounts, and env file references.
 5. **Compose up** — `docker compose up -d --build --remove-orphans`. Herald's job ends here.
+
+A Quadlet stack (path stacks only) forks after preflight. It writes no `.env` and no override:
+
+1. **Check** — every Quadlet file is named `<stack>` or `<stack>-*`, every `.container`/`.pod`/`.kube` has an `[Install]` section, and Quadlet's own dry run over a staged copy accepts the files. A rejected file fails the deploy before the installed units change.
+2. **Secrets** — each resolved secret becomes the Podman secret `<stack>.<target>`, created from stdin through `systemd-run --user`. The `.container` file's `Secret=` line picks env or mount.
+3. **Install units** — units removed from the stack are stopped, then the staged files replace `~/.config/containers/systemd/herald/<stack>/`.
+4. **Restart** — `systemctl --user daemon-reload`, a check that every service was generated, a rebuild of `.build`/`.image` units, then a restart of the stack's services. Herald's job ends here; systemd owns the runtime, including ordering on host units (`Requires=`, `BindsTo=`).
+
+Herald runs Podman only through the user's systemd manager (`systemd-run --user`, `systemctl --user`). A direct `podman` call fails inside herald.service's sandbox (`RestrictNamespaces`, read-only `/run/user`).
 
 Preview environments are the same pipeline with an ephemeral lifecycle: deploy on branch push, teardown on merge/delete.
 
@@ -60,7 +71,7 @@ Post-deploy hooks (`update:`) run after compose up for stacks that need custom m
 
 **`compose`** — Override generation and Docker Compose types (`Override`, `ServiceOverride`, `SecretFileDef`). Knows the compose file format. Does not know about stacks or deploy policy. Swappable if herald ever supports another container runtime.
 
-**`caddy`** — Reverse proxy lifecycle. Manages the caddy-docker-proxy container. Swappable for Traefik or nginx without changing the deploy model.
+**`caddy`** — Reverse proxy lifecycle, in one of two modes chosen by `server.proxy`. `docker` (the default) runs caddy-docker-proxy, which routes compose stacks by container labels. `quadlet` runs a rootless Quadlet unit, `herald-caddy`, on the host network from a Caddyfile herald writes; it serves no compose stacks. The mode is a server setting, never derived from the stacks, because a switch starts Caddy with an empty certificate store. No Caddy runs when nothing has a domain. Swappable for Traefik or nginx without changing the deploy model.
 
 **`secrets`** — Age-encrypted key-value store with auto-generation. Handles encrypt/decrypt, atomic writes, file locking. Does not know about deploy pipelines.
 
@@ -75,6 +86,8 @@ Post-deploy hooks (`update:`) run after compose up for stacks that need custom m
 ### Generic — could be libraries
 
 **`runner`** — Command execution with stream capture.
+
+**`systemd`** — Commands against the herald user's own systemd manager (`UserCommand` sets `XDG_RUNTIME_DIR`, which a system service lacks) and the user's Quadlet directory. Shared by `deployer`, `caddy`, `status` and `doctor`; it lives in a generic package because `caddy` cannot import `deployer`, which imports `caddy`.
 
 **`git`** — Authenticated git operations. Credential helper injection. No herald concepts.
 
@@ -103,6 +116,7 @@ Post-deploy hooks (`update:`) run after compose up for stacks that need custom m
 
      preview uses deployer (does not duplicate it)
      webhook dispatches to deployer and preview
+     deployer and caddy reach the user's systemd manager through systemd
 ```
 
 One orchestrator. Supporting packages are leaves. No circular dependencies. Preview delegates to deployer instead of reimplementing the pipeline.
@@ -119,6 +133,7 @@ Commands exist only when herald adds value beyond `docker compose`:
 | `herald down <stack>` | Resolve project name + teardown (convenience) |
 | `herald status` | Cross-stack view impossible without herald's model |
 | `herald secret set/list` | Encrypted store |
+| `herald secret seal-key` | Seal the master key to this machine with systemd-creds |
 | `herald preview list/remove/cleanup` | Ephemeral lifecycle management |
 | `herald init/install/auth` | One-time setup |
 | `herald sync` | Pull IaC repo + reconcile config + sync webhooks |
@@ -130,6 +145,7 @@ Not included: `logs`, `exec`, or anything that's just `docker compose <cmd>` wit
 ```
 /etc/herald/                  herald data
   age.key                     master encryption key (back this up)
+  age.key.cred                the key sealed with systemd-creds; read first when present
   secrets.age                 encrypted secrets store
   repo/                       cloned IaC repo
     config.yml                server configuration
@@ -142,11 +158,16 @@ Not included: `logs`, `exec`, or anything that's just `docker compose <cmd>` wit
   compose.override.yml        generated: caddy labels, networks, secret mounts
   deployed_ref                last deployed ref: <ref>@<commit>, or path@<IaC commit>
   deployed_config             config fingerprint of the last deploy (drift detection)
+  quadlet/                    Quadlet stacks: staged units, checked before install
 
 /opt/deploy/previews/
   <stack>-<branch>/           ephemeral preview environments (same structure)
 
-/opt/deploy/caddy/            caddy-docker-proxy
+/opt/deploy/caddy/            caddy-docker-proxy, or the Caddyfile (and DNS-01 Dockerfile) of the Quadlet Caddy
+
+~herald/.config/containers/systemd/
+  herald/<stack>/             installed Quadlet units, one directory per Quadlet stack
+  herald-caddy/               Caddy's Quadlet unit with server.proxy: quadlet
 ```
 
 Flat deploy directory. No `apps/` vs `services/` split — all stacks are peers.

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Herald — your repo, your server, Herald in between</title>
-<meta name="description" content="Herald turns one server into a git-driven Docker Compose host. One daemon, no database. Push makes it live.">
+<meta name="description" content="Herald turns one server into a git-driven host for Docker Compose or rootless Podman stacks. One daemon, no database. Push makes it live.">
 <meta name="color-scheme" content="dark">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="alternate" type="text/markdown" href="llms.txt" title="Herald for language models">
@@ -313,12 +313,13 @@
       |   |       <span class="tagline">Herald in between.</span>
       \___/</pre>
         <h1 id="about-h" class="visually-hidden">Your repo. Your server. Herald in between.</h1>
-        <p class="muted">Herald turns one server into a git-driven Docker Compose host: a VPS, a Raspberry Pi, the box under your desk. You push. Herald carries the word to it and makes it live.</p>
+        <p class="muted">Herald turns one server into a git-driven host for Docker Compose or rootless Podman stacks: a VPS, a Raspberry Pi, the box under your desk. You push. Herald carries the word to it and makes it live.</p>
         <dl class="kv">
           <dt>database</dt><dd class="hl">none</dd>
           <dt>runs as</dt><dd>one daemon, one binary</dd>
+          <dt>runtime</dt><dd>Docker Compose or rootless Podman Quadlet, per stack</dd>
           <dt>config</dt><dd>config.yml in git</dd>
-          <dt>state</dt><dd>git, files and Docker</dd>
+          <dt>state</dt><dd>git, files, and Docker or systemd</dd>
           <dt>port</dt><dd>9483 <span class="dim">— H≈9 E≈4 R≈8 A≈3, read from the letter shapes</span></dd>
           <dt>license</dt><dd>BSD-3-Clause</dd>
         </dl>
@@ -379,7 +380,7 @@
           <dt>server repo wiring</dt>
           <dd>A push to the server repo reloads config, keeps webhooks in sync and redeploys the stacks that changed.</dd>
           <dt>secrets management</dt>
-          <dd>Secrets are age-encrypted on the server and never stored in git. Set one with herald secret set. Herald delivers it as an env var or a Docker secret.</dd>
+          <dd>Secrets are age-encrypted on the server and never stored in git. Set one with herald secret set. Herald delivers it as an env var, a Docker secret or a Podman secret. herald secret seal-key binds the master key to the machine.</dd>
           <dt>generated secrets</dt>
           <dd>Write generate: alphanumeric, base64 or hex. Herald creates the value on first deploy and keeps it stable after that. Nobody has to invent or see a password.</dd>
           <dt>automatic TLS</dt>
@@ -392,6 +393,8 @@
           <dd>Opted-in stacks show up, degraded or down, with 90 days of history. Nothing else is public.</dd>
           <dt>herald doctor</dt>
           <dd>Diagnoses deploy and wiring problems and prints the command that fixes them.</dd>
+          <dt>Docker or rootless Podman</dt>
+          <dd>A stack runs as a compose project or as Podman Quadlet units under systemd, ordered on host units such as a mount. Without Docker, Caddy runs rootless too, and no socket is root.</dd>
           <dt>works without GitHub</dt>
           <dd>The server repo can be a bare repo on the box. Your git push over SSH is the deploy.</dd>
         </dl>
@@ -441,7 +444,7 @@
       <div class="cmd"><span class="ps">~/herald $</span> <span class="typed">cat install.txt</span></div>
       <div class="out">
         <h2 id="install-h">Install</h2>
-        <p class="note">as root, on a fresh server with Docker</p>
+        <p class="note">as root, on a fresh server with Docker or Podman</p>
 <pre class="plain"><code>curl -fsSL https://raw.githubusercontent.com/nogo/herald/main/scripts/install.sh | sh
 sudo -iu herald herald init myorg/my-server
 sudo systemctl enable --now herald</code></pre>
@@ -459,7 +462,7 @@ sudo systemctl enable --now herald</code></pre>
   not multi-server      one Herald per server
   not a web UI          config is YAML in git
   not CI                run tests in GitHub Actions, deploy on success
-  not a compose wrapper Compose owns the runtime; Herald owns push to running</pre>
+  not a compose wrapper Compose or systemd owns the runtime; Herald owns push to running</pre>
       </div>
       <div class="cmd tail" aria-hidden="true"><span class="ps">~/herald $</span> <span class="cursor"></span></div>
     </section>

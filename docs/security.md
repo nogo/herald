@@ -6,11 +6,12 @@ Herald operates with three trust levels:
 
 ### 1. The herald binary (highest trust)
 
-Herald runs as a dedicated system user with Docker socket access. **Docker socket access is equivalent to root** on the host — any process that can talk to the Docker socket can run privileged containers, mount the host filesystem, and escalate to full root.
+Herald runs as a dedicated system user. What that user can reach depends on the server:
 
-Herald mitigates this with systemd hardening (`NoNewPrivileges`, `ProtectSystem=strict`, `PrivateTmp`), but the Docker socket itself remains the primary attack surface.
+- **With Docker** (any compose stack, or `server.proxy: docker`, the default), the herald user is in the `docker` group. **Docker socket access is equivalent to root** on the host: any process that can talk to the Docker socket can run privileged containers, mount the host filesystem, and escalate to full root. Herald mitigates this with systemd hardening (`NoNewPrivileges`, `ProtectSystem=strict`, `PrivateTmp`), but the Docker socket itself remains the primary attack surface.
+- **Without Docker** (only `runtime: quadlet` stacks and `server.proxy: quadlet`), the herald user is **not root-equivalent**. Stacks and Caddy run as rootless Podman containers in the herald user's own systemd manager, with no container socket mounted anywhere. A compromise reaches the herald user: its rootless containers, its files under the data dir and `services_dir`, and the secrets herald can decrypt. It does not reach root or other users' files, barring a kernel or Podman escape.
 
-**Future mitigation**: Podman rootless mode eliminates this risk entirely. A compromised Podman user can only affect their own containers, not the host. Herald's architecture is designed to support Podman as a drop-in replacement.
+Herald calls Podman only through `systemd-run --user`, so herald.service keeps its hardening (`RestrictNamespaces`, read-only `/run/user`); the user manager runs Podman outside that sandbox.
 
 ### 2. The server IaC repo (high trust)
 
@@ -19,9 +20,12 @@ The server repo (`config.yml`, compose files, deploy scripts) has the same effec
 - Execute arbitrary shell scripts via `update_script`
 - Mount arbitrary host paths via compose `override`
 - Run privileged containers via compose override
+- Run any Quadlet unit as the herald user, with any Podman option (`PodmanArgs=`, host-path `Volume=`), on a Quadlet stack
 - Access all secrets in the store
 
-**Treat the IaC repo with the same security as root access to the server.**
+**Treat the IaC repo with the same security as root access to the server.** On a server without Docker it is the same as access to the herald user, which holds every secret.
+
+Quadlet stacks are path stacks: their units come only from the IaC repo, so the app-repo host-access check below does not apply to them. Herald checks their file names, `[Install]` sections and Quadlet's own dry run, which catch mistakes, not malice.
 
 ### 3. App repos (moderate trust)
 
@@ -78,6 +82,13 @@ under `services_dir`. These are unencrypted on disk. Protect `services_dir` and
 **exclude it from backups**, or encrypt those backups — anyone who can read a
 deploy directory can read that stack's secrets.
 
+**Podman secrets are not encrypted either.** A Quadlet stack's secrets, and the
+Hetzner token of the Quadlet Caddy, are stored as Podman secrets with Podman's
+default file driver, which keeps the values base64-encoded, not encrypted, under
+the herald user's `~/.local/share/containers/storage/secrets/`. Treat that
+directory like a deploy directory: protect it and keep it out of backups. Herald
+delivers each value on stdin, never on a command line.
+
 ## Network Security
 
 ### Webhook endpoint
@@ -105,10 +116,11 @@ deploy directory can read that stack's secrets.
 
 ## Recommendations
 
-1. **Run herald as a dedicated user**, not root. The `herald` user should only be in the `docker` group.
+1. **Run herald as a dedicated user**, not root. The `herald` user should only be in the `docker` group, and only on a server that runs Docker.
 2. **Back up `/etc/herald/age.key`** to a password manager or offline storage.
 3. **Use `herald auth login`** instead of `--github-token` flags (CLI args are visible in process listings).
 4. **Use stdin for secrets**: `echo "value" | herald secret set key` instead of `herald secret set key value`.
 5. **Review IaC repo changes** — they have root-equivalent trust. Use branch protection and PR reviews.
 6. **Keep the herald binary updated** — security fixes are applied via new releases.
-7. **Consider Podman** for rootless container runtime in the future.
+7. **Prefer a server without Docker** where its stacks allow it: `runtime: quadlet` on every stack and `server.proxy: quadlet` remove the root-equivalent Docker socket from the herald user.
+8. **Seal the master key** with `herald secret seal-key`, after an offline backup of `age.key`.
