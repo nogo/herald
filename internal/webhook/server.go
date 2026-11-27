@@ -144,18 +144,14 @@ func (s *Server) dispatch(fn func()) {
 
 // Handler returns the configured ServeMux with rate limiting.
 func (s *Server) Handler() http.Handler {
-	// Per-IP rate limits: 30 requests/minute for webhooks, 6/minute for auth
-	// failures. Keying by client IP prevents one source from starving others.
-	webhookRL := newKeyedRateLimiter(0.5, 10) // 0.5/sec = 30/min, burst of 10
+	// Only failed signatures count against the limit: 30/minute per client IP,
+	// burst of 10. Behind Caddy every request shares Caddy's address, so
+	// counting all requests would let an unsigned flood lock GitHub out.
+	failedSigRL := newKeyedRateLimiter(0.5, 10)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /webhook", func(w http.ResponseWriter, r *http.Request) {
-		if !webhookRL.Allow(clientIP(r)) {
-			slog.Warn("webhook rate limited", "remote", r.RemoteAddr)
-			writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "rate limited"})
-			return
-		}
-		s.handleWebhook(w, r)
+		s.handleWebhook(w, r, failedSigRL)
 	})
 	mux.HandleFunc("GET /health", s.handleHealth)
 	mux.HandleFunc("POST /sync", s.handleSync)
@@ -185,7 +181,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
-func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request, failedSigRL *keyedRateLimiter) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxBodySize)
 
 	body, err := io.ReadAll(r.Body)
@@ -198,6 +194,11 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 	eventType := r.Header.Get("X-GitHub-Event")
 
 	if !s.verifySignature(body, r.Header.Get("X-Hub-Signature-256")) {
+		if !failedSigRL.Allow(clientIP(r)) {
+			slog.Warn("webhook rate limited", "remote", r.RemoteAddr)
+			writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "rate limited"})
+			return
+		}
 		slog.Info("webhook rejected",
 			"event", eventType,
 			"result", "rejected: invalid signature",

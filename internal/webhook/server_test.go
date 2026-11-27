@@ -452,3 +452,25 @@ func TestPreviewDeploy(t *testing.T) {
 		t.Fatal("timeout waiting for OnPreviewDeploy callback")
 	}
 }
+
+// Behind Caddy every request arrives from the same peer address, so the rate
+// limit must not let unsigned requests use up GitHub's share. Only failed
+// signatures count against it.
+func TestRateLimit_UnsignedFloodDoesNotBlockSignedDelivery(t *testing.T) {
+	h := newServer().Handler()
+	body := []byte(`{"ref":"refs/heads/main","after":"abc123","repository":{"full_name":"nogo/budget-app"},"pusher":{"name":"test"}}`)
+	bad := map[string]string{"X-GitHub-Event": "push", "X-Hub-Signature-256": "sha256=" + strings.Repeat("a", 64)}
+
+	last := 0
+	for range 20 {
+		last = post(h, "/webhook", body, bad).Code
+	}
+	if last != http.StatusTooManyRequests {
+		t.Fatalf("20th unsigned request: got %d, want 429", last)
+	}
+
+	rec := post(h, "/webhook", body, map[string]string{"X-GitHub-Event": "push", "X-Hub-Signature-256": sign(body)})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("signed delivery after the flood: got %d, want 200", rec.Code)
+	}
+}

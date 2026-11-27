@@ -73,7 +73,7 @@ deploy directory can read that stack's secrets.
 
 - **HMAC-SHA256 signature verification** on every request (constant-time comparison via `hmac.Equal`)
 - **10 MB body size limit** prevents memory exhaustion
-- **Rate limited per client IP**: 30 requests/minute with burst of 10 (one source cannot starve others)
+- **Failed signatures are rate limited** per client IP: 30/minute with burst of 10. Valid signatures are never limited, so an unsigned flood through Caddy (which every request shares as its client IP) cannot lock GitHub out
 - Payload repo names are matched against config (case-insensitive) — unknown repos are ignored
 - Webhook payloads cannot trigger arbitrary commands; only configured apps/stacks are deployable
 - Git refs from webhooks are validated (no leading `-`, restricted charset) to prevent argument injection
