@@ -327,7 +327,7 @@ func TestEnsureCaddy_ReappliesDNSSetupWhileRunning(t *testing.T) {
 			t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
 
 			r := &Runner{Logger: discardLogger(t), HeraldPort: 9483, Secrets: secrets.NewStore(dir)}
-			cfg := &config.Config{Server: config.Server{ServicesDir: dir, TLS: tc.tls}}
+			cfg := &config.Config{Server: config.Server{ServicesDir: dir, DeployDomain: "herald.example.com", TLS: tc.tls}}
 			if tc.tls == nil {
 				// First pass writes the compose file; the case under test is the next one.
 				r.ensureCaddy(context.Background(), cfg)
@@ -388,7 +388,7 @@ func TestEnsureCaddy_ReappliesWhenRoutesChange(t *testing.T) {
 	}
 	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
 	r := &Runner{Logger: discardLogger(t), HeraldPort: 9483, Secrets: secrets.NewStore(dir)}
-	cfg := &config.Config{Server: config.Server{ServicesDir: dir}}
+	cfg := &config.Config{Server: config.Server{ServicesDir: dir, DeployDomain: "herald.example.com"}}
 	ctx := context.Background()
 
 	steps := []struct {
@@ -412,5 +412,33 @@ func TestEnsureCaddy_ReappliesWhenRoutesChange(t *testing.T) {
 		if _, err := os.Stat(applied); (err == nil) != s.applied {
 			t.Errorf("%s: compose up ran = %v, want %v", s.name, err == nil, s.applied)
 		}
+	}
+}
+
+// A server where nothing has a domain needs no proxy: ensureCaddy neither
+// starts Caddy nor touches docker, so a Podman-only server passes maintenance.
+func TestEnsureCaddy_NotNeededWithoutDomains(t *testing.T) {
+	dir := t.TempDir()
+	called := filepath.Join(dir, "called")
+	script := "#!/bin/sh\ntouch " + called + "\n"
+	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	r := &Runner{Logger: discardLogger(t), HeraldPort: 9483, Secrets: secrets.NewStore(dir)}
+	cfg := &config.Config{
+		Server: config.Server{ServicesDir: dir},
+		Stacks: map[string]config.Stack{"stalwart": {Path: "stacks/stalwart", Runtime: config.RuntimeQuadlet}},
+	}
+	if got := r.ensureCaddy(context.Background(), cfg); got != "not needed" {
+		t.Errorf("ensureCaddy = %q, want %q", got, "not needed")
+	}
+	if _, err := os.Stat(called); err == nil {
+		t.Error("docker ran although no proxy is needed")
+	}
+
+	cfg.Stacks["wiki"] = config.Stack{Path: "stacks/wiki", Domain: "wiki.example.com"}
+	if !needsProxy(cfg) {
+		t.Error("needsProxy = false with a stack domain, want true")
 	}
 }

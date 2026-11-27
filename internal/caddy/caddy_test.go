@@ -4,13 +4,14 @@ import (
 	"bytes"
 	"github.com/nogo/herald/internal/config"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"text/template"
 )
 
 func TestGenerateComposeContent(t *testing.T) {
-	content := generateComposeContent("admin@example.com", "", "deploy.example.com", 8080, nil, nil)
+	content := generateComposeContent("admin@example.com", "", "deploy.example.com", 8080, nil, nil, nil)
 
 	checks := []string{
 		"lucaslorentz/caddy-docker-proxy:2.9",
@@ -47,14 +48,14 @@ func TestGenerateComposeContent(t *testing.T) {
 
 func TestGenerateComposeContentAcmeCA(t *testing.T) {
 	const staging = "https://acme-staging-v02.api.letsencrypt.org/directory"
-	content := generateComposeContent("admin@example.com", staging, "deploy.example.com", 8080, nil, nil)
+	content := generateComposeContent("admin@example.com", staging, "deploy.example.com", 8080, nil, nil, nil)
 	if !strings.Contains(content, `caddy.acme_ca: "`+staging+`"`) {
 		t.Errorf("compose content missing acme_ca label, got:\n%s", content)
 	}
 }
 
 func TestGenerateComposeContentPort(t *testing.T) {
-	content := generateComposeContent("x@x.com", "", "x.com", 9483, nil, nil)
+	content := generateComposeContent("x@x.com", "", "x.com", 9483, nil, nil, nil)
 	if !strings.Contains(content, ":9483") {
 		t.Errorf("expected port 9483 in compose content")
 	}
@@ -129,7 +130,7 @@ func TestStockComposeUnchanged(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := generateComposeContent("ops@example.com", "https://ca.example.com", "deploy.example.com", 9483, nil, nil)
+	got := generateComposeContent("ops@example.com", "https://ca.example.com", "deploy.example.com", 9483, nil, nil, nil)
 	if got != want.String() {
 		t.Fatalf("stock compose changed:\n%s", got)
 	}
@@ -138,7 +139,7 @@ func TestStockComposeUnchanged(t *testing.T) {
 func TestGenerateDNSCompose(t *testing.T) {
 	for _, wildcard := range []string{"", "*.example.com"} {
 		t.Run(wildcard, func(t *testing.T) {
-			content := generateComposeContent("ops@example.com", "", "deploy.example.com", 9483, &config.TLSConfig{DNS: "hetzner", Wildcard: wildcard}, nil)
+			content := generateComposeContent("ops@example.com", "", "deploy.example.com", 9483, &config.TLSConfig{DNS: "hetzner", Wildcard: wildcard}, nil, nil)
 			// The provider sits in cert_issuer, not acme_dns: Caddy replaces an
 			// issuer's whole DNS challenge config with acme_dns, dropping resolvers.
 			for _, want := range []string{"build: .", "HETZNER_API_TOKEN=${HERALD_HETZNER_TOKEN:?}", `caddy.cert_issuer: "acme"`, `caddy.cert_issuer.dns: "hetzner {env.HETZNER_API_TOKEN}"`} {
@@ -165,29 +166,29 @@ func TestGenerateDNSCompose(t *testing.T) {
 }
 
 func TestGenerateDNSComposeResolvers(t *testing.T) {
-	without := generateComposeContent("ops@example.com", "", "", 9483, &config.TLSConfig{DNS: "hetzner"}, nil)
+	without := generateComposeContent("ops@example.com", "", "", 9483, &config.TLSConfig{DNS: "hetzner"}, nil, nil)
 	if strings.Contains(without, "caddy.cert_issuer.resolvers") || strings.Contains(without, "caddy.acme_dns") {
 		t.Fatalf("compose without resolvers:\n%s", without)
 	}
-	with := generateComposeContent("ops@example.com", "", "", 9483, &config.TLSConfig{DNS: "hetzner", Resolvers: []string{"1.1.1.1", "9.9.9.9"}}, nil)
+	with := generateComposeContent("ops@example.com", "", "", 9483, &config.TLSConfig{DNS: "hetzner", Resolvers: []string{"1.1.1.1", "9.9.9.9"}}, nil, nil)
 	if !strings.Contains(with, `caddy.cert_issuer.resolvers: "1.1.1.1 9.9.9.9"`) {
 		t.Fatalf("resolvers missing:\n%s", with)
 	}
 }
 
 func TestGenerateDNSComposePropagationDelay(t *testing.T) {
-	without := generateComposeContent("ops@example.com", "", "", 9483, &config.TLSConfig{DNS: "hetzner"}, nil)
+	without := generateComposeContent("ops@example.com", "", "", 9483, &config.TLSConfig{DNS: "hetzner"}, nil, nil)
 	if strings.Contains(without, "propagation_delay") {
 		t.Fatalf("compose without propagation_delay:\n%s", without)
 	}
-	with := generateComposeContent("ops@example.com", "", "", 9483, &config.TLSConfig{DNS: "hetzner", PropagationDelay: "30s"}, nil)
+	with := generateComposeContent("ops@example.com", "", "", 9483, &config.TLSConfig{DNS: "hetzner", PropagationDelay: "30s"}, nil, nil)
 	if !strings.Contains(with, `caddy.cert_issuer.propagation_delay: "30s"`) {
 		t.Fatalf("propagation_delay missing:\n%s", with)
 	}
 }
 
 func TestComposeOmitsHeraldSiteWithoutDeployDomain(t *testing.T) {
-	got := generateComposeContent("ops@example.com", "", "", 9483, nil, nil)
+	got := generateComposeContent("ops@example.com", "", "", 9483, nil, nil, nil)
 	if strings.Contains(got, "caddy_0") {
 		t.Fatalf("compose has a Herald site without deploy_domain:\n%s", got)
 	}
@@ -212,7 +213,7 @@ func TestComposeRoutes(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			got := generateComposeContent("ops@example.com", "", "deploy.example.com", 9483,
-				&config.TLSConfig{DNS: "hetzner", Wildcard: "*.example.com"}, tt.routes)
+				&config.TLSConfig{DNS: "hetzner", Wildcard: "*.example.com"}, tt.routes, nil)
 			// The Herald site and the wildcard keep their labels beside the routes.
 			for _, want := range append([]string{`caddy_0: "deploy.example.com"`, `caddy_1: "*.example.com"`}, tt.want...) {
 				if !strings.Contains(got, want) {
@@ -225,5 +226,39 @@ func TestComposeRoutes(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A quadlet stack with a domain has no container to carry labels, so Caddy's
+// own container routes it, after the routes. host:<port> becomes the Docker
+// gateway, and compose stacks and quadlet stacks without a domain add nothing.
+func TestGenerateComposeContent_QuadletStackRoutes(t *testing.T) {
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte("#!/bin/sh\necho 172.30.0.1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	routes := map[string]config.Route{"sidenote": {Domain: "note.example.com", Upstream: "192.168.42.12:7300"}}
+	stacks := map[string]config.Stack{
+		"stalwart": {Path: "stacks/stalwart", Runtime: config.RuntimeQuadlet, Domain: "mail.example.com", Upstream: "host:8080"},
+		"bridge":   {Path: "stacks/bridge", Runtime: config.RuntimeQuadlet, Domain: "bridge.example.com", Upstream: "10.0.0.5:9000"},
+		"silent":   {Path: "stacks/silent", Runtime: config.RuntimeQuadlet},
+		"wiki":     {Path: "stacks/wiki", Domain: "wiki.example.com"},
+	}
+	got := generateComposeContent("ops@example.com", "", "deploy.example.com", 9483, nil, routes, stacks)
+	for _, want := range []string{
+		`caddy_2: "note.example.com"`, `caddy_2.reverse_proxy: "192.168.42.12:7300"`,
+		`caddy_3: "bridge.example.com"`, `caddy_3.reverse_proxy: "10.0.0.5:9000"`,
+		`caddy_4: "mail.example.com"`, `caddy_4.reverse_proxy: "172.30.0.1:8080"`,
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in:\n%s", want, got)
+		}
+	}
+	for _, bad := range []string{"caddy_5", "wiki.example.com"} {
+		if strings.Contains(got, bad) {
+			t.Errorf("unexpected %q in:\n%s", bad, got)
+		}
 	}
 }

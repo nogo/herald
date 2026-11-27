@@ -7,6 +7,9 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -158,5 +161,44 @@ func TestCheckRoutesDialsUpstream(t *testing.T) {
 	}
 	if len(got) != 2 || got["down → "+deadAddr] != SeverityAttention || got["up → "+ln.Addr().String()] != SeverityOK {
 		t.Errorf("checks = %v, want %v", got, want)
+	}
+}
+
+// Linger is checked only when a quadlet stack exists, and fails with the
+// enable-linger fix when loginctl does not report "yes".
+func TestCheckLinger(t *testing.T) {
+	quadlet := &config.Config{Stacks: map[string]config.Stack{"stalwart": {Path: "stacks/stalwart", Runtime: config.RuntimeQuadlet}}}
+	compose := &config.Config{Stacks: map[string]config.Stack{"wiki": {Path: "stacks/wiki", Domain: "wiki.example.com"}}}
+	cases := []struct {
+		name   string
+		cfg    *config.Config
+		linger string
+		want   []Severity
+	}{
+		{"no quadlet stack, no check", compose, "no", nil},
+		{"linger on", quadlet, "yes", []Severity{SeverityOK}},
+		{"linger off", quadlet, "no", []Severity{SeverityAttention}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			bin := t.TempDir()
+			script := "#!/bin/sh\necho " + tc.linger + "\n"
+			if err := os.WriteFile(filepath.Join(bin, "loginctl"), []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			di := &Diagnosis{}
+			di.checkLinger(context.Background(), tc.cfg)
+			var got []Severity
+			for _, c := range di.Checks {
+				got = append(got, c.Severity)
+				if c.Severity == SeverityAttention && !strings.Contains(c.Fix, "loginctl enable-linger") {
+					t.Errorf("fix = %q, want enable-linger", c.Fix)
+				}
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("severities = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }

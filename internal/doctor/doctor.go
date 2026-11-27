@@ -17,8 +17,10 @@ import (
 	"maps"
 	"net"
 	"os"
+	"os/user"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -406,6 +408,7 @@ func (di *Diagnosis) checkStacks(ctx context.Context, d Deps) {
 	if d.Config == nil {
 		return
 	}
+	di.checkLinger(ctx, d.Config)
 	for _, name := range slices.Sorted(maps.Keys(d.Config.Stacks)) {
 		stack := d.Config.Stacks[name]
 
@@ -432,21 +435,46 @@ func (di *Diagnosis) checkStacks(ctx context.Context, d Deps) {
 				"config.yml changed this stack since its last deploy", "herald deploy "+name)
 		}
 
-		inspect := "docker compose -p " + inst.Project + " ps"
-		switch up, total, state, _ := status.ProjectState(ctx, inst.Project); state {
+		inspect, what := "docker compose -p "+inst.Project+" ps", "containers"
+		if stack.IsQuadlet() {
+			what = "services"
+			services, _ := deployer.QuadletServices(name)
+			inspect = "systemctl --user status " + strings.Join(services, " ")
+		}
+		switch up, total, state, _ := status.StackState(ctx, stack, inst, name); state {
 		case "running":
 			di.pass(catStacks, name)
 		case "degraded":
 			di.warn(catStacks, name+": degraded",
-				fmt.Sprintf("%d of %d containers running", up, total), inspect)
+				fmt.Sprintf("%d of %d %s running", up, total, what), inspect)
 		case "stopped":
 			di.warn(catStacks, name+": stopped",
-				"deploy directory exists but no containers are running", inspect)
+				"deploy directory exists but no "+what+" are running", inspect)
 		default:
 			di.warn(catStacks, name+": state unknown",
-				"could not read the compose project's containers", inspect)
+				"could not read the stack's "+what, inspect)
 		}
 	}
+}
+
+// checkLinger verifies that the herald user's systemd manager outlives login
+// sessions. Quadlet stacks run in that manager: without linger they never start
+// at boot and stop when the last session of the user ends.
+func (di *Diagnosis) checkLinger(ctx context.Context, cfg *config.Config) {
+	if !slices.ContainsFunc(slices.Collect(maps.Values(cfg.Stacks)), config.Stack.IsQuadlet) {
+		return
+	}
+	name := strconv.Itoa(os.Getuid())
+	if u, err := user.Current(); err == nil {
+		name = u.Username
+	}
+	out, err := deployer.UserCommand(ctx, "loginctl", "show-user", strconv.Itoa(os.Getuid()), "-p", "Linger", "--value").Output()
+	if err != nil || strings.TrimSpace(string(out)) != "yes" {
+		di.fail(catSystem, "linger", "quadlet stacks need the "+name+" user's systemd manager to run without a login",
+			"sudo loginctl enable-linger "+name)
+		return
+	}
+	di.pass(catSystem, "linger")
 }
 
 func (di *Diagnosis) checkOrphans(ctx context.Context, d Deps) {

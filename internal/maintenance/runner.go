@@ -180,6 +180,9 @@ func (r *Runner) token() string {
 }
 
 func (r *Runner) ensureCaddy(ctx context.Context, cfg *config.Config) string {
+	if !needsProxy(cfg) {
+		return "not needed"
+	}
 	mgr := &caddy.CaddyManager{Config: cfg, Logger: r.Logger, HeraldPort: r.HeraldPort, Secrets: r.Secrets}
 	running, err := mgr.IsRunning(ctx)
 	if err != nil {
@@ -198,6 +201,22 @@ func (r *Runner) ensureCaddy(ctx context.Context, cfg *config.Config) string {
 		return "failed to start: " + err.Error()
 	}
 	return "started"
+}
+
+// needsProxy reports whether anything in cfg is served through Caddy: the
+// webhook site, a route, a wildcard certificate, or a stack with a domain. A server that only runs
+// stacks without domains (a mail server that terminates its own TLS) needs no
+// proxy, and on a Podman-only server there is no Docker to run Caddy in.
+func needsProxy(cfg *config.Config) bool {
+	if cfg.Server.DeployDomain != "" || len(cfg.Routes) > 0 || (cfg.Server.TLS != nil && cfg.Server.TLS.Wildcard != "") {
+		return true
+	}
+	for _, stack := range cfg.Stacks {
+		if stack.Domain != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // acmeAccountKey is where the backup of Caddy's ACME account lives in the
@@ -348,7 +367,7 @@ func (r *Runner) surveyStacks(ctx context.Context, cfg *config.Config, opts Opti
 			continue
 		}
 
-		_, _, sr.State, _ = status.ProjectState(ctx, inst.Project)
+		_, _, sr.State, _ = status.StackState(ctx, stack, inst, name)
 
 		missing, merr := r.Secrets.MissingRequired(stack.Secrets)
 		if merr != nil {

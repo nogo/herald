@@ -1,6 +1,7 @@
 package status
 
 import (
+	"context"
 	"encoding/json"
 	"log/slog"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nogo/herald/internal/config"
+	"github.com/nogo/herald/internal/deployer"
 )
 
 func TestFormatAge(t *testing.T) {
@@ -396,5 +398,72 @@ func TestCollect_MixedStacksSortedByName(t *testing.T) {
 				t.Errorf("%s Source = %q, want repo", s.Name, s.Source)
 			}
 		}
+	}
+}
+
+// installFakeSystemctl puts a systemctl on PATH that prints out for
+// `--user show`, or fails when out is "FAIL".
+func installFakeSystemctl(t *testing.T, out string) {
+	t.Helper()
+	bin := t.TempDir()
+	script := "#!/bin/sh\nif [ \"$HERALD_FAKE_OUT\" = FAIL ]; then exit 1; fi\nprintf '%s' \"$HERALD_FAKE_OUT\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "systemctl"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HERALD_FAKE_OUT", out)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+func TestUnitsState(t *testing.T) {
+	two := []string{"a.service", "b.service"}
+	tests := []struct {
+		name      string
+		services  []string
+		out       string
+		wantUp    int
+		wantTotal int
+		wantState string
+		wantErr   bool
+	}{
+		{"all active", two, "active\n\nactive\n", 2, 2, "running", false},
+		{"one failed", two, "active\n\nfailed\n", 1, 2, "degraded", false},
+		{"none active", two, "inactive\n\nfailed\n", 0, 2, "stopped", false},
+		{"no services", nil, "", 0, 0, "stopped", false},
+		{"manager unreachable", two, "FAIL", 0, 2, "stopped", false},
+		{"short output", two, "active\n", 0, 2, "error", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			installFakeSystemctl(t, tt.out)
+			up, total, state, err := UnitsState(context.Background(), tt.services)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("err = %v, wantErr %v", err, tt.wantErr)
+			}
+			if up != tt.wantUp || total != tt.wantTotal || state != tt.wantState {
+				t.Errorf("got %d/%d %q, want %d/%d %q", up, total, state, tt.wantUp, tt.wantTotal, tt.wantState)
+			}
+		})
+	}
+}
+
+// A quadlet stack's state comes from the services of its installed units, not
+// from docker: one active, one failed container is degraded.
+func TestStackState_Quadlet(t *testing.T) {
+	cfgHome := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", cfgHome)
+	units := filepath.Join(cfgHome, "containers", "systemd", "herald", "mail")
+	if err := os.MkdirAll(units, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{"mail.container", "mail-web.container", "mail.network"} {
+		if err := os.WriteFile(filepath.Join(units, f), []byte("[Install]\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	installFakeSystemctl(t, "failed\n\nactive\n")
+	stack := config.Stack{Path: "stacks/mail", Runtime: config.RuntimeQuadlet}
+	up, total, state, err := StackState(context.Background(), stack, deployer.Instance{Project: "herald-mail"}, "mail")
+	if err != nil || up != 1 || total != 2 || state != "degraded" {
+		t.Errorf("StackState = %d/%d %q, %v; want 1/2 degraded", up, total, state, err)
 	}
 }

@@ -1010,3 +1010,74 @@ stacks:
 		})
 	}
 }
+
+func TestLoad_QuadletStack(t *testing.T) {
+	const head = `
+server:
+  name: test
+  acme_email: ops@example.com
+  services_dir: /opt
+stacks:
+`
+	tests := []struct {
+		name    string
+		stack   string
+		wantErr string // "" means valid
+	}{
+		{"without domain", "  mail:\n    path: stacks/mail\n    runtime: quadlet\n", ""},
+		{"domain with upstream", "  mail:\n    path: stacks/mail\n    runtime: quadlet\n    domain: mail.example.com\n    upstream: host:8080\n", ""},
+		{"secret without type", "  mail:\n    path: stacks/mail\n    runtime: quadlet\n    secrets:\n      - key: mail/admin\n        target: admin_password\n        generate: hex\n", ""},
+		{"explicit compose", "  wiki:\n    path: stacks/wiki\n    runtime: compose\n    domain: wiki.example.com\n", ""},
+		{"unknown runtime", "  mail:\n    path: stacks/mail\n    runtime: nomad\n", `stack "mail": runtime must be`},
+		{"repo source", "  mail:\n    repo: me/mail\n    runtime: quadlet\n", "runtime quadlet supports path stacks only"},
+		{"domain without upstream", "  mail:\n    path: stacks/mail\n    runtime: quadlet\n    domain: mail.example.com\n", "needs upstream"},
+		{"upstream without domain", "  mail:\n    path: stacks/mail\n    runtime: quadlet\n    upstream: host:8080\n", "upstream needs domain"},
+		{"service", "  mail:\n    path: stacks/mail\n    runtime: quadlet\n    service: web\n", "service is not valid for runtime quadlet"},
+		{"port", "  mail:\n    path: stacks/mail\n    runtime: quadlet\n    port: \"80\"\n", "port is not valid for runtime quadlet"},
+		{"override", "  mail:\n    path: stacks/mail\n    runtime: quadlet\n    override: \"x: 1\"\n", "override is not valid for runtime quadlet"},
+		{"env_file", "  mail:\n    path: stacks/mail\n    runtime: quadlet\n    env_file: x.env\n", "env_file is not valid for runtime quadlet"},
+		{"config", "  mail:\n    path: stacks/mail\n    runtime: quadlet\n    config: x.env\n", "config is not valid for runtime quadlet"},
+		{"update", "  mail:\n    path: stacks/mail\n    runtime: quadlet\n    update: up.sh\n", "update is not valid for runtime quadlet"},
+		{"secret type", "  mail:\n    path: stacks/mail\n    runtime: quadlet\n    secrets:\n      - key: mail/admin\n        type: env\n        target: ADMIN\n", "type is not used by runtime quadlet"},
+		{"secret without target", "  mail:\n    path: stacks/mail\n    runtime: quadlet\n    secrets:\n      - key: mail/admin\n", "target is required"},
+		{"secret target with slash", "  mail:\n    path: stacks/mail\n    runtime: quadlet\n    secrets:\n      - key: mail/admin\n        target: a/b\n", "must not contain"},
+		{"compose still needs domain", "  wiki:\n    path: stacks/wiki\n", "domain is required"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := config.Load(writeTempConfig(t, head+tt.stack))
+			if tt.wantErr == "" {
+				if err != nil {
+					t.Fatalf("Load: %v", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("Load succeeded, want error containing %q", tt.wantErr)
+			}
+			assertContains(t, err.Error(), tt.wantErr)
+		})
+	}
+}
+
+func TestLoad_QuadletDomainStaysUnique(t *testing.T) {
+	_, err := config.Load(writeTempConfig(t, `
+server:
+  name: test
+  acme_email: ops@example.com
+  services_dir: /opt
+stacks:
+  mail:
+    path: stacks/mail
+    runtime: quadlet
+    domain: mail.example.com
+    upstream: host:8080
+  wiki:
+    path: stacks/wiki
+    domain: mail.example.com
+`))
+	if err == nil {
+		t.Fatal("Load succeeded, want duplicate domain error")
+	}
+	assertContains(t, err.Error(), "already used by stack:mail")
+}

@@ -100,6 +100,27 @@ ENVEOF
     ok "systemd unit written to $UNIT_PATH"
 }
 
+# setup_podman prepares the herald user for `runtime: quadlet` stacks when
+# Podman is installed: subordinate uid/gid ranges (useradd -r allocates none,
+# and rootless Podman refuses to start without them) and linger, so the user's
+# systemd manager, which runs the Quadlet units, starts at boot without a
+# login. Idempotent; skipped without Podman.
+setup_podman() {
+    command -v podman >/dev/null 2>&1 || return 0
+    for f in /etc/subuid /etc/subgid; do
+        touch "$f"
+        if ! grep -q "^${USER}:" "$f"; then
+            # Next free range after every existing one, 65536 ids wide.
+            start=$(awk -F: 'BEGIN{m=100000} {e=$2+$3; if (e>m) m=e} END{print m}' "$f")
+            echo "${USER}:${start}:65536" >> "$f"
+        fi
+    done
+    if command -v loginctl >/dev/null 2>&1; then
+        loginctl enable-linger "$USER"
+    fi
+    ok "Podman ready for '$USER' (subuid/subgid ranges, linger)"
+}
+
 # --- checks ---
 
 if [ "$(id -u)" -ne 0 ]; then
@@ -202,6 +223,7 @@ if [ "$IS_UPDATE" = true ]; then
     if command -v systemctl >/dev/null 2>&1; then
         write_service
     fi
+    setup_podman
 
     # Restart service if running
     if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet herald 2>/dev/null; then
@@ -282,6 +304,7 @@ if command -v systemctl >/dev/null 2>&1; then
 else
     warn "systemd not found — skipping service install"
 fi
+setup_podman
 
 cat <<EOF
 

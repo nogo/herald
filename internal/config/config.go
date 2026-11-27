@@ -99,6 +99,10 @@ type Stack struct {
 	Repo string `yaml:"repo,omitempty" json:"repo,omitzero"`
 	Path string `yaml:"path,omitempty" json:"path,omitzero"`
 
+	// Runtime picks what runs the stack: RuntimeCompose (the default, also
+	// when empty) or RuntimeQuadlet. A server repo may mix both.
+	Runtime string `yaml:"runtime,omitempty" json:"runtime,omitzero"`
+
 	// Git tracking (repo: stacks only)
 	Branch     string `yaml:"branch,omitempty"      json:"branch,omitzero"`
 	Tag        string `yaml:"tag,omitempty"          json:"tag,omitzero"`
@@ -135,6 +139,16 @@ type Stack struct {
 	// by name only when Availability.Public is true; everything else stays private.
 	Availability *AvailabilityConfig `yaml:"availability,omitempty" json:"availability,omitzero"`
 }
+
+// Runtimes a stack can name in `runtime:`.
+const (
+	RuntimeCompose = "compose"
+	RuntimeQuadlet = "quadlet"
+)
+
+// IsQuadlet reports whether the stack runs as rootless Podman Quadlet units
+// in the herald user's systemd manager instead of a compose project.
+func (s Stack) IsQuadlet() bool { return s.Runtime == RuntimeQuadlet }
 
 // Hash is a stable fingerprint of everything config.yml declares about a stack.
 // A deploy records it so a later pass can tell that the stack's config changed
@@ -262,6 +276,51 @@ func validateRelativePath(stackName, field, p string) error {
 	return nil
 }
 
+// validateQuadletStack checks what only a Quadlet stack must hold: a path
+// source, a fixed upstream for any domain, no compose-only keys, and secrets
+// whose targets become Podman secret names.
+func validateQuadletStack(name string, stack Stack) error {
+	if stack.Repo != "" {
+		return fmt.Errorf("stack %q: runtime quadlet supports path stacks only", name)
+	}
+	if stack.Domain != "" && stack.Upstream == "" {
+		return fmt.Errorf("stack %q: a quadlet stack with domain needs upstream (host:<port> or <ip>:<port>)", name)
+	}
+	if stack.Domain == "" && stack.Upstream != "" {
+		return fmt.Errorf("stack %q: upstream needs domain", name)
+	}
+	composeOnly := []struct {
+		key string
+		set bool
+	}{
+		{"service", stack.Service != ""},
+		{"port", stack.Port != ""},
+		{"compose", stack.Compose != ""},
+		{"override", stack.Override != ""},
+		{"env_file", stack.EnvFile != ""},
+		{"config", stack.ConfigFile != ""},
+		{"update", stack.UpdateScript != ""},
+		{"preview", stack.Preview != nil},
+	}
+	for _, k := range composeOnly {
+		if k.set {
+			return fmt.Errorf("stack %q: %s is not valid for runtime quadlet", name, k.key)
+		}
+	}
+	for i, sec := range stack.Secrets {
+		if sec.Type != "" {
+			return fmt.Errorf("stack %q: secrets[%d]: type is not used by runtime quadlet; the .container file's Secret= line picks env or mount", name, i)
+		}
+		if sec.Target == "" {
+			return fmt.Errorf("stack %q: secrets[%d]: target is required; it names the Podman secret %s.<target>", name, i, name)
+		}
+		if strings.ContainsAny(sec.Target, "=/,\x00") {
+			return fmt.Errorf("stack %q: secrets[%d]: target %q must not contain '=', '/', ',' or NUL", name, i, sec.Target)
+		}
+	}
+	return nil
+}
+
 func validate(cfg *Config) error {
 	if tls := cfg.Server.TLS; tls != nil {
 		if tls.DNS != "hetzner" {
@@ -319,14 +378,28 @@ func validate(cfg *Config) error {
 			return fmt.Errorf("stack %q: repo and path are mutually exclusive", name)
 		}
 
-		// Domain required and unique.
-		if stack.Domain == "" {
+		switch stack.Runtime {
+		case "", RuntimeCompose, RuntimeQuadlet:
+		default:
+			return fmt.Errorf("stack %q: runtime must be %q or %q, got %q", name, RuntimeCompose, RuntimeQuadlet, stack.Runtime)
+		}
+		if stack.IsQuadlet() {
+			if err := validateQuadletStack(name, stack); err != nil {
+				return err
+			}
+		}
+
+		// Domain unique; required except for Quadlet stacks, which may run
+		// without Caddy (a mail server that serves its own ports).
+		if stack.Domain == "" && !stack.IsQuadlet() {
 			return fmt.Errorf("stack %q: domain is required", name)
 		}
-		if prev, exists := domains[stack.Domain]; exists {
-			return fmt.Errorf("stack %q: domain %q already used by %s", name, stack.Domain, prev)
+		if stack.Domain != "" {
+			if prev, exists := domains[stack.Domain]; exists {
+				return fmt.Errorf("stack %q: domain %q already used by %s", name, stack.Domain, prev)
+			}
+			domains[stack.Domain] = "stack:" + name
 		}
-		domains[stack.Domain] = "stack:" + name
 
 		if stack.Port != "" {
 			if err := compose.ValidatePort(stack.Port); err != nil {
@@ -340,8 +413,14 @@ func validate(cfg *Config) error {
 			}
 		}
 
-		// Secret validation.
+		// Secret validation. Quadlet secrets are checked in validateQuadletStack.
 		for i, sec := range stack.Secrets {
+			if stack.IsQuadlet() {
+				if err := validateSecretRefGenerate("stack", name, i, sec); err != nil {
+					return err
+				}
+				continue
+			}
 			if sec.Type != "env" && sec.Type != "docker-secret" {
 				return fmt.Errorf("stack %q: secrets[%d]: type must be \"env\" or \"docker-secret\", got %q", name, i, sec.Type)
 			}

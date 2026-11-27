@@ -29,12 +29,14 @@ func selectStackRoute(composeFile, service, port, upstream string) (route compos
 // compose files in repoDir, a checkout of the server repo, exactly as a deploy
 // would. It returns nil when every path stack would route, or one joined error
 // naming each stack that would not. Repo stacks are skipped: their compose
-// file lives in the app repo and is only known at deploy time.
+// file lives in the app repo and is only known at deploy time. Quadlet
+// stacks are skipped too: they route to a fixed upstream.
 func CheckPathRoutes(cfg *config.Config, repoDir string) error {
 	var errs []error
 	for _, name := range slices.Sorted(maps.Keys(cfg.Stacks)) {
 		stack := cfg.Stacks[name]
-		if stack.Path == "" {
+		// Quadlet stacks have no compose file; their domain goes to upstream.
+		if stack.Path == "" || stack.IsQuadlet() {
 			continue
 		}
 		dir := filepath.Join(repoDir, stack.Path)

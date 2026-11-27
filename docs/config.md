@@ -274,6 +274,42 @@ routes:
 
 ---
 
+## `runtime: quadlet` — stacks as Podman units
+
+A path stack with `runtime: quadlet` runs as rootless Podman Quadlet units in the herald user's own systemd manager, not as a compose project. Use it when a stack must start after a host unit (a FUSE mount, a VPN) or when it should not need Docker. One server repo may mix compose and Quadlet stacks.
+
+```yaml
+stacks:
+  stalwart:
+    path: stacks/stalwart        # holds stalwart.container, stalwart-data.volume, …
+    runtime: quadlet
+    secrets:
+      - key: stalwart/admin_password
+        target: admin_password   # podman secret "stalwart.admin_password"
+        generate: alphanumeric
+
+  wiki:
+    path: stacks/wiki
+    runtime: quadlet
+    domain: wiki.example.com     # optional; needs upstream
+    upstream: host:8080
+```
+
+The stack directory holds ordinary Quadlet files: `.container`, `.pod`, `.network`, `.volume`, `.build`, `.image`, `.kube`. Herald reads the top level only and ignores other files.
+
+- Every file name is the stack name or starts with `<stack>-`, so units of two stacks never collide.
+- Every `.container`, `.pod` and `.kube` has an `[Install]` section (`WantedBy=default.target`), or it does not start at boot.
+- Order on host units with plain systemd keys in `[Unit]`: `Requires=storagebox.service`, `After=…`, `BindsTo=…`.
+- Each secret becomes the Podman secret `<stack>.<target>`. The `.container` file picks how the container sees it: `Secret=stalwart.admin_password,type=env,target=ADMIN_PASSWORD`. `type` is not used.
+- `domain` is optional. Without it, Caddy is not involved. With it, `upstream` is required (`host:<port>` or `<ip>:<port>`), and the port must be published where the Caddy container reaches it.
+- `service`, `port`, `compose`, `override`, `env_file`, `config`, `update` and `preview` are not valid.
+
+`herald deploy` checks the files and runs Quadlet's dry run on them, so a bad key fails the deploy before anything changes. Then it stores the secrets, installs the units to `~/.config/containers/systemd/herald/<stack>/`, reloads systemd, and restarts the stack's services. Units removed from the directory are stopped first. `herald down` stops the services and uninstalls the units. It never deletes volumes or secrets.
+
+Quadlet stacks are tested on Podman 6.2 and systemd 262. They need linger for the herald user, so its systemd manager runs without a login: `sudo loginctl enable-linger herald`. `herald doctor` checks linger.
+
+---
+
 ## Secrets
 
 All stacks share the same `secrets:` list format.

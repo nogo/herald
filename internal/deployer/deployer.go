@@ -179,6 +179,15 @@ func (d *Deployer) Deploy(ctx context.Context, stackName, ref string) error {
 		return deployErr
 	}
 
+	if stack.IsQuadlet() {
+		if deployErr = d.upQuadlet(ctx, u, stackName, stack, inst); deployErr != nil {
+			return deployErr
+		}
+		d.recordDeploy(inst, stack, ref)
+		d.Logger.Info("deploy complete", "stack", stackName, "duration", time.Since(start).Round(time.Millisecond))
+		return nil
+	}
+
 	// Verify env_file exists if configured.
 	if stack.EnvFile != "" {
 		if _, err := os.Stat(stack.EnvFile); err != nil {
@@ -262,9 +271,17 @@ func (d *Deployer) Deploy(ctx context.Context, stackName, ref string) error {
 		}
 	}
 
-	// Write deployed ref. Repo stacks record their own HEAD; path stacks record
-	// the IaC repo commit they were deployed from, so a later pass can detect
-	// whether the stack's subtree changed.
+	d.recordDeploy(inst, stack, ref)
+	d.Logger.Info("deploy complete", "stack", stackName, "duration", time.Since(start).Round(time.Millisecond))
+	return nil
+}
+
+// recordDeploy writes the stamps of a successful deploy. Repo stacks record
+// their own HEAD; path stacks record the IaC repo commit they were deployed
+// from, so a later pass can detect whether the stack's subtree changed. The
+// config fingerprint sits alongside: the ref only tracks source movement, the
+// fingerprint tracks config.yml, which is what a domain change edits.
+func (d *Deployer) recordDeploy(inst Instance, stack config.Stack, ref string) {
 	if stack.Repo != "" {
 		deployRef := effectiveRef(stack, ref)
 		if commit, err := readDeployedCommit(inst.RepoDir()); err == nil {
@@ -276,13 +293,7 @@ func (d *Deployer) Deploy(ctx context.Context, stackName, ref string) error {
 			inst.recordRef("path", commit)
 		}
 	}
-
-	// Record the stack's config fingerprint alongside the ref. The ref only tracks
-	// source movement; this tracks config.yml, which is what a domain change edits.
 	inst.recordConfig(stack)
-
-	d.Logger.Info("deploy complete", "stack", stackName, "duration", time.Since(start).Round(time.Millisecond))
-	return nil
 }
 
 // readDeployedCommit returns the short HEAD commit hash of the given repo dir.
@@ -390,6 +401,10 @@ func (d *Deployer) Down(ctx context.Context, stackName string, removeVolumes boo
 	stack, ok := cfg.Stacks[stackName]
 	if !ok {
 		downErr = fmt.Errorf("stack %q not found in config", stackName)
+		return downErr
+	}
+	if stack.IsQuadlet() {
+		downErr = d.downQuadlet(ctx, u, stackName, removeVolumes)
 		return downErr
 	}
 	inst := StackInstance(cfg, stackName)

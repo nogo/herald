@@ -221,9 +221,9 @@ func (c *StatusCollector) collectStackStatus(ctx context.Context, name string, s
 		}
 	}
 
-	up, total, state, err := ProjectState(ctx, inst.Project)
+	up, total, state, err := StackState(ctx, stack, inst, name)
 	if err != nil {
-		c.Logger.Warn("docker compose ps failed", "stack", name, "error", err)
+		c.Logger.Warn("reading stack state failed", "stack", name, "error", err)
 		s.State = "error"
 		return s
 	}
@@ -293,6 +293,49 @@ func ProjectState(ctx context.Context, project string) (up, total int, state str
 	}
 
 	up, total, state = computeState(containers)
+	return up, total, state, nil
+}
+
+// StackState is the one definition of whether a stack is up, whatever its
+// runtime: a Quadlet stack asks the herald user's systemd manager about its
+// installed services, every other stack asks docker compose about its project.
+func StackState(ctx context.Context, stack config.Stack, inst deployer.Instance, name string) (up, total int, state string, err error) {
+	if !stack.IsQuadlet() {
+		return ProjectState(ctx, inst.Project)
+	}
+	services, err := deployer.QuadletServices(name)
+	if err != nil {
+		return 0, 0, "error", fmt.Errorf("listing quadlet services: %w", err)
+	}
+	return UnitsState(ctx, services)
+}
+
+// UnitsState counts the given user services that systemd reports "active",
+// with the same state words as ProjectState. No services counts as stopped,
+// and so does a user manager that cannot be reached: like an unreachable
+// Docker, it means nothing of the stack is known to run.
+func UnitsState(ctx context.Context, services []string) (up, total int, state string, err error) {
+	if len(services) == 0 {
+		return 0, 0, "stopped", nil
+	}
+	args := append([]string{"--user", "show", "-p", "ActiveState", "--value"}, services...)
+	out, runErr := deployer.UserCommand(ctx, "systemctl", args...).Output()
+	if runErr != nil {
+		return 0, len(services), "stopped", nil
+	}
+	lines := strings.Fields(string(out))
+	if len(lines) != len(services) {
+		return 0, len(services), "error", fmt.Errorf("systemctl show printed %d states for %d services", len(lines), len(services))
+	}
+	units := make([]containerPS, len(lines))
+	for i, l := range lines {
+		if l == "active" {
+			units[i].State = "running"
+		} else {
+			units[i].State = l
+		}
+	}
+	up, total, state = computeState(units)
 	return up, total, state, nil
 }
 

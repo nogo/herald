@@ -99,7 +99,7 @@ func (m *CaddyManager) composeContent() (content, token string) {
 		tls = m.Config.Server.TLS
 	}
 	return generateComposeContent(m.Config.Server.AcmeEmail, m.Config.Server.AcmeCA,
-		m.Config.Server.DeployDomain, m.HeraldPort, tls, m.Config.Routes), token
+		m.Config.Server.DeployDomain, m.HeraldPort, tls, m.Config.Routes, m.Config.Stacks), token
 }
 
 // ComposeStale reports whether the compose file on disk differs from the one the
@@ -313,24 +313,45 @@ type composeData struct {
 	Routes           []composeRoute
 }
 
-// composeRoutes numbers routes in name order, so the labels stay stable between syncs.
-func composeRoutes(routes map[string]config.Route) []composeRoute {
+// hostUpstreamPrefix marks an upstream on this machine ("host:<port>"), the
+// same keyword compose.HostUpstream names; caddy may not import compose.
+const hostUpstreamPrefix = "host:"
+
+// composeRoutes turns every route, then every quadlet stack with a domain,
+// into a Caddy site. Each group is numbered in name order, so the labels stay
+// stable between syncs. A quadlet stack runs outside Docker and has no
+// container to carry labels, so Caddy's own container carries them, as for a
+// route. Its "host:<port>" upstream becomes gatewayIP:<port>, the address
+// Caddy's container reaches the host on.
+func composeRoutes(routes map[string]config.Route, stacks map[string]config.Stack, gatewayIP string) []composeRoute {
 	var out []composeRoute
-	for i, name := range slices.Sorted(maps.Keys(routes)) {
-		out = append(out, composeRoute{Index: firstRouteLabel + i, Domain: routes[name].Domain, Upstream: routes[name].Upstream})
+	add := func(domain, upstream string) {
+		if port, ok := strings.CutPrefix(upstream, hostUpstreamPrefix); ok {
+			upstream = gatewayIP + ":" + port
+		}
+		out = append(out, composeRoute{Index: firstRouteLabel + len(out), Domain: domain, Upstream: upstream})
+	}
+	for _, name := range slices.Sorted(maps.Keys(routes)) {
+		add(routes[name].Domain, routes[name].Upstream)
+	}
+	for _, name := range slices.Sorted(maps.Keys(stacks)) {
+		if stack := stacks[name]; stack.IsQuadlet() && stack.Domain != "" {
+			add(stack.Domain, stack.Upstream)
+		}
 	}
 	return out
 }
 
-func generateComposeContent(acmeEmail, acmeCA, deployDomain string, heraldPort int, tls *config.TLSConfig, routes map[string]config.Route) string {
+func generateComposeContent(acmeEmail, acmeCA, deployDomain string, heraldPort int, tls *config.TLSConfig, routes map[string]config.Route, stacks map[string]config.Stack) string {
 	var buf bytes.Buffer
+	gatewayIP := DockerGatewayIP()
 	data := composeData{
 		AcmeEmail:    acmeEmail,
 		AcmeCA:       acmeCA,
 		DeployDomain: deployDomain,
-		GatewayIP:    DockerGatewayIP(),
+		GatewayIP:    gatewayIP,
 		HeraldPort:   heraldPort,
-		Routes:       composeRoutes(routes),
+		Routes:       composeRoutes(routes, stacks, gatewayIP),
 	}
 	if tls != nil {
 		data.DNS = true

@@ -53,8 +53,8 @@ Herald runs in one of two modes, chosen by `herald init`:
 
 Other forges (Gitea, GitLab) are possible later, but not until these two are excellent.
 
-### Docker Compose as runtime
-Herald generates compose overrides and runs `docker compose up`. It does not manage containers directly. This means herald inherits compose's capabilities and limitations.
+### Compose or Quadlet as runtime
+A stack runs as a Docker Compose project (the default) or as rootless Podman Quadlet units (`runtime: quadlet`). Herald generates compose overrides and runs `docker compose up`, or installs Quadlet files and restarts their systemd services. It does not manage containers directly, so it inherits each runtime's capabilities and limitations. A server needs only the runtimes its stacks use.
 
 ### Caddy as reverse proxy
 TLS and routing are delegated to caddy-docker-proxy via container labels. Herald generates the labels; Caddy does the work.

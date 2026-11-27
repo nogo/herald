@@ -69,6 +69,10 @@ func (i Instance) SecretsDir() string { return filepath.Join(i.Dir, "secrets") }
 // OverrideFile is the generated compose override: caddy labels, networks, secrets.
 func (i Instance) OverrideFile() string { return filepath.Join(i.Dir, "compose.override.yml") }
 
+// QuadletStageDir holds a Quadlet stack's units while the generator checks
+// them, before they replace the installed units.
+func (i Instance) QuadletStageDir() string { return filepath.Join(i.Dir, "quadlet") }
+
 // InternalNetwork isolates the instance's services from every other instance.
 func (i Instance) InternalNetwork() string { return i.Project + "-internal" }
 
