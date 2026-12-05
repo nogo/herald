@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -22,15 +23,25 @@ const (
 	DefaultTasksLimit  = 1024
 )
 
-var memoryRe = regexp.MustCompile(`^[1-9][0-9]*[KMGT]?$`)
+var memoryRe = regexp.MustCompile(`^([1-9][0-9]*)([KMGT]?)$`)
+
+// minMemory is the smallest count per suffix that reaches 16M, so a typo such
+// as "512" (bytes) cannot start a stack that its own cap kills at once.
+var minMemory = map[string]int{"": 16 << 20, "K": 16 << 10, "M": 16, "G": 1, "T": 1}
 
 // ValidateLimits checks a limits block; the helper runs the same check.
 func ValidateLimits(l *Limits) error {
 	if l == nil {
 		return nil
 	}
-	if l.Memory != "" && !memoryRe.MatchString(l.Memory) {
-		return fmt.Errorf("limits.memory %q: a size such as 512M or 2G", l.Memory)
+	if l.Memory != "" {
+		m := memoryRe.FindStringSubmatch(l.Memory)
+		if m == nil {
+			return fmt.Errorf("limits.memory %q: a size such as 512M or 2G", l.Memory)
+		}
+		if n, err := strconv.Atoi(m[1]); err == nil && n < minMemory[m[2]] {
+			return fmt.Errorf("limits.memory %q: at least 16M", l.Memory)
+		}
 	}
 	if l.Tasks != 0 && (l.Tasks < 16 || l.Tasks > 65536) {
 		return fmt.Errorf("limits.tasks %d: between 16 and 65536", l.Tasks)

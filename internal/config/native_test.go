@@ -107,6 +107,10 @@ stacks:
 	for _, tt := range []struct{ name, stack, wantErr string }{
 		{"quadlet", "  mail:\n    path: stacks/mail\n    runtime: quadlet\n    limits: {memory: 512M, tasks: 256}\n", ""},
 		{"bad memory", "  mail:\n    path: stacks/mail\n    runtime: quadlet\n    limits: {memory: lots}\n", "limits.memory"},
+		{"memory in bytes", "  mail:\n    path: stacks/mail\n    runtime: quadlet\n    limits: {memory: 512}\n", "at least 16M"},
+		{"memory too small", "  mail:\n    path: stacks/mail\n    runtime: quadlet\n    limits: {memory: 15M}\n", "at least 16M"},
+		{"memory 16M", "  mail:\n    path: stacks/mail\n    runtime: quadlet\n    limits: {memory: 16M}\n", ""},
+		{"memory 1G", "  mail:\n    path: stacks/mail\n    runtime: quadlet\n    limits: {memory: 1G}\n", ""},
 		{"tasks too low", "  mail:\n    path: stacks/mail\n    runtime: quadlet\n    limits: {tasks: 2}\n", "limits.tasks"},
 		{"compose", "  wiki:\n    path: stacks/wiki\n    domain: w.example.com\n    limits: {memory: 1G}\n", "compose file sets its own"},
 	} {
