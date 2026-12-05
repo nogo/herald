@@ -32,12 +32,12 @@ Quadlet stacks are path stacks: their units come only from the IaC repo, so the 
 App repos contain Dockerfiles and application code. Herald clones and builds them. Mitigations:
 
 - **Git hooks are disabled** (`core.hooksPath=/dev/null`) on all clone/fetch operations, preventing code execution during git operations
-- **Host access is refused.** Before `compose up`, herald renders the app's compose file with `docker compose config` and refuses the deploy if it reaches the host: `privileged`, `cap_add`, `devices`, `security_opt`, host or foreign `network_mode`/`pid`/`ipc`/`uts`/`userns_mode`/`cgroup`, or a bind mount, `env_file`, build context, volume device, secret or config file outside the repo (symlinks resolved). This covers production deploys of repo stacks and every preview. Path stacks live in the IaC repo and are not checked.
+- **Host access is refused.** Before `compose up`, herald renders the app's compose file with `docker compose config` and refuses the deploy if it reaches the host or another stack: `privileged`, `cap_add`, `devices`, `use_api_socket`, any `security_opt` but `no-new-privileges`, host or foreign `network_mode`/`pid`/`ipc`/`uts`/`userns_mode`/`cgroup`, `volumes_from` another project's container, a privileged `post_start`/`pre_stop` hook, a build with host network, `ssh`, `entitlements` or `privileged`, an external or foreign-named volume or network, or a bind mount, `env_file`, build context, dockerfile, volume device, secret or config file outside the repo (symlinks resolved). This covers production deploys of repo stacks and every preview. Path stacks live in the IaC repo and are not checked.
 - **Host access is granted only in the IaC repo**, through the stack's `override` in `config.yml`. The check runs on the app's file alone, so the override is not refused.
 
 A compromised app repo can run arbitrary code **inside its container** but cannot reach the host through its compose file (assuming no Docker vulnerabilities).
 
-**Not covered:** an app's compose file can still join a Docker network that another stack uses (for example another stack's `-internal` network, declared `external`), or set Caddy labels that claim another domain. Treat push access to an app repo as access to the other stacks' networks.
+**Not covered:** the check lists what it refuses, so a compose key it does not know passes. An app's compose file can also set Caddy labels that claim another domain, and publish ports on every host interface. Treat push access to an app repo as access to the server's public ports and domains.
 
 ## Credential Handling
 
@@ -101,6 +101,16 @@ delivers each value on stdin, never on a command line.
 - Git refs from webhooks are validated (no leading `-`, restricted charset) to prevent argument injection
 - **Preview environments receive no secrets**, and previews are only triggered by same-repo
   pushes/PRs — a pull request from a fork cannot spin up a preview
+
+### Control socket
+
+- `POST /sync`, which starts a maintenance pass, exists only on the Unix socket `<data_dir>/herald.sock` (mode 0600, owner herald). The HTTP listener has no `/sync`, so nothing Caddy forwards can reach it, also when Caddy runs on the host network and connects from loopback.
+- `herald signal` posts to that socket; the bare repo's `post-receive` hook runs it.
+
+### Bare repo pushes
+
+- The operator pushes over SSH **as the herald user**. The installer copies the operator's plain keys from `authorized_keys` into herald's with `restrict` and a forced `git-shell` command: no shell, no forwarding, only git pushes and fetches. Keys with options (`from=`, `expiry-time=`, `command=`) and commented-out keys are not copied, so no limit is lost.
+- The repo and its hooks belong to herald, so the hooks run as the user that can already edit them. A push as any other user would run herald-editable hooks as that user, so herald could take over the operator, often root. Git refuses such a push: the installer no longer trusts the repo system-wide with `safe.directory`, and removes that entry from earlier releases.
 
 ### Status page
 

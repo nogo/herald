@@ -87,7 +87,7 @@ fi
 if [ "$PURGE" = true ]; then
     rm -rf "$DATA_DIR" "$DEPLOY_DIR"
     ok "Removed $DATA_DIR and $DEPLOY_DIR"
-    # install.sh trusted the bare server repo system-wide; the repo is gone now.
+    # Releases before pushes as herald trusted the bare repo system-wide.
     if command -v git >/dev/null 2>&1; then
         git config --system --fixed-value --unset-all safe.directory "$DATA_DIR/server.git" 2>/dev/null || true
     fi

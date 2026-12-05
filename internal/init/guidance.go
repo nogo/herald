@@ -10,22 +10,36 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/nogo/herald/internal/config"
 )
 
 // LocalRemoteCommands gives the operator one remote command per reachable network.
+// The remotes log in as the bare repo's owner, the herald user: its hooks
+// then run as the account that can already edit them, never as the operator.
 func LocalRemoteCommands(dataDir string) []string {
 	name, _ := os.Hostname()
-	operator := os.Getenv("SUDO_USER")
-	if operator == "" {
-		if u, err := user.Current(); err == nil {
-			operator = u.Username
+	interfaces, _ := net.Interfaces()
+	return remoteCommands(name, bareRepoOwner(dataDir), dataDir, remoteHosts(name, interfaces, func(iface net.Interface) ([]net.Addr, error) { return iface.Addrs() }))
+}
+
+// bareRepoOwner names the user that owns the bare repo, or the current user
+// when the owner cannot be read.
+func bareRepoOwner(dataDir string) string {
+	if info, err := os.Stat(config.DataDir(dataDir).BareRepo()); err == nil {
+		if st, ok := info.Sys().(*syscall.Stat_t); ok {
+			if u, err := user.LookupId(strconv.FormatUint(uint64(st.Uid), 10)); err == nil {
+				return u.Username
+			}
 		}
 	}
-	interfaces, _ := net.Interfaces()
-	return remoteCommands(name, operator, dataDir, remoteHosts(name, interfaces, func(iface net.Interface) ([]net.Addr, error) { return iface.Addrs() }))
+	if u, err := user.Current(); err == nil {
+		return u.Username
+	}
+	return ""
 }
 
 func remoteHosts(name string, interfaces []net.Interface, addresses func(net.Interface) ([]net.Addr, error)) []string {

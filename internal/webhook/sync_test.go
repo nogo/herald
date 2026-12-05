@@ -4,54 +4,87 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/nogo/herald/internal/webhook"
 )
 
-func TestSyncConnectionPeer(t *testing.T) {
-	for _, tc := range []struct {
-		peer     string
-		accepted bool
-	}{
-		{"127.0.0.1:1234", true}, {"[::1]:1234", true},
-		{"[::ffff:127.0.0.1]:1234", true},
-		{"172.18.0.2:1234", false}, {"192.168.42.20:1234", false},
-		{"[2001:db8::1]:1234", false}, {"invalid", false},
-	} {
-		t.Run(tc.peer, func(t *testing.T) {
-			called := make(chan struct{}, 1)
-			s := &webhook.Server{OnIaCPush: func() { called <- struct{}{} }}
-			req := httptest.NewRequest(http.MethodPost, "/sync", nil)
-			req.RemoteAddr = tc.peer
-			req.Header.Set("X-Forwarded-For", "127.0.0.1")
-			req.Header.Set("X-Real-IP", "127.0.0.1")
-			req.Header.Set("Forwarded", "for=127.0.0.1")
-			w := httptest.NewRecorder()
-			s.Handler().ServeHTTP(w, req)
-			if tc.accepted {
-				if w.Code != http.StatusAccepted {
-					t.Fatalf("status = %d: %s", w.Code, w.Body.String())
-				}
-				select {
-				case <-called:
-				case <-time.After(time.Second):
-					t.Fatal("maintenance callback not called")
-				}
-			} else {
-				if w.Code != http.StatusForbidden {
-					t.Fatalf("status = %d, want 403", w.Code)
-				}
-				select {
-				case <-called:
-					t.Fatal("rejected signal started maintenance")
-				case <-time.After(50 * time.Millisecond):
-				}
-			}
-		})
+// The public listener sits behind Caddy, which connects from loopback in
+// Quadlet mode: /sync must not exist there at all, whatever the peer.
+func TestHandler_NoSyncRoute(t *testing.T) {
+	called := make(chan struct{}, 1)
+	s := &webhook.Server{OnIaCPush: func() { called <- struct{}{} }}
+	req := httptest.NewRequest(http.MethodPost, "/sync", nil)
+	req.RemoteAddr = "127.0.0.1:1234"
+	w := httptest.NewRecorder()
+	s.Handler().ServeHTTP(w, req)
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("status = %d, want 404", w.Code)
+	}
+	select {
+	case <-called:
+		t.Fatal("public /sync started maintenance")
+	case <-time.After(50 * time.Millisecond):
+	}
+}
+
+func TestControlHandler_Sync(t *testing.T) {
+	called := make(chan struct{}, 1)
+	s := &webhook.Server{OnIaCPush: func() { called <- struct{}{} }}
+	req := httptest.NewRequest(http.MethodPost, "/sync", nil)
+	w := httptest.NewRecorder()
+	s.ControlHandler().ServeHTTP(w, req)
+	if w.Code != http.StatusAccepted {
+		t.Fatalf("status = %d: %s", w.Code, w.Body.String())
+	}
+	select {
+	case <-called:
+	case <-time.After(time.Second):
+		t.Fatal("maintenance callback not called")
+	}
+}
+
+func TestListenControl(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "herald.sock")
+	first, err := webhook.ListenControl(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perm := info.Mode().Perm(); perm != 0600 {
+		t.Errorf("socket mode = %#o, want 0600", perm)
+	}
+	// A daemon killed without shutdown leaves its socket behind; the next
+	// start replaces it. SetUnlinkOnClose(false) stands in for the crash.
+	first.(*net.UnixListener).SetUnlinkOnClose(false)
+	first.Close()
+	second, err := webhook.ListenControl(path)
+	if err != nil {
+		t.Fatalf("stale socket not replaced: %v", err)
+	}
+	second.Close()
+}
+
+func TestListenControl_RefusesOtherFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "herald.sock")
+	if err := os.WriteFile(path, []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := webhook.ListenControl(path); err == nil || !strings.Contains(err.Error(), "not a socket") {
+		t.Fatalf("err = %v, want refusal", err)
+	}
+	if data, _ := os.ReadFile(path); string(data) != "keep" {
+		t.Fatal("ListenControl removed a regular file")
 	}
 }
 

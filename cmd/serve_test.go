@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nogo/herald/internal/config"
 	bootstrap "github.com/nogo/herald/internal/init"
 	"github.com/nogo/herald/internal/maintenance"
 	"github.com/nogo/herald/internal/status"
@@ -134,7 +136,7 @@ esac
 			}
 			write(filepath.Join(repo, "upstream-head"), "bbbbbbb\n", 0644)
 			write(filepath.Join(repo, "upstream-config"), strings.Replace(configText, "initial", "updated", 1), 0644)
-			output, err := heraldProcess(t, "signal", "--port", strconv.Itoa(p)).CombinedOutput()
+			output, err := heraldProcess(t, "signal", "--data-dir", dir).CombinedOutput()
 			if err != nil || !bytes.Contains(output, []byte("sync submitted")) {
 				t.Fatalf("signal: %s, %v", output, err)
 			}
@@ -164,7 +166,7 @@ esac
 			if err := os.Remove(filepath.Join(repo, "upstream-config")); err != nil {
 				t.Fatal(err)
 			}
-			if output, err := heraldProcess(t, "signal", "--port", strconv.Itoa(p)).CombinedOutput(); err != nil {
+			if output, err := heraldProcess(t, "signal", "--data-dir", dir).CombinedOutput(); err != nil {
 				t.Fatalf("signal: %s, %v", output, err)
 			}
 			waitFor(t, func() bool {
@@ -188,8 +190,12 @@ esac
 				t.Fatal(err)
 			}
 			stopped = true
-			output, err = heraldProcess(t, "signal", "--port", strconv.Itoa(p)).CombinedOutput()
-			if err == nil || !bytes.Contains(output, []byte("connection refused")) || !bytes.Contains(output, []byte("herald serve")) {
+			// A clean shutdown removes the control socket.
+			if _, err := os.Stat(config.DataDir(dir).ControlSocket()); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("control socket after shutdown: %v, want removed", err)
+			}
+			output, err = heraldProcess(t, "signal", "--data-dir", dir).CombinedOutput()
+			if err == nil || !bytes.Contains(output, []byte("herald serve")) {
 				t.Fatalf("offline signal: %s, %v", output, err)
 			}
 		})
@@ -247,7 +253,7 @@ func TestServeEmptyBareRepo(t *testing.T) {
 			t.Fatalf("git %v: %s, %v", args, out, err)
 		}
 	}
-	if out, err := heraldProcess(t, "signal", "--port", strconv.Itoa(p)).CombinedOutput(); err != nil {
+	if out, err := heraldProcess(t, "signal", "--data-dir", dir).CombinedOutput(); err != nil {
 		t.Fatalf("signal: %s, %v", out, err)
 	}
 	waitFor(t, func() bool {

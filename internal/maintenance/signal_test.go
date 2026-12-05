@@ -70,9 +70,8 @@ esac
 		done <- r.Run(context.Background(), Options{Pull: true, Webhooks: ReconcileDelta, RedeployChanged: true})
 	}}
 	req := httptest.NewRequest(http.MethodPost, "/sync", nil)
-	req.RemoteAddr = "127.0.0.1:1234"
 	response := httptest.NewRecorder()
-	s.Handler().ServeHTTP(response, req)
+	s.ControlHandler().ServeHTTP(response, req)
 	if response.Code != http.StatusAccepted {
 		t.Fatalf("signal status = %d", response.Code)
 	}

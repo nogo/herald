@@ -145,6 +145,58 @@ setup_podman() {
     ok "Podman ready for '$USER' (subuid/subgid ranges, linger)"
 }
 
+# setup_git_push lets the operator push to the bare server repo as the herald
+# user, so its hooks run as herald and never as the operator. The hooks and
+# the repo belong to herald; if they ran as the pusher, a compromised herald
+# user could edit a hook and run code as the operator, often root, on the
+# next push. Idempotent; called on install and on every update.
+#
+# Each plain key in the operator's authorized_keys may push as herald,
+# restricted to git-shell: no shell, no forwarding. Those keys already reach
+# herald through the operator's sudo, so this grants nothing new. A key with
+# options (from=, expiry-time=, command=) is skipped: copying it would drop
+# its limits. Comments, disabled keys among them, are skipped too.
+setup_git_push() {
+    BARE_REPO="$DATA_DIR/server.git"
+    # Earlier releases let other users push by trusting the repo system-wide.
+    # A push as anyone but herald would run herald-owned hooks as that user.
+    if git config --system --get-all safe.directory 2>/dev/null | grep -qxF "$BARE_REPO"; then
+        git config --system --fixed-value --unset-all safe.directory "$BARE_REPO"
+        warn "Pushes to $BARE_REPO now go as '$USER': git remote set-url <remote> ssh://$USER@<host>$BARE_REPO"
+    fi
+
+    GIT_SHELL=$(command -v git-shell 2>/dev/null || true)
+    if [ -z "$GIT_SHELL" ]; then
+        warn "git-shell not found — cannot set up pushes as '$USER'"
+        return 0
+    fi
+    OPERATOR_NAME="${SUDO_USER:-root}"
+    OPERATOR_HOME=$(getent passwd "$OPERATOR_NAME" | cut -d: -f6)
+    SOURCE_KEYS="$OPERATOR_HOME/.ssh/authorized_keys"
+    HERALD_HOME=$(getent passwd "$USER" | cut -d: -f6)
+    KEYS="$HERALD_HOME/.ssh/authorized_keys"
+    install -d -o "$USER" -g "$USER" -m 700 "$HERALD_HOME/.ssh"
+    [ -f "$KEYS" ] || install -o "$USER" -g "$USER" -m 600 /dev/null "$KEYS"
+    if [ -f "$SOURCE_KEYS" ]; then
+        SKIPPED=$(awk '!/^[[:space:]]*(#|$)/ && $1 !~ /^(ssh-|ecdsa-|sk-)/' "$SOURCE_KEYS" | wc -l)
+        [ "$SKIPPED" -eq 0 ] || warn "$SKIPPED key(s) with options in $SOURCE_KEYS not copied; add them to $KEYS by hand"
+        awk '$1 ~ /^(ssh-|ecdsa-|sk-)/ && NF >= 2 {print $1, $2}' "$SOURCE_KEYS" |
+        while read -r type blob; do
+            grep -qF "$blob" "$KEYS" && continue
+            printf 'restrict,command="%s -c \\"$SSH_ORIGINAL_COMMAND\\"" %s %s %s-push\n' \
+                "$GIT_SHELL" "$type" "$blob" "$OPERATOR_NAME" >> "$KEYS"
+        done
+        ok "Keys of '$OPERATOR_NAME' may push as '$USER' (git-shell only)"
+    else
+        warn "No $SOURCE_KEYS — add a push key to $KEYS by hand, prefixed with restrict,command=\"$GIT_SHELL -c \\\"\$SSH_ORIGINAL_COMMAND\\\"\""
+    fi
+    # sshd without PAM refuses a key login for a locked account ('!'); '*'
+    # still allows no password login.
+    if getent shadow "$USER" | cut -d: -f2 | grep -q '^!'; then
+        usermod -p '*' "$USER"
+    fi
+}
+
 # --- checks ---
 
 if [ "$(id -u)" -ne 0 ]; then
@@ -237,8 +289,17 @@ ok "Downloaded $NEW_VERSION"
 # --- update path ---
 
 if [ "$IS_UPDATE" = true ]; then
+    # The setup steps run on every update, also with an unchanged binary:
+    # rerunning the script is how an operator applies them after installing
+    # Podman, or repairs them.
     if [ "$OLD_VERSION" = "$NEW_VERSION" ]; then
-        ok "Already up to date ($NEW_VERSION)"
+        ok "Already up to date ($NEW_VERSION); refreshing setup"
+        if command -v systemctl >/dev/null 2>&1; then
+            write_service
+            info "Unit refreshed; it applies on the next restart: systemctl restart herald"
+        fi
+        setup_podman
+        setup_git_push
         exit 0
     fi
 
@@ -251,6 +312,7 @@ if [ "$IS_UPDATE" = true ]; then
         write_service
     fi
     setup_podman
+    setup_git_push
 
     # Restart service if running
     if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet herald 2>/dev/null; then
@@ -292,39 +354,17 @@ if getent group docker >/dev/null 2>&1 && ! id -nG "$USER" | grep -qw docker; th
     ok "Added '$USER' to docker group"
 fi
 
-# Group shared by the operator and herald: the operator pushes to the bare
-# server repo under $DATA_DIR, herald reads it. The setgid bit makes new files
-# under $DATA_DIR inherit the group; mode 710 lets the group reach server.git
-# without listing the directory.
+# Group of the data dir. Pushes go over SSH as herald (setup_git_push), so the
+# operator needs no membership: a push as any other user would run herald's
+# hooks as that user. The setgid bit makes new files under $DATA_DIR inherit
+# the group.
 getent group "$GIT_GROUP" >/dev/null 2>&1 || groupadd "$GIT_GROUP"
 usermod -aG "$GIT_GROUP" "$USER"
-OPERATOR="${SUDO_USER:-}"
-if [ -z "$OPERATOR" ] || [ "$OPERATOR" = "root" ]; then
-    warn "No sudo user detected — to push to the server repo, add your user: usermod -aG $GIT_GROUP <user>"
-else
-    usermod -aG "$GIT_GROUP" "$OPERATOR"
-    ok "User '$OPERATOR' added to group '$GIT_GROUP' (log in again to pick it up)"
-fi
 
 # Directories
 install -d -o "$USER" -g "$GIT_GROUP" -m 2710 "$DATA_DIR"
 install -d -o "$USER" -g "$USER" -m 755 "$DEPLOY_DIR"
 ok "Directories ready"
-
-# The operator's clone and push run git as the operator, but server.git belongs
-# to herald, and git refuses a repo another user owns — group membership does
-# not count. Trust exactly this repo, system-wide. Its hooks then run as the
-# pusher; herald can edit them, but herald is in the docker group and already
-# root-equivalent.
-BARE_REPO="$DATA_DIR/server.git"
-if command -v git >/dev/null 2>&1; then
-    if ! git config --system --get-all safe.directory 2>/dev/null | grep -qxF "$BARE_REPO"; then
-        git config --system --add safe.directory "$BARE_REPO"
-    fi
-    ok "git trusts $BARE_REPO for pushes"
-else
-    warn "git not found — install it, then run: git config --system --add safe.directory $BARE_REPO"
-fi
 
 # Install binary
 install -m 755 "$BINARY" "$INSTALL_DIR/herald"
@@ -337,6 +377,7 @@ else
     warn "systemd not found — skipping service install"
 fi
 setup_podman
+setup_git_push
 
 cat <<EOF
 

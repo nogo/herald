@@ -150,19 +150,18 @@ For a server repo with a local bare repo or non-GitHub `origin`, a git
 herald signal
 ```
 
-Run it as the operator who runs Herald. It signals `server.port` from
-`<data-dir>/repo/config.yml` (9483 without one); `--port <port>` overrides
-that. A missing or invalid config is no error, and it bypasses HTTP proxies.
-It exits non-zero with a diagnostic if the daemon is unreachable or rejects the
-signal. Success means maintenance was submitted: the daemon pulls its
-`<data-dir>/repo` clone, reloads config, and redeploys changed `auto_deploy` path
-stacks. After the pass finishes, `herald status` shows the server-repo commit.
-With only path stacks and a non-GitHub server repo, no GitHub token or webhook
-secret is needed and webhook reconciliation is skipped.
+Run it as the herald user; the hook does, because pushes go over SSH as
+herald. It posts to the daemon's control socket, `<data-dir>/herald.sock`,
+which only the herald user can open. It exits non-zero with a diagnostic if the
+daemon is unreachable or rejects the signal. Success means maintenance was
+submitted: the daemon pulls its `<data-dir>/repo` clone, reloads config, and
+redeploys changed `auto_deploy` path stacks. After the pass finishes,
+`herald status` shows the server-repo commit. With only path stacks and a
+non-GitHub server repo, no GitHub token or webhook secret is needed and webhook
+reconciliation is skipped.
 
-The daemon must listen on an address reachable at `127.0.0.1`. Its `POST /sync`
-route checks the connection peer for loopback; Caddy's Docker bridge connection
-and remote hosts are rejected regardless of forwarding headers.
+The sync route exists only on the control socket. The HTTP listener, which
+Caddy exposes to the internet, has no `/sync`.
 
 ## Commands
 

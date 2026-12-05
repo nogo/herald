@@ -7,9 +7,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
 	"path"
 	"slices"
 	"strings"
@@ -154,27 +156,53 @@ func (s *Server) Handler() http.Handler {
 		s.handleWebhook(w, r, failedSigRL)
 	})
 	mux.HandleFunc("GET /health", s.handleHealth)
-	mux.HandleFunc("POST /sync", s.handleSync)
 	if s.Web != nil {
 		s.Web.RegisterRoutes(mux)
 	}
 	return mux
 }
 
-// handleSync trusts only the connection peer. Caddy connects from the Docker
-// bridge, so forwarding headers cannot grant access to this operator endpoint.
+// ControlHandler serves the operator's control routes: POST /sync, which the
+// bare repo's post-receive hook calls through `herald signal`. Serve it only on
+// the control socket (ListenControl), never on the public listener: the socket's
+// file mode is the whole access check, so nothing here inspects the caller.
+func (s *Server) ControlHandler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /sync", s.handleSync)
+	return mux
+}
+
 func (s *Server) handleSync(w http.ResponseWriter, r *http.Request) {
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil || !net.ParseIP(host).IsLoopback() {
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": "sync requires a loopback connection"})
-		return
-	}
 	if s.OnIaCPush == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "sync is not configured"})
 		return
 	}
 	s.dispatch(s.OnIaCPush)
 	writeJSON(w, http.StatusAccepted, map[string]string{"message": "sync submitted"})
+}
+
+// ListenControl opens the control socket at path, readable and writable by
+// the daemon's user alone. A socket left by a daemon that did not shut down
+// cleanly is replaced; any other file at path is an error, not something to
+// delete.
+func ListenControl(path string) (net.Listener, error) {
+	if info, err := os.Lstat(path); err == nil {
+		if info.Mode().Type() != fs.ModeSocket {
+			return nil, fmt.Errorf("control socket %s exists and is not a socket; remove it", path)
+		}
+		if err := os.Remove(path); err != nil {
+			return nil, fmt.Errorf("removing stale control socket: %w", err)
+		}
+	}
+	ln, err := net.Listen("unix", path)
+	if err != nil {
+		return nil, fmt.Errorf("listening on control socket %s: %w", path, err)
+	}
+	if err := os.Chmod(path, 0600); err != nil {
+		ln.Close()
+		return nil, fmt.Errorf("restricting control socket permissions: %w", err)
+	}
+	return ln, nil
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {

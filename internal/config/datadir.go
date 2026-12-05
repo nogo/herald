@@ -18,6 +18,10 @@ func (d DataDir) ConfigFile() string { return filepath.Join(d.Repo(), "config.ym
 // on this server instead of GitHub.
 func (d DataDir) BareRepo() string { return filepath.Join(string(d), "server.git") }
 
+// ControlSocket is the Unix socket the daemon serves operator routes on
+// (POST /sync). Only the herald user can connect: the socket is mode 0600.
+func (d DataDir) ControlSocket() string { return filepath.Join(string(d), "herald.sock") }
+
 // PreReceiveHook is the hook in BareRepo that rejects a push the daemon would
 // refuse.
 func (d DataDir) PreReceiveHook() string {

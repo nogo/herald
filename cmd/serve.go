@@ -156,16 +156,32 @@ var serveCmd = &cobra.Command{
 		}
 
 		addr := fmt.Sprintf("%s:%d", Cfg.Server.Bind, listenPort)
+		// Deadlines keep a slow or idle client from holding a connection open;
+		// webhook bodies are at most 10 MB, so 30 s to read one is generous.
 		httpSrv := &http.Server{
-			Addr:    addr,
-			Handler: srv.Handler(),
+			Addr:              addr,
+			Handler:           srv.Handler(),
+			ReadHeaderTimeout: 10 * time.Second,
+			ReadTimeout:       30 * time.Second,
+			WriteTimeout:      30 * time.Second,
+			IdleTimeout:       2 * time.Minute,
+		}
+		controlSrv := &http.Server{
+			Handler:           srv.ControlHandler(),
+			ReadHeaderTimeout: 10 * time.Second,
 		}
 
 		ln, err := net.Listen("tcp", addr)
 		if err != nil {
 			return fmt.Errorf("listen %s: %w", addr, err)
 		}
-		slog.Info("herald ready, listening on", "addr", addr)
+		controlPath := config.DataDir(dataDir).ControlSocket()
+		controlLn, err := webhook.ListenControl(controlPath)
+		if err != nil {
+			ln.Close()
+			return err
+		}
+		slog.Info("herald ready, listening on", "addr", addr, "control", controlPath)
 
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
@@ -173,12 +189,17 @@ var serveCmd = &cobra.Command{
 		// Record each public stack's state for the 90-day history on the page.
 		go availability.NewLog(dataDir).Run(ctx, time.Minute, live, collector.Collect, slog.Default())
 
-		go func() {
-			if err := httpSrv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
-				slog.Error("server error", "error", err)
-				stop()
-			}
-		}()
+		for _, served := range []struct {
+			srv *http.Server
+			ln  net.Listener
+		}{{httpSrv, ln}, {controlSrv, controlLn}} {
+			go func() {
+				if err := served.srv.Serve(served.ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+					slog.Error("server error", "error", err)
+					stop()
+				}
+			}()
+		}
 
 		// Startup maintenance pass: recover any server-repo changes missed while
 		// the daemon was offline. Runs in the background so the webhook endpoint is
@@ -209,7 +230,9 @@ var serveCmd = &cobra.Command{
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 
-		if err := httpSrv.Shutdown(shutdownCtx); err != nil {
+		// Shutdown closes the control listener, which removes its socket file.
+		err = errors.Join(httpSrv.Shutdown(shutdownCtx), controlSrv.Shutdown(shutdownCtx))
+		if err != nil {
 			return fmt.Errorf("server shutdown: %w", err)
 		}
 

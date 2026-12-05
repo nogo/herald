@@ -24,6 +24,39 @@ The Quadlet Caddy starts with an empty certificate store. The maintenance pass r
 
 When Docker is no longer needed, uninstall it and run the installer again: the unit then drops `docker.service` and the Docker socket.
 
+## 4.1 to 4.2
+
+### What changed
+
+**Pushes to a bare server repo go as the herald user.** The hooks belong to herald; a push as the operator ran them as the operator, so a compromised herald user could take the operator over on the next push. The installer now lets the operator's SSH keys push as herald through `git-shell`, and removes the system-wide `safe.directory` entry that let other users push. A push as any other user, root included, now fails with git's "dubious ownership" error.
+
+**`/sync` left HTTP.** `herald signal` posts to the control socket `<data_dir>/herald.sock`. Existing `post-receive` hooks keep working: they call `herald signal --data-dir`, which now finds the socket. `herald signal --port` is gone.
+
+**App repo compose files are checked for more.** Besides the earlier list, a deploy is refused for `use_api_socket`, `volumes_from` another project's container, a privileged lifecycle hook, a build with host network, `ssh`, `entitlements` or `privileged`, a dockerfile outside the repo, and an external or foreign-named volume or network. `security_opt: no-new-privileges` is now allowed. See [docs/security.md](security.md#3-app-repos-moderate-trust).
+
+### Upgrade
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/nogo/herald/main/scripts/install.sh | sudo sh
+```
+
+Run it with `sudo` from the account whose SSH keys push, or as root for root's keys: the installer copies that account's plain keys from `authorized_keys`. It skips keys with options and names how many it skipped; add those to `~herald/.ssh/authorized_keys` by hand, with `restrict,command="git-shell -c \"$SSH_ORIGINAL_COMMAND\""` in front. Rerunning the installer on the same version repeats the setup steps without touching the binary.
+
+### After the upgrade, on a bare-repo server
+
+On your laptop, point the remote at the herald user:
+
+```sh
+git remote set-url <remote> ssh://herald@<host>/etc/herald/server.git
+git push <remote> HEAD:main
+```
+
+The push prints the `pre-receive` check and ends with `sync submitted`. If SSH refuses the login, check that sshd allows the herald user (`AllowUsers`, `AllowGroups`) and that `~herald/.ssh/authorized_keys` holds your key.
+
+### After the upgrade, with repo stacks
+
+Redeploy each repo stack once (`sudo -iu herald herald deploy <stack>`). A refused compose file names the key; move that setting into the stack's `override:` in `config.yml`, where it is allowed.
+
 ## 3.x to 4.0
 
 Herald 4.0 stops guessing how to route a stack and refuses configs that would leave a stack without a route. A 3.x config that relied on the guesses needs one or two fields added. Nothing else in `config.yml`, the secrets store or the data dir changes.

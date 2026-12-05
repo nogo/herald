@@ -15,14 +15,20 @@ import (
 )
 
 func TestInitBareGuidance(t *testing.T) {
+	// herald init runs as `sudo -iu herald`; the remote must still log in as
+	// herald, the repo's owner, not as the operator sudo came from.
 	t.Setenv("SUDO_USER", "operator")
+	owner, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
 	dir := t.TempDir()
 	var out bytes.Buffer
 	if err := InitBare(context.Background(), &out, BareOptions{DataDir: dir, HeraldBin: "/bin/true", ServicesDir: "/srv/services"}); err != nil {
 		t.Fatal(err)
 	}
 	name, _ := os.Hostname()
-	for _, want := range []string{"git remote add " + name + " ssh://operator@", dir + "/server.git", "git push " + name + " HEAD:main", "mkdir server && cd server", "git init -b main", fmt.Sprintf("name: %q", name), "services_dir: \"/srv/services\"", "acme_email:", "herald status", "sudo systemctl enable --now herald", "Only on-server copies to add to backups:", "Bare repo: " + dir + "/server.git", "Age store: " + dir + "/age.key and " + dir + "/secrets.age"} {
+	for _, want := range []string{"git remote add " + name + " ssh://" + owner.Username + "@", dir + "/server.git", "git push " + name + " HEAD:main", "mkdir server && cd server", "git init -b main", fmt.Sprintf("name: %q", name), "services_dir: \"/srv/services\"", "acme_email:", "herald status", "sudo systemctl enable --now herald", "Only on-server copies to add to backups:", "Bare repo: " + dir + "/server.git", "Age store: " + dir + "/age.key and " + dir + "/secrets.age"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("missing %q in:\n%s", want, &out)
 		}
@@ -95,14 +101,14 @@ func TestRemoteHosts(t *testing.T) {
 	}
 }
 
-func TestRemoteCommandsUseCurrentUserWithoutSudo(t *testing.T) {
-	t.Setenv("SUDO_USER", "")
-	operator, err := user.Current()
+func TestRemoteCommands_WithoutBareRepoUseCurrentUser(t *testing.T) {
+	t.Setenv("SUDO_USER", "operator")
+	current, err := user.Current()
 	if err != nil {
 		t.Fatal(err)
 	}
 	commands := LocalRemoteCommands(t.TempDir())
-	if len(commands) == 0 || !strings.Contains(commands[0], "ssh://"+operator.Username+"@") {
+	if len(commands) == 0 || !strings.Contains(commands[0], "ssh://"+current.Username+"@") {
 		t.Fatalf("commands = %v", commands)
 	}
 }
