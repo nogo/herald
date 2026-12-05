@@ -105,6 +105,12 @@ if [ "$PURGE" = true ]; then
     if command -v git >/dev/null 2>&1; then
         git config --system --fixed-value --unset-all safe.directory "$DATA_DIR/server.git" 2>/dev/null || true
     fi
+    # The helper caps each stack user's slice with a drop-in. It outlives the
+    # user, so a later user with the same uid would inherit the cap.
+    getent passwd | awk -F: '$1 ~ /^herald-/ {print $3}' | while read -r uid; do
+        rm -rf "/etc/systemd/system.control/user-$uid.slice.d"
+    done
+    systemctl daemon-reload 2>/dev/null || true
     if id "$USER" >/dev/null 2>&1; then
         userdel "$USER" 2>/dev/null || true
         ok "Removed user '$USER'"
