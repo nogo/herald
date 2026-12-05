@@ -201,7 +201,9 @@ var secretSealKeyCmd = &cobra.Command{
 	Short: "Seal the master age key with systemd-creds",
 	Long: `Encrypt age.key with systemd-creds into age.key.cred, scoped to this user
 and bound to this machine (TPM2 where present). Herald then reads the sealed
-key and ignores the plaintext one. Run it as the herald user:
+key and ignores the plaintext one. This is for a server set up before the
+root helper; with the helper, run sudo herald helper seal-key instead. Run it
+as the herald user:
 
   sudo -iu herald herald secret seal-key
 
@@ -211,6 +213,9 @@ deletes age.key. Back it up offline first, then delete it yourself.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		cmd.SilenceUsage = true
 		store := openStore(dataDir)
+		if store.IsRemote() {
+			return store.Seal(cmd.Context()) // refuses and names sudo herald helper seal-key
+		}
 		plaintext, sealed := store.KeyState()
 		if !plaintext {
 			if sealed {
