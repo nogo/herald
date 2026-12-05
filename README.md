@@ -125,7 +125,7 @@ stacks:
         generate: alphanumeric
 ```
 
-Each stack has a domain, secrets, and a source — either a GitHub repo (`repo:`) or a directory in the IaC repo (`path:`). A stack runs as a Docker Compose project (the default) or, with `runtime: quadlet`, as rootless Podman Quadlet units in the herald user's systemd manager. One server repo may mix both. A Quadlet stack's domain is optional: a mail server that terminates its own TLS needs no Caddy, and a server where nothing has a domain runs no Caddy at all.
+Each stack has a domain, secrets, and a source — a GitHub repo (`repo:`), a directory in the IaC repo (`path:`) or, for a native stack, a released binary (`native:`). A stack runs as a Docker Compose project (the default), with `runtime: quadlet` as rootless Podman Quadlet units under its own user, or with `runtime: native` as one binary in a systemd sandbox. One server repo may mix all three. A Quadlet stack's domain is optional: a mail server that terminates its own TLS needs no Caddy, and a server where nothing has a domain runs no Caddy at all.
 
 See [docs/config.md](docs/config.md) for the full configuration reference.
 
@@ -134,12 +134,13 @@ See [docs/config.md](docs/config.md) for the full configuration reference.
 ```
 GitHub app push    → webhook → herald → git pull/build → docker compose up → live
 GitHub config push → webhook → herald → reload config → path stacks update
-Quadlet stack      → herald deploy → podman secrets → install units → systemctl --user restart
+Quadlet stack      → herald deploy → root helper → stack user, podman secrets, units → restart
+Native stack       → herald deploy → download, check SHA-256 → root helper → sandboxed service
 ```
 
 Herald registers webhooks on your app repos and on the server repo via the GitHub API. When you push app code, Herald pulls, builds, and deploys the matching stack. When you push server config, Herald pulls the server repo, reloads config, and auto-deploys path-sourced stacks with `auto_deploy: true`. Caddy provisions TLS certificates automatically.
 
-Everything Herald manages is a stack: a Docker Compose project or a set of Quadlet units, with secrets, a source and usually a domain.
+Everything Herald manages is a stack: a Docker Compose project, a set of Quadlet units or a native service, with secrets, a source and usually a domain.
 
 A config push that would leave a stack without a route (no `service:` among several services, no declared or explicit `port:`) is rejected as a whole: the daemon keeps the previous config and deploys nothing. On a GitHub server repo the commit gets a ✗ status naming the stack; `herald init` without a repo installs a `pre-receive` hook that rejects such a push before it lands, so `git push` prints the error.
 
@@ -236,7 +237,7 @@ To create a GitHub OAuth App: [github.com/settings/applications/new](https://git
 See [SECURITY.md](SECURITY.md) for the full security model. Key points:
 
 - A root helper holds the secrets, encrypted with [age](https://age-encryption.org/); its key can be sealed to the machine (`sudo herald helper seal-key`). The network-facing daemon never sees a stack's secret, except on a server with Docker
-- Quadlet stacks run as their own Unix user behind an egress firewall; native stacks run as a `DynamicUser` systemd sandbox
+- Quadlet stacks run as their own Unix user behind an egress firewall; native stacks run as a `DynamicUser` systemd sandbox; both are capped in memory and tasks (`limits`)
 - Without Docker (`server.proxy: quadlet`, no compose stacks), nothing herald runs is root-equivalent
 - GitHub tokens never in URLs, process args, or logs
 - Git hooks disabled on all operations; webhook git refs validated

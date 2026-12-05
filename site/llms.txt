@@ -1,21 +1,23 @@
 # Herald
 
-> Herald turns one server (a VPS, a Raspberry Pi, any Linux box with Docker or Podman) into a git-driven host for Docker Compose stacks and rootless Podman Quadlet stacks. A push to an app repo deploys its stack. A push to the server repo reloads config and redeploys what changed. One `config.yml` in git describes everything that runs on the server.
+> Herald turns one server (a VPS, a Raspberry Pi, any Linux box with Docker or Podman) into a git-driven host for Docker Compose stacks, rootless Podman Quadlet stacks and native stacks (one released binary in a systemd sandbox). A push to an app repo deploys its stack. A push to the server repo reloads config and redeploys what changed. One `config.yml` in git describes everything that runs on the server.
 
-Herald is a single Go binary that runs as a systemd service. It has no database and no web UI for configuration. It reacts to GitHub webhooks, or to `git push` into a bare repo on the server. It wires Caddy for TLS and routing, resolves age-encrypted secrets, and runs `docker compose up` or installs Quadlet units and restarts them through the herald user's systemd manager. Docker or systemd owns the runtime; Herald owns the path from push to running containers. Docker is optional: a server with only Quadlet stacks and `server.proxy: quadlet` runs everything rootless.
+Herald is a single Go binary that runs as a systemd service. It has no database and no web UI for configuration. It reacts to GitHub webhooks, or to `git push` into a bare repo on the server. It wires Caddy for TLS and routing, resolves age-encrypted secrets, and runs `docker compose up`, or asks its root helper to install Quadlet units or a native service, each running as the stack's own user. Docker or systemd owns the runtime; Herald owns the path from push to running stacks. Docker is optional: a server with only Quadlet stacks and `server.proxy: quadlet` runs everything rootless.
 
 ## Model
 
-- Everything Herald manages is a **stack**: a Docker Compose project (default) or, with `runtime: quadlet`, rootless Podman Quadlet units. A stack has secrets, one source and usually a domain.
+- Everything Herald manages is a **stack**: a Docker Compose project (default), rootless Podman Quadlet units (`runtime: quadlet`) or one released binary as a sandboxed system service (`runtime: native`). A stack has secrets, one source and usually a domain.
 - Quadlet stacks are path stacks. Their directory holds `.container`, `.volume`, `.network`, `.pod`, `.build`, `.image` or `.kube` files named `<stack>` or `<stack>-*`; each `.container` needs `[Install] WantedBy=default.target`. A domain on a Quadlet stack needs `upstream:` (`host:<port>` or `<ip>:<port>`); without a domain, no Caddy is involved.
+- Native stacks live in `config.yml` alone: `native:` names the release URL and its SHA-256. The binary runs as a `DynamicUser` service; it reaches localhost and its `native.allow` addresses only.
+- A root helper (`herald-helper`) holds the secret store and installs Quadlet and native stacks. Each Quadlet stack runs as its own user `herald-<stack>` behind an egress firewall that blocks private ranges except `allow_private`. `limits` caps a Quadlet or native stack (default 2G memory, no swap, 1024 tasks). `sudo herald helper pin <stack>` lets only root deploy it.
 - `server.proxy: docker` (default) runs Caddy as caddy-docker-proxy; `quadlet` runs it as a rootless Quadlet unit and refuses compose stacks. Nothing with a domain means no Caddy at all.
-- Stack names `caddy`, `herald` and `preview-*` are reserved.
+- Stack names `caddy`, `helper`, `herald`, `herald-*` and `preview-*` are reserved.
 - The source is either `repo:` (a GitHub repo, `owner/name`) or `path:` (a directory in the server repo that contains a `compose.yml`, or Quadlet files). Never both.
 - Repo stacks track `branch:` (default `main`) or a fixed `tag:`, never both. `tag_pattern:` auto-deploys matching tag pushes and needs `branch:`.
 - Path stacks redeploy on a server repo push only with `auto_deploy: true`, and only when their directory changed. `update:` runs a script after `compose up`.
 - `preview:` works on repo stacks only and needs a wildcard domain. Previews get no secrets. Pull requests from forks never start a preview.
 - The same repo can be deployed several times under different stack names, branches, tags, or domains.
-- Compose projects are named `herald-<stack>`. Use plain `docker compose` / `docker logs`, or `systemctl --user` / `journalctl --user` for Quadlet stacks; Herald does not wrap them.
+- Compose projects are named `herald-<stack>`. Use plain `docker compose` / `docker logs`, `sudo systemctl --user -M herald-<stack>@ status <stack>.service` for Quadlet stacks, `journalctl -u herald-<stack>` for native stacks; Herald does not wrap them.
 
 ## Minimal config
 
