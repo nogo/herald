@@ -115,7 +115,7 @@ Each key under `stacks:` is the stack name used in CLI commands (`herald deploy 
 | `preview` | repo stacks | no | — | Preview deployment config. See [Preview deployments](#preview-deployments). |
 | `runtime` | all | no | `compose` | `compose`, `quadlet` or `native`. |
 | `allow_private` | quadlet stacks | no | — | Private addresses the stack's containers may reach. See [runtime: quadlet](#runtime-quadlet--stacks-as-podman-units). |
-| `limits` | quadlet, native | no | `memory: 2G`, `tasks: 1024` | Caps the stack's memory (`512M`, `2G`) and its processes and threads (16–65536). A Quadlet stack's limit covers its whole user: every container together. Compose stacks set limits in their compose file. |
+| `limits` | quadlet, native | no | `memory: 2G`, `tasks: 1024` | Caps the stack's memory (`512M`, `2G`, at least `16M`; no swap) and its processes and threads (16–65536). A Quadlet stack's limit covers its whole user: every container together. Compose stacks set limits in their compose file. |
 | `native` | native stacks | yes | — | The release and sandbox. See [runtime: native](#runtime-native--a-released-binary-as-a-sandboxed-service). |
 | `availability.public` | both | no | `false` | When `true`, the stack appears by name on the public status page with its up/degraded/down state. Default keeps it private — the public page exposes nothing about a stack unless it opts in. |
 

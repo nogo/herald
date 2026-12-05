@@ -332,7 +332,7 @@ func TestApplyQuadlet_LimitsSliceBeforeStart(t *testing.T) {
 		t.Fatal(err)
 	}
 	calls := readLog(t, log)
-	limit := strings.Index(calls, "systemctl set-property user-990.slice MemoryMax=1G TasksMax=1024")
+	limit := strings.Index(calls, "systemctl set-property user-990.slice MemoryMax=1G MemorySwapMax=0 TasksMax=1024")
 	restart := strings.Index(calls, "restart mail.service")
 	if limit < 0 || limit > restart {
 		t.Fatalf("want the slice limited before the restart:\n%s", calls)

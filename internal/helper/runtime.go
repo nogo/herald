@@ -264,12 +264,13 @@ func (rt *Runtime) applyQuadlet(ctx context.Context, in QuadletApply) error {
 	}
 	// The firewall and the limits are in place before any container of the
 	// stack starts. The limits cap the user's whole slice: every container,
-	// pasta and conmon of the stack together.
+	// pasta and conmon of the stack together. Without MemorySwapMax=0 the
+	// stack would spill past MemoryMax into all of the host's swap.
 	if err := rt.setEgress(ctx, in.Stack, u.Uid, in.AllowPrivate); err != nil {
 		return err
 	}
 	memory, tasks := limitsOf(in.Limits)
-	if err := run(ctx, "systemctl", "set-property", "user-"+u.Uid+".slice", "MemoryMax="+memory, "TasksMax="+strconv.Itoa(tasks)); err != nil {
+	if err := run(ctx, "systemctl", "set-property", "user-"+u.Uid+".slice", "MemoryMax="+memory, "MemorySwapMax=0", "TasksMax="+strconv.Itoa(tasks)); err != nil {
 		return err
 	}
 	if err := rt.deliverSecrets(ctx, in.Stack, u, in.Secrets); err != nil {

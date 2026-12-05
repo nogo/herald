@@ -65,7 +65,7 @@ A compromised app repo can run arbitrary code **inside its container** but canno
 
 - **Native stacks** run with `DynamicUser=yes`, `ProtectSystem=strict`, `ProtectHome`, `PrivateTmp`, `PrivateDevices`, no capabilities, `SystemCallFilter=@system-service`, `MemoryDenyWriteExecute`, and `IPAddressDeny=any` with `IPAddressAllow=localhost` plus `native.allow`. Their secrets are sealed with `systemd-creds` for this machine and decrypted by systemd into the service's private credentials directory at start. The binary must match the SHA-256 in `config.yml`.
 - **Quadlet stacks** run rootless under their own user; root inside a container is that user, not herald. Their Podman secrets live in that user's store (base64, not encrypted, readable by that user only). The egress firewall drops their traffic to private, CGNAT and link-local ranges (the LAN, NetBird) except `allow_private` and the host's DNS servers. A container escape reaches that one stack's user, barring a kernel or Podman escape.
-- **Limits**: every native service and every Quadlet stack user is capped at 2 GB of memory and 1024 tasks unless `limits` says otherwise, so one stack cannot starve the server.
+- **Limits**: every native service and every Quadlet stack user is capped at 2 GB of memory, no swap and 1024 tasks unless `limits` says otherwise, so one stack cannot take all memory or processes. Disk and CPU are not capped; compose stacks set their own limits; the caps of all stacks together may exceed the server's memory.
 - **Compose stacks** run under Docker as before: an escape from a container is root on the host.
 
 ### Threats, by attacker

@@ -36,7 +36,7 @@ When Docker is no longer needed, uninstall it and run the installer again: the u
 
 **App repo compose files may not publish ports on all interfaces.** `ports: ["3000:3000"]`, `"0.0.0.0:…"` and a bare `"3000"` are refused: they let anyone reach the app past Caddy and whatever it enforces, such as `basic_auth`. Caddy reaches the container over the `caddy` network without them. Replace them with `expose: ["3000"]`, or bind to `127.0.0.1:` for local access. A stack's `override` may still publish ports.
 
-**Quadlet and native stacks have limits**: 2 GB of memory and 1024 tasks unless `limits` sets more.
+**Quadlet and native stacks have limits**: 2 GB of memory, no swap and 1024 tasks unless `limits` sets more.
 
 **Webhook replays are ignored**: a signed body seen among the last 1024 deploys nothing. A manual redelivery from GitHub's settings page counts as a replay; push again instead.
 
