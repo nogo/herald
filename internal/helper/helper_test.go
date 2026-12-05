@@ -320,3 +320,21 @@ func TestGuard_ReservedNames(t *testing.T) {
 		}
 	}
 }
+
+// The stack user's slice is capped before its containers start.
+func TestApplyQuadlet_LimitsSliceBeforeStart(t *testing.T) {
+	log := fakeBin(t)
+	rt := newRuntime(t, newStore(t))
+	err := rt.applyQuadlet(context.Background(), QuadletApply{
+		Stack: "mail", Units: map[string]string{"mail.container": ""}, Limits: &config.Limits{Memory: "1G"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := readLog(t, log)
+	limit := strings.Index(calls, "systemctl set-property user-990.slice MemoryMax=1G TasksMax=1024")
+	restart := strings.Index(calls, "restart mail.service")
+	if limit < 0 || limit > restart {
+		t.Fatalf("want the slice limited before the restart:\n%s", calls)
+	}
+}

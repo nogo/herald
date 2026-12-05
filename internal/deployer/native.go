@@ -94,7 +94,7 @@ func (d *Deployer) upNative(ctx context.Context, u ui.UI, stackName string, stac
 	return runStep(u, "Apply as "+helper.NativeService(stackName), func() error {
 		return rt.ApplyNative(ctx, helper.NativeApply{
 			Stack: stackName, Binary: sum, Args: n.Args, Env: n.Env,
-			Allow: allow, Interfaces: n.Interfaces, Secrets: stack.Secrets,
+			Allow: allow, Interfaces: n.Interfaces, Secrets: stack.Secrets, Limits: stack.Limits,
 		})
 	})
 }

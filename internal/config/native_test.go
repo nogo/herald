@@ -95,3 +95,32 @@ stacks:
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestLoad_Limits(t *testing.T) {
+	const head = `
+server:
+  name: test
+  acme_email: ops@example.com
+  services_dir: /opt
+stacks:
+`
+	for _, tt := range []struct{ name, stack, wantErr string }{
+		{"quadlet", "  mail:\n    path: stacks/mail\n    runtime: quadlet\n    limits: {memory: 512M, tasks: 256}\n", ""},
+		{"bad memory", "  mail:\n    path: stacks/mail\n    runtime: quadlet\n    limits: {memory: lots}\n", "limits.memory"},
+		{"tasks too low", "  mail:\n    path: stacks/mail\n    runtime: quadlet\n    limits: {tasks: 2}\n", "limits.tasks"},
+		{"compose", "  wiki:\n    path: stacks/wiki\n    domain: w.example.com\n    limits: {memory: 1G}\n", "compose file sets its own"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := config.Load(writeTempConfig(t, head+tt.stack))
+			if tt.wantErr == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("err = %v, want %q", err, tt.wantErr)
+			}
+		})
+	}
+}

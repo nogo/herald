@@ -75,6 +75,8 @@ type QuadletApply struct {
 	// AllowPrivate lists the private addresses the stack's containers may
 	// reach; every other private, CGNAT and link-local address is blocked.
 	AllowPrivate []string `json:"allow_private,omitempty"`
+	// Limits caps the stack user's slice; nil takes the defaults.
+	Limits *config.Limits `json:"limits,omitempty"`
 }
 
 // StackCall names a stack.
@@ -252,13 +254,22 @@ func (rt *Runtime) applyQuadlet(ctx context.Context, in QuadletApply) error {
 	if err := checkAllowPrivate(in.AllowPrivate); err != nil {
 		return err
 	}
+	if err := config.ValidateLimits(in.Limits); err != nil {
+		return refuse("%v", err)
+	}
 
 	u, err := rt.ensureUser(ctx, in.Stack)
 	if err != nil {
 		return err
 	}
-	// The firewall is in place before any container of the stack starts.
+	// The firewall and the limits are in place before any container of the
+	// stack starts. The limits cap the user's whole slice: every container,
+	// pasta and conmon of the stack together.
 	if err := rt.setEgress(ctx, in.Stack, u.Uid, in.AllowPrivate); err != nil {
+		return err
+	}
+	memory, tasks := limitsOf(in.Limits)
+	if err := run(ctx, "systemctl", "set-property", "user-"+u.Uid+".slice", "MemoryMax="+memory, "TasksMax="+strconv.Itoa(tasks)); err != nil {
 		return err
 	}
 	if err := rt.deliverSecrets(ctx, in.Stack, u, in.Secrets); err != nil {
@@ -388,6 +399,18 @@ func (rt *Runtime) ensureUser(ctx context.Context, stack string) (*user.User, er
 		return nil, err
 	}
 	return u, nil
+}
+
+// limitsOf fills unset limits with the defaults.
+func limitsOf(l *config.Limits) (memory string, tasks int) {
+	memory, tasks = config.DefaultMemoryLimit, config.DefaultTasksLimit
+	if l != nil && l.Memory != "" {
+		memory = l.Memory
+	}
+	if l != nil && l.Tasks != 0 {
+		tasks = l.Tasks
+	}
+	return memory, tasks
 }
 
 // subIDRange is the size of each stack user's subordinate ID range: one full

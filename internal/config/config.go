@@ -127,6 +127,10 @@ type Stack struct {
 	// rest of those ranges for the stack's user.
 	AllowPrivate []string `yaml:"allow_private,omitempty" json:"allow_private,omitzero"`
 
+	// Limits caps a Quadlet or native stack's memory and tasks, so one stack
+	// cannot starve the server. Unset fields take the helper's defaults.
+	Limits *Limits `yaml:"limits,omitempty" json:"limits,omitzero"`
+
 	// Git tracking (repo: stacks only)
 	Branch     string `yaml:"branch,omitempty"      json:"branch,omitzero"`
 	Tag        string `yaml:"tag,omitempty"          json:"tag,omitzero"`
@@ -538,6 +542,14 @@ func validate(cfg *Config) error {
 			}
 		} else if len(stack.AllowPrivate) > 0 {
 			return fmt.Errorf("stack %q: allow_private is for runtime quadlet; a native stack lists what it may reach in native.allow", name)
+		}
+		if stack.Limits != nil {
+			if stack.IsCompose() {
+				return fmt.Errorf("stack %q: limits is for runtime quadlet and native; a compose file sets its own", name)
+			}
+			if err := ValidateLimits(stack.Limits); err != nil {
+				return fmt.Errorf("stack %q: %w", name, err)
+			}
 		}
 
 		// Domain unique; required for compose stacks. Quadlet and native

@@ -48,6 +48,7 @@ type NativeApply struct {
 	Allow      []string           `json:"allow,omitempty"`
 	Interfaces []string           `json:"interfaces,omitempty"`
 	Secrets    []config.SecretRef `json:"secrets,omitempty"`
+	Limits     *config.Limits     `json:"limits,omitempty"`
 }
 
 // Uploaded is the reply to a binary upload.
@@ -166,6 +167,9 @@ func checkNative(in NativeApply) error {
 	}
 	if err := checkSecretKeys(in.Stack, in.Secrets); err != nil {
 		return err
+	}
+	if err := config.ValidateLimits(in.Limits); err != nil {
+		return refuse("%v", err)
 	}
 	for _, ref := range in.Secrets {
 		switch ref.Type {
@@ -367,6 +371,9 @@ func nativeUnit(in NativeApply, bin, heraldBin string, creds map[string]string) 
 		line("LoadCredentialEncrypted=%s:%s", t, creds[t])
 	}
 	line("UMask=0077")
+	memory, tasks := limitsOf(in.Limits)
+	line("MemoryMax=%s", memory)
+	line("TasksMax=%d", tasks)
 	line("")
 	line("NoNewPrivileges=yes")
 	line("CapabilityBoundingSet=")

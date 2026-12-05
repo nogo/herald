@@ -9,6 +9,35 @@ import (
 	"strings"
 )
 
+// Limits caps a stack's resources. Memory is a systemd size such as 512M or
+// 2G; Tasks the number of processes and threads.
+type Limits struct {
+	Memory string `yaml:"memory,omitempty" json:"memory,omitzero"`
+	Tasks  int    `yaml:"tasks,omitempty"  json:"tasks,omitzero"`
+}
+
+// Default limits, applied by the helper when a stack sets none.
+const (
+	DefaultMemoryLimit = "2G"
+	DefaultTasksLimit  = 1024
+)
+
+var memoryRe = regexp.MustCompile(`^[1-9][0-9]*[KMGT]?$`)
+
+// ValidateLimits checks a limits block; the helper runs the same check.
+func ValidateLimits(l *Limits) error {
+	if l == nil {
+		return nil
+	}
+	if l.Memory != "" && !memoryRe.MatchString(l.Memory) {
+		return fmt.Errorf("limits.memory %q: a size such as 512M or 2G", l.Memory)
+	}
+	if l.Tasks != 0 && (l.Tasks < 16 || l.Tasks > 65536) {
+		return fmt.Errorf("limits.tasks %d: between 16 and 65536", l.Tasks)
+	}
+	return nil
+}
+
 // Secret types of a native stack. env sets an environment variable named by
 // target; credential leaves the value as the file $CREDENTIALS_DIRECTORY/<target>.
 const (

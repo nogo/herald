@@ -232,3 +232,19 @@ func TestUploadOverSocket_PinnedRefused(t *testing.T) {
 }
 
 func timeAt(unix int64) time.Time { return time.Unix(unix, 0) }
+
+func TestNativeUnit_Limits(t *testing.T) {
+	sum := strings.Repeat("a", 64)
+	def := nativeUnit(NativeApply{Stack: "anvil", Binary: sum}, "/bin/x", "/h", nil)
+	if !strings.Contains(def, "MemoryMax=2G\n") || !strings.Contains(def, "TasksMax=1024\n") {
+		t.Errorf("default limits missing:\n%s", def)
+	}
+	set := nativeUnit(NativeApply{Stack: "anvil", Binary: sum, Limits: &config.Limits{Memory: "512M", Tasks: 64}}, "/bin/x", "/h", nil)
+	if !strings.Contains(set, "MemoryMax=512M\n") || !strings.Contains(set, "TasksMax=64\n") {
+		t.Errorf("stack limits missing:\n%s", set)
+	}
+	bad := NativeApply{Stack: "anvil", Binary: sum, Limits: &config.Limits{Memory: "2G\nExecStartPre=+/bin/sh"}}
+	if err := checkNative(bad); !errors.Is(err, errRefused) {
+		t.Errorf("injected memory limit: %v, want refused", err)
+	}
+}

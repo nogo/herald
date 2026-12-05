@@ -115,6 +115,7 @@ Each key under `stacks:` is the stack name used in CLI commands (`herald deploy 
 | `preview` | repo stacks | no | — | Preview deployment config. See [Preview deployments](#preview-deployments). |
 | `runtime` | all | no | `compose` | `compose`, `quadlet` or `native`. |
 | `allow_private` | quadlet stacks | no | — | Private addresses the stack's containers may reach. See [runtime: quadlet](#runtime-quadlet--stacks-as-podman-units). |
+| `limits` | quadlet, native | no | `memory: 2G`, `tasks: 1024` | Caps the stack's memory (`512M`, `2G`) and its processes and threads (16–65536). A Quadlet stack's limit covers its whole user: every container together. Compose stacks set limits in their compose file. |
 | `native` | native stacks | yes | — | The release and sandbox. See [runtime: native](#runtime-native--a-released-binary-as-a-sandboxed-service). |
 | `availability.public` | both | no | `false` | When `true`, the stack appears by name on the public status page with its up/degraded/down state. Default keeps it private — the public page exposes nothing about a stack unless it opts in. |
 
@@ -308,6 +309,7 @@ The stack directory holds ordinary Quadlet files: `.container`, `.pod`, `.networ
 - Every secret key starts with `<stack>/`: the helper hands a stack only its own secrets. Each becomes the Podman secret `<stack>.<target>` in the stack user's own store. The `.container` file picks how the container sees it: `Secret=stalwart.admin_password,type=env,target=ADMIN_PASSWORD`. `type` is not used.
 - `allow_private` lists private addresses (IP or CIDR) the stack's containers may reach. Without it they reach the public internet, the host's DNS servers and loopback, and nothing in `10.0.0.0/8`, `100.64.0.0/10` (NetBird, Tailscale), `169.254.0.0/16`, `172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7` or `fe80::/10`. Replies to connections others open, such as Caddy or a LAN client on a published port, stay allowed.
 - `domain` is optional. Without it, Caddy is not involved. With it, `upstream` is required (`host:<port>` or `<ip>:<port>`), and the port must be published where Caddy reaches it.
+- `limits` caps the stack user's slice, all its containers together: 2 GB of memory and 1024 tasks unless set.
 - The stack name has at most 25 characters, so `herald-<stack>` fits a Unix user name.
 - `service`, `port`, `compose`, `override`, `env_file`, `config`, `update` and `preview` are not valid.
 
@@ -361,6 +363,7 @@ stacks:
 - Secrets: keys start with `<stack>/`. `type: env` sets the environment variable named by `target`; `type: credential` leaves the value as a file in `$CREDENTIALS_DIRECTORY`, which is the safer choice when the app supports it. The helper seals each value with `systemd-creds` for this machine; it never appears in the unit file, on a command line or in the daemon.
 - State: the service writes only to `/var/lib/herald-<stack>` (its `StateDirectory`), which is also its working directory and its `HOME` and `XDG_*_HOME`.
 - Routing: with `domain`, `upstream: host:<port>` names the port it listens on. Caddy reaches it over loopback (Quadlet Caddy) or from the Docker `caddy` network, whose range herald adds to `allow` for you, so the app must listen on `0.0.0.0` with the Docker Caddy.
+- `limits` sets the service's `MemoryMax` and `TasksMax`: 2 GB and 1024 unless set.
 - `auto_deploy: true` redeploys when `config.yml` changes the stack, a new `sha256` above all.
 - `repo`, `path`, `service`, `port`, `compose`, `override`, `env_file`, `config`, `update`, `preview`, `branch`, `tag` and `tag_pattern` are not valid.
 

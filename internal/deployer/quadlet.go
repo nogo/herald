@@ -272,7 +272,7 @@ func (d *Deployer) upQuadlet(ctx context.Context, u ui.UI, stackName string, sta
 		return err
 	}
 	return runStep(u, "Apply as "+helper.StackUser(stackName), func() error {
-		return rt.ApplyQuadlet(ctx, helper.QuadletApply{Stack: stackName, Units: units, Secrets: stack.Secrets, AllowPrivate: stack.AllowPrivate})
+		return rt.ApplyQuadlet(ctx, helper.QuadletApply{Stack: stackName, Units: units, Secrets: stack.Secrets, AllowPrivate: stack.AllowPrivate, Limits: stack.Limits})
 	})
 }
 
