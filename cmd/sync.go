@@ -8,7 +8,6 @@ import (
 	"github.com/nogo/herald/internal/config"
 	"github.com/nogo/herald/internal/deployer"
 	"github.com/nogo/herald/internal/maintenance"
-	"github.com/nogo/herald/internal/secrets"
 	"github.com/nogo/herald/internal/ui"
 	"github.com/spf13/cobra"
 )
@@ -25,10 +24,12 @@ drift. This is the same pass the daemon runs on startup and on IaC pushes.`,
 		cmd.SilenceUsage = true
 		ctx := context.Background()
 
-		store := secrets.NewStore(dataDir)
+		store := openStore(dataDir)
 		live := config.NewLive(Cfg)
 
 		d := &deployer.Deployer{
+			Quadlet: quadletRuntime(),
+			Native:  nativeRuntime(),
 			Config:  live,
 			Secrets: store,
 			Logger:  quietLogger(),

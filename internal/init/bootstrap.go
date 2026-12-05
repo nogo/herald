@@ -29,6 +29,9 @@ type Options struct {
 	DataDir     string
 	ServicesDir string // Override services dir from config
 	HeraldPort  int    // Port herald listens on (default config.DefaultPort)
+	// Store is the secret store to set herald's own secrets in: the helper's
+	// where it runs. Nil uses the local store under DataDir.
+	Store *secrets.Store
 }
 
 // CheckPrerequisites verifies all system prerequisites are met.
@@ -189,14 +192,19 @@ func Bootstrap(ctx context.Context, w io.Writer, opts Options) error {
 
 	// Step 3: Initialize secrets store
 	fmt.Fprintln(w, "\nInitializing secrets store...")
-	store := secrets.NewStore(opts.DataDir)
+	store := opts.Store
+	if store == nil {
+		store = secrets.NewStore(opts.DataDir)
+	}
 	ageKeyPath := filepath.Join(opts.DataDir, "age.key")
 	_, statErr := os.Stat(ageKeyPath)
 	keyExists := statErr == nil
 	if err := store.Init(); err != nil {
 		return fmt.Errorf("initializing secrets store: %w", err)
 	}
-	if !keyExists {
+	if store.IsRemote() {
+		fmt.Fprintln(w, "  ✓ Secrets store held by the herald helper")
+	} else if !keyExists {
 		fmt.Fprintf(w, "  → Generated age key: %s\n", ageKeyPath)
 		fmt.Fprintln(w, "  ✓ Secrets store initialized")
 		fmt.Fprintf(w, "  ⚠ IMPORTANT: Back up %s — it cannot be recovered if lost!\n", ageKeyPath)

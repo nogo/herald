@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/nogo/herald/internal/github"
-	"github.com/nogo/herald/internal/secrets"
 	"github.com/nogo/herald/internal/status"
 	"github.com/spf13/cobra"
 )
@@ -33,7 +32,7 @@ var webhooksSyncCmd = &cobra.Command{
 			return fmt.Errorf("GitHub token not configured. Run 'herald auth login' or set GITHUB_TOKEN environment variable")
 		}
 
-		store := secrets.NewStore(dataDir)
+		store := openStore(dataDir)
 		client := github.NewGitHubClient(Cfg.Server.GithubToken, slog.Default())
 
 		force, _ := cmd.Flags().GetBool("force")

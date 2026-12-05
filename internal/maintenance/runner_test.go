@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/nogo/herald/internal/config"
+	"github.com/nogo/herald/internal/deployer"
 	"github.com/nogo/herald/internal/secrets"
 )
 
@@ -435,5 +436,33 @@ func TestEnsureCaddy_NotNeededWithoutDomains(t *testing.T) {
 	}
 	if _, err := os.Stat(called); err == nil {
 		t.Error("docker ran although no proxy is needed")
+	}
+}
+
+// A native stack lives in config.yml alone: a new release pin is config
+// drift, and an auto_deploy native stack redeploys on it; without drift it
+// stays as it is.
+func TestSurveyStacksNativeRedeploysOnNewPin(t *testing.T) {
+	for _, drifted := range []bool{true, false} {
+		cfg, _, name := autoDeployConfig(t, drifted)
+		stack := config.Stack{Runtime: config.RuntimeNative, AutoDeploy: true,
+			Native: &config.NativeConfig{URL: "https://example.com/x", SHA256: strings.Repeat("a", 64)}}
+		cfg.Stacks[name] = stack
+		if !drifted {
+			inst := deployer.StackInstance(cfg, name)
+			if err := os.WriteFile(filepath.Join(inst.Dir, "deployed_config"), []byte(stack.Hash()), 0644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		fd := &fakeDeployer{}
+		r := &Runner{DataDir: t.TempDir(), Logger: discardLogger(t), Secrets: secrets.NewStore(t.TempDir()), Deployer: fd}
+		rep := &Report{}
+		r.surveyStacks(context.Background(), cfg, Options{RedeployChanged: true, BlockOnDeploys: true}, true, rep)
+		if got := len(fd.deployCalls); got != map[bool]int{true: 1, false: 0}[drifted] {
+			t.Errorf("drifted=%v: deploys = %d", drifted, got)
+		}
+		if rep.Stacks[0].Source != "native" {
+			t.Errorf("source = %q, want native", rep.Stacks[0].Source)
+		}
 	}
 }

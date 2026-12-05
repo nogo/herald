@@ -44,8 +44,8 @@ sudo -iu herald herald init myorg/my-server
 # 3. Start the daemon (wires Caddy + webhooks on first start)
 sudo systemctl enable --now herald
 
-# 4. Set secrets and deploy
-sudo -iu herald herald secret set myapp/db_password
+# 4. Set secrets (as root: the helper holds them) and deploy
+sudo herald secret set myapp/db_password
 sudo -iu herald herald deploy myapp
 ```
 
@@ -194,9 +194,11 @@ herald preview cleanup      Remove previews for deleted branches
 
 **Secrets**
 ```
-herald secret set <key>     Set a secret (interactive prompt)
+herald secret set <key>     Set a secret (interactive prompt; run with sudo)
 herald secret list          List secret keys
-herald secret seal-key      Seal age.key with systemd-creds (bound to this machine)
+herald helper seal-key      Seal the helper's age key with systemd-creds (bound to this machine)
+herald helper pin <stack>   Let only root deploy a stack (unpin to undo)
+herald helper migrate       Move a pre-helper store into the helper (install.sh runs it)
 ```
 
 **Infrastructure**
@@ -233,8 +235,9 @@ To create a GitHub OAuth App: [github.com/settings/applications/new](https://git
 
 See [SECURITY.md](SECURITY.md) for the full security model. Key points:
 
-- Secrets encrypted at rest with [age](https://age-encryption.org/); the master key can be sealed to the machine with `systemd-creds` (`herald secret seal-key`)
-- Without Docker (`server.proxy: quadlet`, only Quadlet stacks), the herald user is not root-equivalent: containers and Caddy run rootless
+- A root helper holds the secrets, encrypted with [age](https://age-encryption.org/); its key can be sealed to the machine (`sudo herald helper seal-key`). The network-facing daemon never sees a stack's secret, except on a server with Docker
+- Quadlet stacks run as their own Unix user behind an egress firewall; native stacks run as a `DynamicUser` systemd sandbox
+- Without Docker (`server.proxy: quadlet`, no compose stacks), nothing herald runs is root-equivalent
 - GitHub tokens never in URLs, process args, or logs
 - Git hooks disabled on all operations; webhook git refs validated
 - Webhook HMAC-SHA256 + per-IP rate limiting
@@ -287,10 +290,9 @@ If you already run your own proxy and certificates and want more forges or hosts
 ## Architecture
 
 ```
-/etc/herald/                  herald data
-  age.key                     encryption key (BACK THIS UP)
-  age.key.cred                the key sealed with systemd-creds (after seal-key)
-  secrets.age                 encrypted secrets
+/etc/herald/                  herald data (owner herald)
+  herald.sock                 control socket: herald signal → sync
+  server.git/                 bare server repo (without GitHub)
   repo/                       cloned server IaC repo
     config.yml
     stacks/<name>/            compose files, config, update scripts
@@ -309,8 +311,20 @@ If you already run your own proxy and certificates and want more forges or hosts
     compose.override.yml
   caddy/                      caddy-docker-proxy, or the Caddyfile of the Quadlet Caddy
 
+/var/lib/herald/              root helper (root only)
+  age.key                     encryption key (BACK THIS UP)
+  age.key.cred                the key sealed with systemd-creds (after seal-key)
+  secrets.age                 encrypted secrets
+  creds/<stack>/              native stacks' credentials, sealed for this machine
+  egress.json, pinned         firewall exceptions, pinned stacks
+
+/var/lib/herald-stacks/<stack>/  home of a Quadlet stack's user: its images and volumes
+/etc/containers/systemd/users/<uid>/   a Quadlet stack's units, root-owned
+/etc/systemd/system/herald-<stack>.service   a native stack's service
+/usr/local/lib/herald/native/<stack>/  a native stack's binaries
+/run/herald/helper.sock       the helper's socket (root and herald)
+
 ~herald/.config/containers/systemd/
-  herald/<stack>/             installed Quadlet units of each Quadlet stack
   herald-caddy/               Caddy's Quadlet unit (server.proxy: quadlet)
 ```
 

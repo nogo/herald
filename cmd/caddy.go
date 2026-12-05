@@ -8,7 +8,6 @@ import (
 
 	"github.com/nogo/herald/internal/caddy"
 	"github.com/nogo/herald/internal/config"
-	"github.com/nogo/herald/internal/secrets"
 	"github.com/spf13/cobra"
 )
 
@@ -28,7 +27,7 @@ var caddyStartCmd = &cobra.Command{
 			Config:     Cfg,
 			Logger:     slog.Default(),
 			HeraldPort: heraldPort,
-			Secrets:    secrets.NewStore(dataDir),
+			Secrets:    openStore(dataDir),
 		}
 		return m.Start(context.Background())
 	},

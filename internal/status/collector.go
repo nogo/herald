@@ -18,8 +18,8 @@ import (
 	"github.com/nogo/herald/internal/config"
 	"github.com/nogo/herald/internal/deployer"
 	githelper "github.com/nogo/herald/internal/git"
+	"github.com/nogo/herald/internal/helper"
 	"github.com/nogo/herald/internal/preview"
-	"github.com/nogo/herald/internal/systemd"
 )
 
 // StatusCollector gathers live status from Docker, config, and state files.
@@ -304,46 +304,67 @@ func ProjectState(ctx context.Context, project string) (up, total int, state str
 }
 
 // StackState is the one definition of whether a stack is up, whatever its
-// runtime: a Quadlet stack asks the herald user's systemd manager about its
-// installed services, every other stack asks docker compose about its project.
+// runtime: a Quadlet stack asks the helper about the services of its own
+// user, a native stack asks systemd about its service, every other stack asks
+// docker compose about its project.
 func StackState(ctx context.Context, stack config.Stack, inst deployer.Instance, name string) (up, total int, state string, err error) {
-	if !stack.IsQuadlet() {
+	var states map[string]string
+	switch {
+	case stack.IsNative():
+		states, err = nativeState(ctx, name)
+	case stack.IsQuadlet():
+		states, err = quadletStates(ctx, name)
+	default:
 		return ProjectState(ctx, inst.Project)
 	}
-	services, err := deployer.QuadletServices(name)
 	if err != nil {
-		return 0, 0, "error", fmt.Errorf("listing quadlet services: %w", err)
+		return 0, 0, "error", fmt.Errorf("reading quadlet services: %w", err)
 	}
-	return UnitsState(ctx, services)
+	up, total, state = servicesState(states)
+	return up, total, state, nil
 }
 
-// UnitsState counts the given user services that systemd reports "active",
-// with the same state words as ProjectState. No services counts as stopped,
-// and so does a user manager that cannot be reached: like an unreachable
-// Docker, it means nothing of the stack is known to run.
-func UnitsState(ctx context.Context, services []string) (up, total int, state string, err error) {
-	if len(services) == 0 {
-		return 0, 0, "stopped", nil
+// quadletStates maps a Quadlet stack's services to their ActiveState. The
+// stack runs in another user's manager, which only the helper may query.
+// Tests replace it.
+var quadletStates = func(ctx context.Context, stack string) (map[string]string, error) {
+	c, err := helper.Dial(helper.DefaultSocket)
+	if err != nil {
+		return nil, err
 	}
-	args := append([]string{"--user", "show", "-p", "ActiveState", "--value"}, services...)
-	out, runErr := systemd.UserCommand(ctx, "systemctl", args...).Output()
-	if runErr != nil {
-		return 0, len(services), "stopped", nil
+	return c.QuadletState(ctx, stack)
+}
+
+// nativeState maps a native stack's system service to its ActiveState. Any
+// user may ask the system manager. Tests replace it.
+var nativeState = func(ctx context.Context, stack string) (map[string]string, error) {
+	svc := helper.NativeService(stack)
+	out, err := exec.CommandContext(ctx, "systemctl", "show", "-p", "LoadState,ActiveState", "--value", svc).Output()
+	if err != nil {
+		return nil, fmt.Errorf("asking systemd about %s: %w", svc, err)
 	}
-	lines := strings.Fields(string(out))
-	if len(lines) != len(services) {
-		return 0, len(services), "error", fmt.Errorf("systemctl show printed %d states for %d services", len(lines), len(services))
+	fields := strings.Fields(string(out))
+	if len(fields) != 2 || fields[0] == "not-found" {
+		return nil, nil // not installed: stopped
 	}
-	units := make([]containerPS, len(lines))
-	for i, l := range lines {
-		if l == "active" {
-			units[i].State = "running"
-		} else {
-			units[i].State = l
+	return map[string]string{svc: fields[1]}, nil
+}
+
+// servicesState counts the services systemd reports "active", with the same
+// state words as ProjectState. No services counts as stopped.
+func servicesState(states map[string]string) (up, total int, state string) {
+	if len(states) == 0 {
+		return 0, 0, "stopped"
+	}
+	units := make([]containerPS, 0, len(states))
+	for _, s := range slices.Sorted(maps.Keys(states)) {
+		v := states[s]
+		if v == "active" {
+			v = "running"
 		}
+		units = append(units, containerPS{State: v})
 	}
-	up, total, state = computeState(units)
-	return up, total, state, nil
+	return computeState(units)
 }
 
 // parseComposePSOutput parses `docker compose ps --format json` output.

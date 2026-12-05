@@ -474,3 +474,26 @@ func TestRateLimit_UnsignedFloodDoesNotBlockSignedDelivery(t *testing.T) {
 		t.Fatalf("signed delivery after the flood: got %d, want 200", rec.Code)
 	}
 }
+
+// A captured signed delivery sent again deploys nothing the second time.
+func TestReplayedDeliveryIgnored(t *testing.T) {
+	body := []byte(`{"ref":"refs/heads/main","after":"abc123","repository":{"full_name":"nogo/other-app","clone_url":"https://github.com/nogo/other-app.git"},"pusher":{"name":"test"}}`)
+	srv := newServer()
+	deploys := make(chan webhook.DeployRequest, 4)
+	srv.OnDeploy = func(r webhook.DeployRequest) { deploys <- r }
+	h := srv.Handler()
+	headers := map[string]string{"X-GitHub-Event": "push", "X-Hub-Signature-256": sign(body)}
+	if rec := post(h, "/webhook", body, headers); rec.Code != http.StatusOK {
+		t.Fatalf("first delivery: %d", rec.Code)
+	}
+	rec := post(h, "/webhook", body, headers)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "duplicate") {
+		t.Fatalf("replay: %d %s", rec.Code, rec.Body.String())
+	}
+	<-deploys
+	select {
+	case r := <-deploys:
+		t.Fatalf("replay deployed %+v", r)
+	case <-time.After(50 * time.Millisecond):
+	}
+}

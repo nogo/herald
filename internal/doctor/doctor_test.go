@@ -167,15 +167,17 @@ func TestCheckRoutesDialsUpstream(t *testing.T) {
 // Linger is checked only when a quadlet stack exists, and fails with the
 // enable-linger fix when loginctl does not report "yes".
 func TestCheckLinger(t *testing.T) {
-	quadlet := &config.Config{Stacks: map[string]config.Stack{"stalwart": {Path: "stacks/stalwart", Runtime: config.RuntimeQuadlet}}}
-	compose := &config.Config{Stacks: map[string]config.Stack{"wiki": {Path: "stacks/wiki", Domain: "wiki.example.com"}}}
+	// Quadlet stacks run in their own users' managers; only the Quadlet Caddy
+	// runs in herald's and needs its linger.
+	quadlet := &config.Config{Server: config.Server{Proxy: config.ProxyQuadlet}}
+	compose := &config.Config{Stacks: map[string]config.Stack{"stalwart": {Path: "stacks/stalwart", Runtime: config.RuntimeQuadlet}}}
 	cases := []struct {
 		name   string
 		cfg    *config.Config
 		linger string
 		want   []Severity
 	}{
-		{"no quadlet stack, no check", compose, "no", nil},
+		{"docker caddy, no check", compose, "no", nil},
 		{"linger on", quadlet, "yes", []Severity{SeverityOK}},
 		{"linger off", quadlet, "no", []Severity{SeverityAttention}},
 	}

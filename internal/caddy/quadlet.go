@@ -91,7 +91,7 @@ func (m *CaddyManager) quadletSites(dns bool) []caddySite {
 	}
 	for _, name := range slices.Sorted(maps.Keys(cfg.Stacks)) {
 		stack := cfg.Stacks[name]
-		if !stack.IsQuadlet() || stack.Domain == "" {
+		if !stack.RoutesToUpstream() || stack.Domain == "" {
 			continue
 		}
 		upstream := stack.Upstream

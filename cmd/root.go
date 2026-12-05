@@ -11,7 +11,6 @@ import (
 
 	"github.com/nogo/herald/internal/config"
 	bootstrap "github.com/nogo/herald/internal/init"
-	"github.com/nogo/herald/internal/secrets"
 	"github.com/spf13/cobra"
 )
 
@@ -43,7 +42,7 @@ func shouldSkipConfig(cmd *cobra.Command) bool {
 		return true
 	}
 	for p := cmd; p != nil; p = p.Parent() {
-		if p.Name() == "auth" || p.Name() == "secret" {
+		if p.Name() == "auth" || p.Name() == "secret" || p.Name() == "helper" || p.Name() == "exec-creds" {
 			return true
 		}
 	}
@@ -143,7 +142,7 @@ func LoadConfigWithToken(cfgPath, dDir string) (*config.Config, error) {
 		return nil, err
 	}
 	if cfg.Server.GithubToken == "" {
-		store := secrets.NewStore(dDir)
+		store := openStore(dDir)
 		if token, err := store.Get("herald/github_token"); err == nil && token != "" {
 			cfg.Server.GithubToken = token
 			if err := cfg.Server.RequireDeployDomain(); err != nil {

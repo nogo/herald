@@ -6,7 +6,6 @@ import (
 
 	"github.com/nogo/herald/internal/config"
 	"github.com/nogo/herald/internal/doctor"
-	"github.com/nogo/herald/internal/secrets"
 	"github.com/spf13/cobra"
 )
 
@@ -25,7 +24,7 @@ var doctorCmd = &cobra.Command{
 		configPath := resolveConfigPath()
 		cfg, cfgErr := config.Load(configPath)
 
-		store := secrets.NewStore(dataDir)
+		store := openStore(dataDir)
 
 		heraldPort := config.DefaultPort
 		token := ""

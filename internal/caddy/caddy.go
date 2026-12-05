@@ -375,7 +375,7 @@ func composeRoutes(routes map[string]config.Route, stacks map[string]config.Stac
 		add(routes[name].Domain, routes[name].Upstream)
 	}
 	for _, name := range slices.Sorted(maps.Keys(stacks)) {
-		if stack := stacks[name]; stack.IsQuadlet() && stack.Domain != "" {
+		if stack := stacks[name]; stack.RoutesToUpstream() && stack.Domain != "" {
 			add(stack.Domain, stack.Upstream)
 		}
 	}

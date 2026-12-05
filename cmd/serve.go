@@ -21,7 +21,6 @@ import (
 	"github.com/nogo/herald/internal/github"
 	"github.com/nogo/herald/internal/maintenance"
 	"github.com/nogo/herald/internal/preview"
-	"github.com/nogo/herald/internal/secrets"
 	"github.com/nogo/herald/internal/status"
 	"github.com/nogo/herald/internal/web"
 	"github.com/nogo/herald/internal/webhook"
@@ -43,7 +42,7 @@ var serveCmd = &cobra.Command{
 			listenPort = port
 		}
 
-		store := secrets.NewStore(dataDir)
+		store := openStore(dataDir)
 		secret, err := store.Get("herald/webhook_secret")
 		if err != nil && len(Cfg.GitHubRepos(getIaCRepo(dataDir))) > 0 {
 			return fmt.Errorf("webhook secret not configured. Run: herald secret set herald/webhook_secret")
@@ -60,6 +59,8 @@ var serveCmd = &cobra.Command{
 		deployLimiter := deployer.NewLimiter(deployer.MaxConcurrentDeployments)
 
 		d := &deployer.Deployer{
+			Quadlet: quadletRuntime(),
+			Native:  nativeRuntime(),
 			Config:  live,
 			Secrets: store,
 			Logger:  slog.Default(),

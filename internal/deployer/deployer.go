@@ -3,6 +3,7 @@ package deployer
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -31,6 +32,12 @@ type Deployer struct {
 	Logger  *slog.Logger
 	DataDir string // path to herald data dir (e.g. /etc/herald); IaC repo lives at DataDir/repo
 	UI      ui.UI  // optional; nil defaults to ui.Nop()
+	// Quadlet performs the root steps of a Quadlet deploy; nil fails Quadlet
+	// stacks with a message to install the helper.
+	Quadlet QuadletRuntime
+	// Native performs the root steps of a native deploy; nil fails native
+	// stacks the same way.
+	Native NativeRuntime
 
 	// Limiter bounds actual concurrent deployment work, shared with preview
 	// deploys and with production deploys dispatched by maintenance. Daemon
@@ -162,6 +169,16 @@ func (d *Deployer) Deploy(ctx context.Context, stackName, ref string) error {
 	if err := os.MkdirAll(deployDir, 0755); err != nil {
 		deployErr = fmt.Errorf("creating deploy dir: %w", err)
 		return deployErr
+	}
+
+	if stack.IsNative() {
+		if deployErr = d.upNative(ctx, u, stackName, stack, inst); deployErr != nil {
+			return deployErr
+		}
+		inst.recordRef("native", stack.Native.SHA256)
+		inst.recordConfig(stack)
+		d.Logger.Info("deploy complete", "stack", stackName, "duration", time.Since(start).Round(time.Millisecond))
+		return nil
 	}
 
 	// Source resolution: git clone/fetch for repo stacks, symlink for path stacks.
@@ -405,6 +422,14 @@ func (d *Deployer) Down(ctx context.Context, stackName string, removeVolumes boo
 	}
 	if stack.IsQuadlet() {
 		downErr = d.downQuadlet(ctx, u, stackName, removeVolumes)
+		return downErr
+	}
+	if stack.IsNative() {
+		if removeVolumes {
+			downErr = errors.New("a native stack has no volumes; its state stays in /var/lib/private/herald-" + stackName)
+			return downErr
+		}
+		downErr = d.downNative(ctx, u, stackName)
 		return downErr
 	}
 	inst := StackInstance(cfg, stackName)

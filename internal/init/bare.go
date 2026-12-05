@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/nogo/herald/internal/config"
+	"github.com/nogo/herald/internal/helper"
 	"github.com/nogo/herald/internal/secrets"
 )
 
@@ -30,8 +31,11 @@ func InitBare(ctx context.Context, w io.Writer, opts BareOptions) error {
 		return err
 	}
 	opts.DataDir = absolute
-	if err := secrets.NewStore(opts.DataDir).Init(); err != nil {
-		return err
+	// With the helper installed it holds the key; the daemon needs none.
+	if _, err := os.Stat(helper.DefaultSocket); err != nil {
+		if err := secrets.NewStore(opts.DataDir).Init(); err != nil {
+			return err
+		}
 	}
 	layout := config.DataDir(opts.DataDir)
 	bareDir, repoDir := layout.BareRepo(), layout.Repo()

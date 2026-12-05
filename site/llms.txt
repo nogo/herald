@@ -58,9 +58,10 @@ stacks:
 
 - Secrets live age-encrypted on the server, never in the repo. Config only names them by `key`.
 - `generate:` lets the server create a value on first deploy, so nobody has to see or type it.
-- Otherwise an operator sets it on the server: `herald secret set <key>`.
-- `type: env` puts the value in the stack's `.env`. `type: docker-secret` writes a Docker secret file. Quadlet stacks take no `type`: each secret becomes the Podman secret `<stack>.<target>`, and the unit's `Secret=` line picks env or mount.
-- `herald secret seal-key` seals the master key with systemd-creds, bound to the machine (and its TPM when present). Back up `age.key` offline first.
+- Otherwise an operator sets it on the server, as root: `sudo herald secret set <key>`. A root helper holds the store; the daemon reads only its own `herald/*` secrets.
+- `type: env` puts the value in the stack's `.env`. `type: docker-secret` writes a Docker secret file. Quadlet stacks take no `type`: each secret becomes the Podman secret `<stack>.<target>` in the stack user's own store, and the unit's `Secret=` line picks env or mount. Native stacks use `type: env` or `type: credential` (a systemd credential file).
+- A Quadlet or native stack's secret keys start with `<stack>/`.
+- `sudo herald helper seal-key` seals the master key with systemd-creds, bound to the machine (and its TPM when present). Back up `/var/lib/herald/age.key` offline first.
 
 ## Commands
 
@@ -72,8 +73,9 @@ herald down <stack>         Stop a stack (compose: remove containers; Quadlet: u
 herald sync                 Pull server repo, reconcile config and webhooks
 herald status               Stacks, domains, health
 herald doctor               Diagnose problems, print fix commands
-herald secret set|list      Manage secrets
-herald secret seal-key      Seal the master key to this machine
+herald secret set|list      Manage secrets (set with sudo)
+herald helper seal-key      Seal the master key to this machine
+herald helper pin <stack>   Let only root deploy a stack
 herald preview list|remove|cleanup
 ```
 

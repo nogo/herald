@@ -401,44 +401,22 @@ func TestCollect_MixedStacksSortedByName(t *testing.T) {
 	}
 }
 
-// installFakeSystemctl puts a systemctl on PATH that prints out for
-// `--user show`, or fails when out is "FAIL".
-func installFakeSystemctl(t *testing.T, out string) {
-	t.Helper()
-	bin := t.TempDir()
-	script := "#!/bin/sh\nif [ \"$HERALD_FAKE_OUT\" = FAIL ]; then exit 1; fi\nprintf '%s' \"$HERALD_FAKE_OUT\"\n"
-	if err := os.WriteFile(filepath.Join(bin, "systemctl"), []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("HERALD_FAKE_OUT", out)
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-}
-
-func TestUnitsState(t *testing.T) {
-	two := []string{"a.service", "b.service"}
+func TestServicesState(t *testing.T) {
 	tests := []struct {
 		name      string
-		services  []string
-		out       string
+		states    map[string]string
 		wantUp    int
 		wantTotal int
 		wantState string
-		wantErr   bool
 	}{
-		{"all active", two, "active\n\nactive\n", 2, 2, "running", false},
-		{"one failed", two, "active\n\nfailed\n", 1, 2, "degraded", false},
-		{"none active", two, "inactive\n\nfailed\n", 0, 2, "stopped", false},
-		{"no services", nil, "", 0, 0, "stopped", false},
-		{"manager unreachable", two, "FAIL", 0, 2, "stopped", false},
-		{"short output", two, "active\n", 0, 2, "error", true},
+		{"all active", map[string]string{"a": "active", "b": "active"}, 2, 2, "running"},
+		{"one failed", map[string]string{"a": "active", "b": "failed"}, 1, 2, "degraded"},
+		{"none active", map[string]string{"a": "inactive", "b": "failed"}, 0, 2, "stopped"},
+		{"no services", nil, 0, 0, "stopped"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			installFakeSystemctl(t, tt.out)
-			up, total, state, err := UnitsState(context.Background(), tt.services)
-			if (err != nil) != tt.wantErr {
-				t.Fatalf("err = %v, wantErr %v", err, tt.wantErr)
-			}
+			up, total, state := servicesState(tt.states)
 			if up != tt.wantUp || total != tt.wantTotal || state != tt.wantState {
 				t.Errorf("got %d/%d %q, want %d/%d %q", up, total, state, tt.wantUp, tt.wantTotal, tt.wantState)
 			}
@@ -446,21 +424,17 @@ func TestUnitsState(t *testing.T) {
 	}
 }
 
-// A quadlet stack's state comes from the services of its installed units, not
-// from docker: one active, one failed container is degraded.
+// A quadlet stack's state comes from the helper's report of its user's
+// services, not from docker: one active, one failed container is degraded.
 func TestStackState_Quadlet(t *testing.T) {
-	cfgHome := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", cfgHome)
-	units := filepath.Join(cfgHome, "containers", "systemd", "herald", "mail")
-	if err := os.MkdirAll(units, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	for _, f := range []string{"mail.container", "mail-web.container", "mail.network"} {
-		if err := os.WriteFile(filepath.Join(units, f), []byte("[Install]\n"), 0o644); err != nil {
-			t.Fatal(err)
+	saved := quadletStates
+	t.Cleanup(func() { quadletStates = saved })
+	quadletStates = func(_ context.Context, stack string) (map[string]string, error) {
+		if stack != "mail" {
+			t.Errorf("asked for %q", stack)
 		}
+		return map[string]string{"mail.service": "active", "mail-web.service": "failed"}, nil
 	}
-	installFakeSystemctl(t, "failed\n\nactive\n")
 	stack := config.Stack{Path: "stacks/mail", Runtime: config.RuntimeQuadlet}
 	up, total, state, err := StackState(context.Background(), stack, deployer.Instance{Project: "herald-mail"}, "mail")
 	if err != nil || up != 1 || total != 2 || state != "degraded" {

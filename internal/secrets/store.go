@@ -19,14 +19,20 @@ import (
 	"github.com/nogo/herald/internal/config"
 )
 
-// Store manages an age-encrypted secrets file.
+// Store manages an age-encrypted secrets file, or, made by NewRemoteStore,
+// forwards every call to the root helper that holds that file.
 type Store struct {
 	keyPath     string // path to age.key
 	sealedPath  string // path to age.key.cred, the key sealed with systemd-creds
 	secretsPath string // path to secrets.age
+	// systemScope seals the key for the whole machine (the root helper)
+	// instead of for the calling user (the herald daemon before 5.0).
+	systemScope bool
+	remote      *remote // non-nil: calls go to the helper, the fields above are unused
 }
 
-// NewStore creates a Store rooted at dataDir.
+// NewStore creates a Store rooted at dataDir whose key is sealed for the
+// calling user.
 func NewStore(dataDir string) *Store {
 	return &Store{
 		keyPath:     filepath.Join(dataDir, "age.key"),
@@ -35,10 +41,21 @@ func NewStore(dataDir string) *Store {
 	}
 }
 
+// NewSystemStore creates the root helper's Store rooted at dir. Its key is
+// sealed for the machine, so only root can unseal it.
+func NewSystemStore(dir string) *Store {
+	s := NewStore(dir)
+	s.systemScope = true
+	return s
+}
+
 // Init generates the age key if it doesn't exist. If the key file has
 // wrong permissions it fixes them and logs a warning. A sealed key counts as
 // existing: generating a new one beside it would orphan secrets.age.
 func (s *Store) Init() error {
+	if s.remote != nil {
+		return nil // the helper owns its key
+	}
 	if plaintext, sealed := s.KeyState(); !plaintext && sealed {
 		return nil
 	}
@@ -188,6 +205,10 @@ func (s *Store) writeSecrets(secrets map[string]string) error {
 
 // Set adds or updates a secret.
 func (s *Store) Set(key, value string) error {
+	if s.remote != nil {
+		_, err := s.remote.call(OpSet, Call{Key: key, Value: value})
+		return err
+	}
 	return s.withLock(func() error {
 		secrets, err := s.readSecrets()
 		if err != nil {
@@ -201,6 +222,10 @@ func (s *Store) Set(key, value string) error {
 // SetIfAbsent writes key=value only if the key is not already present.
 // Returns true if the value was written, false if the key already existed.
 func (s *Store) SetIfAbsent(key, value string) (bool, error) {
+	if s.remote != nil {
+		r, err := s.remote.call(OpSetIfAbsent, Call{Key: key, Value: value})
+		return r.Written, err
+	}
 	var written bool
 	err := s.withLock(func() error {
 		secrets, err := s.readSecrets()
@@ -221,6 +246,10 @@ func (s *Store) SetIfAbsent(key, value string) (bool, error) {
 // the secrets store decrypts. It is read-only — unlike Init it does not fix
 // permissions — so it is safe for diagnosis. Returns nil when healthy.
 func (s *Store) HealthCheck() error {
+	if s.remote != nil {
+		_, err := s.remote.call(OpHealth, Call{})
+		return err
+	}
 	path := s.keyPath
 	if s.sealed() {
 		path = s.sealedPath
@@ -238,8 +267,22 @@ func (s *Store) HealthCheck() error {
 	return nil
 }
 
+// Export returns every key and value of a local store. It exists for
+// `herald helper migrate`, which moves a pre-helper store into the helper's;
+// a remote store refuses, since the helper never hands out its whole store.
+func (s *Store) Export() (map[string]string, error) {
+	if s.remote != nil {
+		return nil, errors.New("export reads a local store only")
+	}
+	return s.readSecrets()
+}
+
 // Get retrieves a secret value by key.
 func (s *Store) Get(key string) (string, error) {
+	if s.remote != nil {
+		r, err := s.remote.call(OpGet, Call{Key: key})
+		return r.Value, err
+	}
 	secrets, err := s.readSecrets()
 	if err != nil {
 		return "", err
@@ -255,6 +298,10 @@ func (s *Store) Get(key string) (string, error) {
 // have no Generate value (i.e. they cannot be auto-created). Returns nil, nil
 // if nothing is missing.
 func (s *Store) MissingRequired(refs []config.SecretRef) ([]string, error) {
+	if s.remote != nil {
+		r, err := s.remote.call(OpMissing, Call{Refs: refs})
+		return r.Missing, err
+	}
 	secrets, err := s.readSecrets()
 	if err != nil {
 		return nil, err
@@ -274,6 +321,10 @@ func (s *Store) MissingRequired(refs []config.SecretRef) ([]string, error) {
 
 // List returns all secret keys sorted alphabetically.
 func (s *Store) List() ([]string, error) {
+	if s.remote != nil {
+		r, err := s.remote.call(OpList, Call{})
+		return r.Keys, err
+	}
 	secrets, err := s.readSecrets()
 	if err != nil {
 		return nil, err
@@ -288,6 +339,10 @@ func (s *Store) List() ([]string, error) {
 
 // Delete removes a secret. Returns an error if the key doesn't exist.
 func (s *Store) Delete(key string) error {
+	if s.remote != nil {
+		_, err := s.remote.call(OpDelete, Call{Key: key})
+		return err
+	}
 	return s.withLock(func() error {
 		secrets, err := s.readSecrets()
 		if err != nil {
@@ -371,6 +426,10 @@ func generateSecret(encoding string, n int) (string, error) {
 // values. Returns an error if any referenced key is missing. If a key is
 // absent and the ref has Generate set, a value is generated and stored.
 func (s *Store) Resolve(refs []config.SecretRef) (envVars map[string]string, dockerSecrets map[string]string, err error) {
+	if s.remote != nil {
+		r, err := s.remote.call(OpResolve, Call{Refs: refs})
+		return r.Env, r.Docker, err
+	}
 	secrets, err := s.readSecrets()
 	if err != nil {
 		return nil, nil, err

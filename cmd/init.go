@@ -7,7 +7,6 @@ import (
 
 	"github.com/nogo/herald/internal/github"
 	bootstrap "github.com/nogo/herald/internal/init"
-	"github.com/nogo/herald/internal/secrets"
 	"github.com/spf13/cobra"
 )
 
@@ -42,6 +41,7 @@ var initCmd = &cobra.Command{
 		}
 
 		opts := bootstrap.Options{
+			Store:       openStore(dataDir),
 			ServerRepo:  serverRepo,
 			GitHubToken: token,
 			DataDir:     dataDir,
@@ -86,7 +86,7 @@ func resolveGitHubToken(ctx context.Context, flagToken, clientID, dDir string) (
 	}
 
 	// 3. Secrets store (from previous auth login)
-	store := secrets.NewStore(dDir)
+	store := openStore(dDir)
 	if stored, err := store.Get("herald/github_token"); err == nil && stored != "" {
 		user, err := github.GetUser(ctx, stored)
 		if err == nil {

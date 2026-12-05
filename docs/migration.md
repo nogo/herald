@@ -2,19 +2,19 @@
 
 ## Moving a server to Podman
 
-A server can move to rootless Podman one stack at a time. Compose and Quadlet stacks run side by side until the last compose stack is gone. Repo stacks and previews run on compose only, so a server that needs them keeps Docker.
+A server can move to rootless Podman one stack at a time. Compose, Quadlet and native stacks run side by side until the last compose stack is gone. Repo stacks and previews run on compose only, so a server that needs them keeps Docker; a single-binary app can move to `runtime: native` instead.
 
 ### Prepare the server
 
-1. Install Podman, then run the installer again. With Podman present it adds subuid/subgid ranges for the `herald` user, enables linger, and lowers `net.ipv4.ip_unprivileged_port_start` to 80 when it is higher.
+1. Install Podman (4.6 or later) and nftables, then run the installer again. With Podman present it adds subuid/subgid ranges for the `herald` user (for the Quadlet Caddy), enables linger, and lowers `net.ipv4.ip_unprivileged_port_start` to 80 when it is higher. Each Quadlet stack gets its own user on its first deploy.
 2. `sudo -iu herald herald doctor` checks Podman and linger.
 
 ### Move a stack
 
 1. Write the stack's Quadlet files into its `path:` directory: `<stack>.container`, `<stack>-*.volume`, and so on, each `.container` with `[Install] WantedBy=default.target`. See [runtime: quadlet](config.md#runtime-quadlet--stacks-as-podman-units).
-2. Copy the stack's data from its Docker volumes or bind mounts to where the Quadlet units expect it. Files inside a rootless container belong to the herald user's subordinate IDs: set their owner with `podman unshare chown`. Test on a copy and keep a backup.
+2. Deploy the stack once with no data to create its user `herald-<stack>`, then copy the data from its Docker volumes or bind mounts to where the Quadlet units expect it. Files inside a rootless container belong to that user's subordinate IDs: set their owner as that user, `sudo systemd-run --machine=herald-<stack>@.host --user --wait --pipe podman unshare chown -R <uid>:<gid> <path>`. A bind mount must be a path that user can read; `/etc/herald` is not. Test on a copy and keep a backup.
 3. Run `herald down <stack>` while `config.yml` still describes the compose stack. After the next step, `herald down` acts on the Quadlet units instead.
-4. In `config.yml`, add `runtime: quadlet`, drop `type:` from the stack's secrets (the `.container` file's `Secret=` lines pick env or mount), drop compose-only keys, and give a stack with a domain an `upstream:`. Push, then `herald deploy <stack>`.
+4. In `config.yml`, add `runtime: quadlet`, drop `type:` from the stack's secrets (the `.container` file's `Secret=` lines pick env or mount), make sure every secret key starts with `<stack>/`, drop compose-only keys, give a stack with a domain an `upstream:`, and list in `allow_private` any LAN or VPN address it must reach. Push, then `herald deploy <stack>`.
 
 ### Move Caddy
 
@@ -24,15 +24,23 @@ The Quadlet Caddy starts with an empty certificate store. The maintenance pass r
 
 When Docker is no longer needed, uninstall it and run the installer again: the unit then drops `docker.service` and the Docker socket.
 
-## 4.1 to 4.2
+## 4.1 to 5.0
 
 ### What changed
+
+**A root helper holds the secrets.** The secret store moves from `/etc/herald` (readable by the herald user) to `/var/lib/herald`, held by `herald-helper`, which runs as root. The daemon reads its own `herald/*` secrets through the helper. On a server with Docker it still gets stack secrets for compose deploys; on a server without Docker it never sees them. `install.sh` installs the helper and moves the store (`herald helper migrate`): it copies every secret, verifies the copy, and parks the old files in a root-only `/var/lib/herald/retired-<time>/`. Nothing is deleted.
+
+**Stack secrets are set as root:** `sudo herald secret set <stack>/<key>`. `sudo -iu herald herald secret set` still works for `herald/*` keys and is refused for a stack's.
+
+**Quadlet stacks run as their own user**, `herald-<stack>`, behind an egress firewall, and their secret keys must start with `<stack>/`. **Native stacks** are new: see [runtime: native](config.md#runtime-native--a-released-binary-as-a-sandboxed-service).
+
+**Webhook replays are ignored**: a signed body seen among the last 1024 deploys nothing. A manual redelivery from GitHub's settings page counts as a replay; push again instead.
 
 **Pushes to a bare server repo go as the herald user.** The hooks belong to herald; a push as the operator ran them as the operator, so a compromised herald user could take the operator over on the next push. The installer now lets the operator's SSH keys push as herald through `git-shell`, and removes the system-wide `safe.directory` entry that let other users push. A push as any other user, root included, now fails with git's "dubious ownership" error.
 
 **`/sync` left HTTP.** `herald signal` posts to the control socket `<data_dir>/herald.sock`. Existing `post-receive` hooks keep working: they call `herald signal --data-dir`, which now finds the socket. `herald signal --port` is gone.
 
-**App repo compose files are checked for more.** Besides the earlier list, a deploy is refused for `use_api_socket`, `volumes_from` another project's container, a privileged lifecycle hook, a build with host network, `ssh`, `entitlements` or `privileged`, a dockerfile outside the repo, and an external or foreign-named volume or network. `security_opt: no-new-privileges` is now allowed. See [docs/security.md](security.md#3-app-repos-moderate-trust).
+**App repo compose files are checked for more.** Besides the earlier list, a deploy is refused for `use_api_socket`, `volumes_from` another project's container, a privileged lifecycle hook, a build with host network, `ssh`, `entitlements` or `privileged`, a dockerfile outside the repo, and an external or foreign-named volume or network. `security_opt: no-new-privileges` is now allowed. See [docs/security.md](security.md#app-repos-moderate-trust).
 
 ### Upgrade
 
@@ -40,7 +48,15 @@ When Docker is no longer needed, uninstall it and run the installer again: the u
 curl -fsSL https://raw.githubusercontent.com/nogo/herald/main/scripts/install.sh | sudo sh
 ```
 
-Run it with `sudo` from the account whose SSH keys push, or as root for root's keys: the installer copies that account's plain keys from `authorized_keys`. It skips keys with options and names how many it skipped; add those to `~herald/.ssh/authorized_keys` by hand, with `restrict,command="git-shell -c \"$SSH_ORIGINAL_COMMAND\""` in front. Rerunning the installer on the same version repeats the setup steps without touching the binary.
+It installs and starts `herald-helper.socket` and `herald-helper.service`, moves the secret store into the helper, and restarts the daemon. Run it with `sudo` from the account whose SSH keys push, or as root for root's keys: the installer copies that account's plain keys from `authorized_keys`. It skips keys with options and names how many it skipped; add those to `~herald/.ssh/authorized_keys` by hand, with `restrict,command="git-shell -c \"$SSH_ORIGINAL_COMMAND\""` in front. Rerunning the installer on the same version repeats the setup steps without touching the binary.
+
+Check that the move worked:
+
+```sh
+sudo herald secret list                     # every key, now from the helper
+sudo -iu herald herald doctor               # "secrets store (held by root helper)"
+sudo ls /var/lib/herald/retired-*/          # the old store: back it up, then delete it
+```
 
 ### After the upgrade, on a bare-repo server
 

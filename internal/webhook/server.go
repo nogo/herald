@@ -135,6 +135,8 @@ type Server struct {
 	OnIaCPush         func()                               // called when a push to IaCRepo is received; may be nil
 	OnPreviewDeploy   func(appName, branch, commit string) // called for preview-enabled apps on non-default branches
 	OnPreviewTeardown func(appName, branch string)         // called when a preview branch is deleted or PR closed
+
+	seen seenBodies // signed bodies already handled; a repeat is a replay
 }
 
 // dispatch runs fn in a goroutine so the HTTP handler returns immediately.
@@ -232,6 +234,12 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request, failedSig
 			"result", "rejected: invalid signature",
 		)
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "invalid signature"})
+		return
+	}
+
+	if !s.seen.firstTime(body) {
+		slog.Warn("webhook replay ignored", "event", eventType, "delivery", r.Header.Get("X-GitHub-Delivery"))
+		writeJSON(w, http.StatusOK, map[string]string{"message": "duplicate delivery ignored"})
 		return
 	}
 

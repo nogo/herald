@@ -340,8 +340,11 @@ func (r *Runner) surveyStacks(ctx context.Context, cfg *config.Config, opts Opti
 	for _, name := range slices.Sorted(maps.Keys(cfg.Stacks)) {
 		stack := cfg.Stacks[name]
 		sr := StackReport{Name: name, Source: "path", Action: "none"}
-		if stack.Repo != "" {
+		switch {
+		case stack.Repo != "":
 			sr.Source = "repo"
+		case stack.IsNative():
+			sr.Source = "native"
 		}
 
 		inst := deployer.StackInstance(cfg, name)
@@ -366,18 +369,23 @@ func (r *Runner) surveyStacks(ctx context.Context, cfg *config.Config, opts Opti
 		// its old caddy label and the new domain never gets a certificate.
 		sr.ConfigDrift = inst.ConfigDrifted(stack)
 
-		// The only automated deploy: a changed auto_deploy path stack with secrets
-		// satisfied and a valid config. Everything else is report-only.
-		if configOK && opts.RedeployChanged && stack.Path != "" && stack.AutoDeploy {
+		// The only automated deploy: a changed auto_deploy path or native stack
+		// with secrets satisfied and a valid config. Everything else is
+		// report-only. A native stack lives in config.yml alone, so its change
+		// is config drift: a new release pin.
+		if configOK && opts.RedeployChanged && (stack.Path != "" || stack.IsNative()) && stack.AutoDeploy {
 			if len(missing) > 0 {
 				sr.Action = "blocked"
 			} else {
-				recorded := inst.DeployedIaCCommit()
-				changed, cerr := pathStackChanged(ctx, repoDir, recorded, stack.Path)
-				if cerr != nil {
-					r.Logger.Warn("path change detection failed; redeploying to be safe",
-						"stack", name, "error", cerr)
-					changed = true
+				changed := false
+				if stack.Path != "" {
+					var cerr error
+					changed, cerr = pathStackChanged(ctx, repoDir, inst.DeployedIaCCommit(), stack.Path)
+					if cerr != nil {
+						r.Logger.Warn("path change detection failed; redeploying to be safe",
+							"stack", name, "error", cerr)
+						changed = true
+					}
 				}
 				if changed || sr.ConfigDrift {
 					r.Logger.Info("maintenance: redeploying changed path stack",

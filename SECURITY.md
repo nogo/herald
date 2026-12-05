@@ -15,13 +15,16 @@ if available. You can expect an initial response within a few days.
 The full trust model, credential handling, file permissions, and network security
 details live in [docs/security.md](docs/security.md). Key points:
 
-- Secrets are encrypted at rest with [age](https://age-encryption.org/).
-- The **IaC repo is root-equivalent trust** — review changes like you would root access.
-- Docker socket access is root-equivalent on the host. A server without Docker
-  (only Quadlet stacks, `server.proxy: quadlet`) runs everything rootless, and the
-  herald user is not root-equivalent there.
-- The age master key can be sealed to the machine with `herald secret seal-key`.
-- Per-stack deploy directories under `services_dir` hold **cleartext** `.env` and
+- A **root helper** holds the secret store, encrypted with [age](https://age-encryption.org/);
+  its key can be sealed to the machine with `sudo herald helper seal-key`. The network-facing
+  daemon reads only its own `herald/*` secrets.
+- **Quadlet stacks run as their own Unix user** with an egress firewall; **native stacks**
+  run as a `DynamicUser` systemd sandbox. A compromised stack reaches only itself.
+- Docker socket access is root-equivalent. Compose stacks, and the daemon on a server with
+  Docker, are one trust domain with root.
+- The **IaC repo** decides what runs: root-equivalent with Docker, every unpinned stack
+  without. Pin high-value stacks with `sudo herald helper pin <stack>`.
+- Compose deploy directories under `services_dir` hold **cleartext** `.env` and
   Docker secret files (mode 0600). Exclude them from backups or protect those backups.
 - Preview environments receive **no secrets**, and pull requests from forks cannot
   trigger them.

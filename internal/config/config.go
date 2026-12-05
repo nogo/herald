@@ -115,8 +115,17 @@ type Stack struct {
 	Path string `yaml:"path,omitempty" json:"path,omitzero"`
 
 	// Runtime picks what runs the stack: RuntimeCompose (the default, also
-	// when empty) or RuntimeQuadlet. A server repo may mix both.
+	// when empty), RuntimeQuadlet or RuntimeNative. A server repo may mix them.
 	Runtime string `yaml:"runtime,omitempty" json:"runtime,omitzero"`
+
+	// Native describes a runtime: native stack: a released binary run as a
+	// sandboxed systemd service. It is the stack's source.
+	Native *NativeConfig `yaml:"native,omitempty" json:"native,omitzero"`
+
+	// AllowPrivate lists the private addresses (LAN, VPN, link-local) a
+	// Quadlet stack's containers may reach; the helper's firewall blocks the
+	// rest of those ranges for the stack's user.
+	AllowPrivate []string `yaml:"allow_private,omitempty" json:"allow_private,omitzero"`
 
 	// Git tracking (repo: stacks only)
 	Branch     string `yaml:"branch,omitempty"      json:"branch,omitzero"`
@@ -165,7 +174,7 @@ func (c *Config) NeedsDocker() bool {
 // HasComposeStacks reports whether any stack runs as a compose project.
 func (c *Config) HasComposeStacks() bool {
 	for _, stack := range c.Stacks {
-		if !stack.IsQuadlet() {
+		if stack.IsCompose() {
 			return true
 		}
 	}
@@ -192,11 +201,46 @@ func (c *Config) NeedsProxy() bool {
 const (
 	RuntimeCompose = "compose"
 	RuntimeQuadlet = "quadlet"
+	RuntimeNative  = "native"
 )
 
 // IsQuadlet reports whether the stack runs as rootless Podman Quadlet units
-// in the herald user's systemd manager instead of a compose project.
+// under its own user instead of a compose project.
 func (s Stack) IsQuadlet() bool { return s.Runtime == RuntimeQuadlet }
+
+// IsNative reports whether the stack runs a released binary as a sandboxed
+// systemd service.
+func (s Stack) IsNative() bool { return s.Runtime == RuntimeNative }
+
+// IsCompose reports whether the stack runs as a Docker Compose project.
+func (s Stack) IsCompose() bool { return s.Runtime == "" || s.Runtime == RuntimeCompose }
+
+// RoutesToUpstream reports whether Caddy reaches the stack at its fixed
+// upstream rather than through Docker labels: Quadlet and native stacks.
+func (s Stack) RoutesToUpstream() bool { return s.IsQuadlet() || s.IsNative() }
+
+// NativeConfig is a native stack's binary and sandbox. Herald downloads URL,
+// checks it against SHA256 and runs Binary from it as a DynamicUser service
+// that reaches only localhost and the addresses in Allow.
+type NativeConfig struct {
+	// URL of the release file, https only. "{arch}" becomes amd64 or arm64.
+	URL string `yaml:"url" json:"url"`
+	// SHA256 of the downloaded file, hex. Pin a release by its checksum.
+	SHA256 string `yaml:"sha256" json:"sha256"`
+	// Binary is the path of the executable inside a .tar.gz release; empty
+	// when the file itself is the executable.
+	Binary string `yaml:"binary,omitempty" json:"binary,omitzero"`
+	// Args are the command-line arguments, after the binary.
+	Args []string `yaml:"args,omitempty" json:"args,omitzero"`
+	// Env sets plain environment variables. Secrets go in secrets:.
+	Env map[string]string `yaml:"env,omitempty" json:"env,omitzero"`
+	// Allow lists the IP addresses or CIDR ranges the service may talk to
+	// besides localhost. Everything else is blocked, both ways.
+	Allow []string `yaml:"allow,omitempty" json:"allow,omitzero"`
+	// Interfaces, when set, limits the service to these network interfaces
+	// (lo is always added).
+	Interfaces []string `yaml:"interfaces,omitempty" json:"interfaces,omitzero"`
+}
 
 // Hash is a stable fingerprint of everything config.yml declares about a stack.
 // A deploy records it so a later pass can tell that the stack's config changed
@@ -355,9 +399,24 @@ func validateQuadletStack(name string, stack Stack) error {
 			return fmt.Errorf("stack %q: %s is not valid for runtime quadlet", name, k.key)
 		}
 	}
+	for _, a := range stack.AllowPrivate {
+		if _, err := netip.ParsePrefix(a); err != nil {
+			if _, err := netip.ParseAddr(a); err != nil {
+				return fmt.Errorf("stack %q: allow_private %q is not an IP address or CIDR range", name, a)
+			}
+		}
+	}
+	// The stack runs as its own user, herald-<name>; useradd caps names at 32.
+	if len(name) > 25 {
+		return fmt.Errorf("stack %q: a quadlet stack's name has at most 25 characters (its user is herald-<name>)", name)
+	}
 	for i, sec := range stack.Secrets {
 		if sec.Type != "" {
 			return fmt.Errorf("stack %q: secrets[%d]: type is not used by runtime quadlet; the .container file's Secret= line picks env or mount", name, i)
+		}
+		// The helper hands a stack only its own secrets.
+		if !strings.HasPrefix(sec.Key, name+"/") {
+			return fmt.Errorf("stack %q: secrets[%d]: key %q must start with %s/; a quadlet stack gets only its own secrets", name, i, sec.Key, name)
 		}
 		if sec.Target == "" {
 			return fmt.Errorf("stack %q: secrets[%d]: target is required; it names the Podman secret %s.<target>", name, i, name)
@@ -381,6 +440,8 @@ func reservedStackName(name string) string {
 		return "its Quadlet units could be named herald-caddy, which is Caddy's"
 	case strings.HasPrefix(name, "preview-"):
 		return "compose projects herald-preview-* belong to preview environments"
+	case name == "helper":
+		return "a native stack's service would be herald-helper.service, the helper's"
 	}
 	return ""
 }
@@ -414,8 +475,8 @@ func validate(cfg *Config) error {
 	}
 	if cfg.Server.ProxyIsQuadlet() {
 		for _, name := range slices.Sorted(maps.Keys(cfg.Stacks)) {
-			if !cfg.Stacks[name].IsQuadlet() {
-				return fmt.Errorf("stack %q: a compose stack is routed through caddy-docker-proxy labels; set server.proxy: docker, or runtime: quadlet on the stack", name)
+			if cfg.Stacks[name].IsCompose() {
+				return fmt.Errorf("stack %q: a compose stack is routed through caddy-docker-proxy labels; set server.proxy: docker, or runtime: quadlet or native on the stack", name)
 			}
 		}
 	}
@@ -449,28 +510,39 @@ func validate(cfg *Config) error {
 			return fmt.Errorf("stack %q: name is reserved: %s; pick another name", name, why)
 		}
 
-		// Exactly one source must be set.
-		if stack.Repo == "" && stack.Path == "" {
-			return fmt.Errorf("stack %q: one of repo or path is required", name)
-		}
-		if stack.Repo != "" && stack.Path != "" {
-			return fmt.Errorf("stack %q: repo and path are mutually exclusive", name)
+		switch stack.Runtime {
+		case "", RuntimeCompose, RuntimeQuadlet, RuntimeNative:
+		default:
+			return fmt.Errorf("stack %q: runtime must be %q, %q or %q, got %q", name, RuntimeCompose, RuntimeQuadlet, RuntimeNative, stack.Runtime)
 		}
 
-		switch stack.Runtime {
-		case "", RuntimeCompose, RuntimeQuadlet:
-		default:
-			return fmt.Errorf("stack %q: runtime must be %q or %q, got %q", name, RuntimeCompose, RuntimeQuadlet, stack.Runtime)
+		// Exactly one source must be set: a repo, a path, or a native release.
+		if stack.IsNative() {
+			if err := validateNativeStack(name, stack); err != nil {
+				return err
+			}
+		} else {
+			if stack.Native != nil {
+				return fmt.Errorf("stack %q: native is only valid with runtime: native", name)
+			}
+			if stack.Repo == "" && stack.Path == "" {
+				return fmt.Errorf("stack %q: one of repo or path is required", name)
+			}
+			if stack.Repo != "" && stack.Path != "" {
+				return fmt.Errorf("stack %q: repo and path are mutually exclusive", name)
+			}
 		}
 		if stack.IsQuadlet() {
 			if err := validateQuadletStack(name, stack); err != nil {
 				return err
 			}
+		} else if len(stack.AllowPrivate) > 0 {
+			return fmt.Errorf("stack %q: allow_private is for runtime quadlet; a native stack lists what it may reach in native.allow", name)
 		}
 
-		// Domain unique; required except for Quadlet stacks, which may run
-		// without Caddy (a mail server that serves its own ports).
-		if stack.Domain == "" && !stack.IsQuadlet() {
+		// Domain unique; required for compose stacks. Quadlet and native
+		// stacks may run without Caddy (a mail server that serves its own ports).
+		if stack.Domain == "" && stack.IsCompose() {
 			return fmt.Errorf("stack %q: domain is required", name)
 		}
 		if stack.Domain != "" {
@@ -492,9 +564,10 @@ func validate(cfg *Config) error {
 			}
 		}
 
-		// Secret validation. Quadlet secrets are checked in validateQuadletStack.
+		// Secret validation. Quadlet and native secrets are checked in
+		// validateQuadletStack and validateNativeStack.
 		for i, sec := range stack.Secrets {
-			if stack.IsQuadlet() {
+			if stack.RoutesToUpstream() {
 				if err := validateSecretRefGenerate("stack", name, i, sec); err != nil {
 					return err
 				}

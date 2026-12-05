@@ -14,6 +14,8 @@ DEPLOY_DIR="/opt/deploy"
 USER="herald"
 GIT_GROUP="herald-git"
 UNIT_PATH="/etc/systemd/system/herald.service"
+HELPER_DIR="/var/lib/herald"
+HELPER_SOCKET="/run/herald/helper.sock"
 
 # --- helpers ---
 
@@ -50,8 +52,8 @@ write_service() {
 [Unit]
 Description=Herald - deployment daemon
 Documentation=https://github.com/${REPO}
-After=network-online.target${DOCKER_UNIT}
-Wants=network-online.target${DOCKER_UNIT}
+After=network-online.target herald-helper.socket${DOCKER_UNIT}
+Wants=network-online.target herald-helper.socket${DOCKER_UNIT}
 ${DOCKER_REQUIRES}
 
 [Service]
@@ -197,6 +199,84 @@ setup_git_push() {
     fi
 }
 
+# write_helper_units installs the root helper: a socket the herald user may
+# connect to, and the service systemd starts on the first connection. The
+# helper holds the secret store and creates each Quadlet stack's own user, so
+# it runs as root; its hardening keeps what that work does not need.
+# Idempotent; called on install and on every update.
+write_helper_units() {
+    install -d -o root -g root -m 700 "$HELPER_DIR"
+    cat > /etc/systemd/system/herald-helper.socket <<EOF
+[Unit]
+Description=Herald helper socket
+Documentation=https://github.com/${REPO}
+
+[Socket]
+ListenStream=${HELPER_SOCKET}
+SocketUser=root
+SocketGroup=${USER}
+SocketMode=0660
+DirectoryMode=0755
+
+[Install]
+WantedBy=sockets.target
+EOF
+    cat > /etc/systemd/system/herald-helper.service <<EOF
+[Unit]
+Description=Herald helper - secrets and stack users (root)
+Documentation=https://github.com/${REPO}
+Requires=herald-helper.socket
+After=herald-helper.socket
+# User managers start after systemd-user-sessions.service: the egress
+# firewall is back before a lingering stack user starts its containers.
+Before=systemd-user-sessions.service
+
+[Service]
+Type=simple
+ExecStartPre=${INSTALL_DIR}/herald helper restore-egress --helper-dir ${HELPER_DIR}
+ExecStart=${INSTALL_DIR}/herald helper serve --helper-dir ${HELPER_DIR} --daemon-user ${USER}
+Restart=on-failure
+RestartSec=5
+
+# No ProtectKernelModules: nft may need to load nf_tables.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectKernelLogs=true
+ProtectClock=true
+ProtectHostname=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=herald-helper
+
+# Started at boot, not only on the first connection: it restores the egress
+# firewall of Quadlet stacks before their containers reach the network.
+[Install]
+WantedBy=multi-user.target
+EOF
+    install -d -o root -g root -m 755 /usr/local/lib/herald /usr/local/lib/herald/native
+    systemctl daemon-reload
+    systemctl enable --now herald-helper.socket >/dev/null 2>&1 || warn "could not enable herald-helper.socket"
+    systemctl enable herald-helper.service >/dev/null 2>&1 || warn "could not enable herald-helper.service"
+    # A running helper keeps the old binary until it restarts.
+    systemctl try-restart herald-helper.service >/dev/null 2>&1 || true
+    ok "Helper ready ($HELPER_SOCKET, store in $HELPER_DIR)"
+}
+
+# migrate_store moves a store the herald user still holds into the helper's.
+# Nothing is deleted: the old files move into a root-only directory.
+migrate_store() {
+    if [ -f "$DATA_DIR/secrets.age" ] || [ -f "$DATA_DIR/age.key" ] || [ -f "$DATA_DIR/age.key.cred" ]; then
+        "$INSTALL_DIR/herald" helper migrate --data-dir "$DATA_DIR" --helper-dir "$HELPER_DIR" --daemon-user "$USER" ||
+            warn "secret migration failed — fix the error above, then: sudo herald helper migrate"
+    fi
+}
+
 # --- checks ---
 
 if [ "$(id -u)" -ne 0 ]; then
@@ -296,6 +376,8 @@ if [ "$IS_UPDATE" = true ]; then
         ok "Already up to date ($NEW_VERSION); refreshing setup"
         if command -v systemctl >/dev/null 2>&1; then
             write_service
+            write_helper_units
+            migrate_store
             info "Unit refreshed; it applies on the next restart: systemctl restart herald"
         fi
         setup_podman
@@ -310,6 +392,8 @@ if [ "$IS_UPDATE" = true ]; then
     # Refresh the unit so hardening/path changes in this release propagate.
     if command -v systemctl >/dev/null 2>&1; then
         write_service
+        write_helper_units
+        migrate_store
     fi
     setup_podman
     setup_git_push
@@ -373,6 +457,7 @@ ok "Installed to $INSTALL_DIR/herald"
 # systemd unit (written disabled/stopped — there is no config until `herald init`)
 if command -v systemctl >/dev/null 2>&1; then
     write_service
+    write_helper_units
 else
     warn "systemd not found — skipping service install"
 fi
@@ -402,7 +487,7 @@ cat <<EOF
     sudo systemctl enable --now herald
 
   Set any required app secrets with:
-    sudo -iu $USER herald secret set <stack>/<key>
+    sudo herald secret set <stack>/<key>
 
   Uninstall later with:
     curl -fsSL https://raw.githubusercontent.com/$REPO/main/scripts/uninstall.sh | sudo sh

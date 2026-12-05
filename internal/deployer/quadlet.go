@@ -7,24 +7,32 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"slices"
 	"strings"
 
 	"github.com/nogo/herald/internal/config"
-	"github.com/nogo/herald/internal/systemd"
+	"github.com/nogo/herald/internal/helper"
 	"github.com/nogo/herald/internal/ui"
 )
 
-// A Quadlet stack runs as rootless Podman containers in the herald user's own
-// systemd manager. Herald copies the stack's Quadlet files into QuadletRoot,
-// stores its secrets as Podman secrets, and restarts the generated services.
-// Herald runs Podman only through `systemd-run --user`: herald.service's
-// sandbox (RestrictNamespaces, read-only /run/user) makes a direct podman call
-// fail, while the user manager runs it outside that sandbox.
+// A Quadlet stack runs as rootless Podman containers under its own system
+// user, herald-<stack>, in that user's systemd manager. The daemon checks the
+// stack's Quadlet files and runs Quadlet's dry run over a staged copy; the
+// root helper does everything that needs another user: it creates the user,
+// installs the units root-owned, stores the stack's secrets as that user's
+// Podman secrets and restarts the services. A container escape therefore
+// reaches one stack, not the herald user or the others.
+
+// QuadletRuntime is the helper's part of a Quadlet deploy. *helper.Client
+// implements it.
+type QuadletRuntime interface {
+	ApplyQuadlet(ctx context.Context, in helper.QuadletApply) error
+	DownQuadlet(ctx context.Context, stack string) error
+}
 
 // quadletGenerators are the places distributions install the Quadlet
 // generator, tried in order. The dry-run check uses the first that exists.
@@ -45,7 +53,6 @@ type quadletUnit struct {
 // service Quadlet generates for it.
 var serviceSuffix = map[string]string{
 	".container": ".service",
-	".kube":      ".service",
 	".pod":       "-pod.service",
 	".build":     "-build.service",
 	".image":     "-image.service",
@@ -56,34 +63,22 @@ var serviceSuffix = map[string]string{
 func (u quadletUnit) service() string { return u.name + serviceSuffix[u.ext] }
 
 // main reports whether the unit is something herald starts and stops: a
-// container, pod or kube. Networks and volumes are pulled in as dependencies.
+// container or pod. Networks and volumes are pulled in as dependencies.
 func (u quadletUnit) main() bool {
-	return u.ext == ".container" || u.ext == ".pod" || u.ext == ".kube"
+	return u.ext == ".container" || u.ext == ".pod"
 }
 
-// rebuild reports whether restarting the unit builds or pulls an image, which
-// must happen before the containers using it restart.
-func (u quadletUnit) rebuild() bool { return u.ext == ".build" || u.ext == ".image" }
-
-// QuadletRoot is the directory herald installs stack units into, one
-// subdirectory per stack: ~/.config/containers/systemd/herald.
-func QuadletRoot() (string, error) {
-	dir, err := systemd.QuadletDir()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(dir, "herald"), nil
-}
-
-// QuadletServices lists the systemd services herald starts for an installed
-// Quadlet stack (from .container, .pod and .kube files), sorted. It returns
-// nil and no error when the stack has no installed units.
+// QuadletServices lists the systemd services of a stack's installed Quadlet
+// units (from .container and .pod files), sorted. The helper installs them
+// world-readable under /etc/containers/systemd/users/<uid>, so the daemon
+// reads them without asking. It returns nil and no error when the stack's
+// user or units do not exist.
 func QuadletServices(stackName string) ([]string, error) {
-	root, err := QuadletRoot()
+	u, err := user.Lookup(helper.StackUser(stackName))
 	if err != nil {
-		return nil, err
+		return nil, nil
 	}
-	units, err := listQuadletUnits(filepath.Join(root, stackName))
+	units, err := listQuadletUnits(filepath.Join(helper.DefaultQuadletUsersDir, u.Uid))
 	if err != nil {
 		return nil, err
 	}
@@ -123,15 +118,16 @@ func mainServices(units []quadletUnit) []string {
 }
 
 // checkQuadletFiles validates a stack's Quadlet files before anything is
-// installed. Names must carry the stack name so two stacks, or a stack and a
-// host unit, never generate the same service.
+// installed, with messages that say what to fix. The helper checks names and
+// secret keys again: these checks help the operator, the helper's protect
+// the server.
 func checkQuadletFiles(dir, stackName string) ([]quadletUnit, error) {
 	units, err := listQuadletUnits(dir)
 	if err != nil {
 		return nil, err
 	}
 	if len(units) == 0 {
-		return nil, fmt.Errorf("no Quadlet files (.container, .pod, .network, .volume, .build, .image, .kube) in %s", dir)
+		return nil, fmt.Errorf("no Quadlet files (.container, .pod, .network, .volume, .build, .image) in %s", dir)
 	}
 	services := map[string]string{}
 	for _, u := range units {
@@ -233,247 +229,62 @@ func stageQuadlet(ctx context.Context, logger *slog.Logger, inst Instance, units
 	return nil
 }
 
-// deliverQuadletSecrets stores each secret as the Podman secret
-// <stack>.<target>. Stack names cannot contain '.', so names never collide
-// between stacks. The value travels on stdin, never on a command line.
-func (d *Deployer) deliverQuadletSecrets(ctx context.Context, stackName string, refs []config.SecretRef) (int, error) {
-	// Resolve sorts values by type; routing every ref to the docker-secret map
-	// gives one map keyed by target, which is all Podman needs.
-	typed := make([]config.SecretRef, len(refs))
-	for i, r := range refs {
-		r.Type = "docker-secret"
-		typed[i] = r
-	}
-	_, values, err := d.Secrets.Resolve(typed)
-	if err != nil {
-		return 0, fmt.Errorf("resolving secrets: %w", err)
-	}
-	for _, target := range slices.Sorted(maps.Keys(values)) {
-		name := stackName + "." + target
-		cmd := systemd.UserCommand(ctx, "systemd-run", "--user", "--wait", "--pipe", "--quiet",
-			"podman", "secret", "create", "--replace", name, "-")
-		cmd.Stdin = strings.NewReader(values[target])
-		if out, err := cmd.CombinedOutput(); err != nil {
-			return 0, fmt.Errorf("storing podman secret %s: %w: %s", name, err, strings.TrimSpace(string(out)))
-		}
-	}
-	if len(values) > 0 {
-		d.Logger.Info("podman secrets stored", "stack", stackName, "targets", slices.Sorted(maps.Keys(values)))
-	}
-	return len(values), nil
-}
-
-// installQuadlet replaces the stack's installed units with the staged ones.
-// Services that the new units no longer define are stopped first; after the
-// swap they would keep running with no unit file behind them.
-func installQuadlet(ctx context.Context, inst Instance, stackName string, units []quadletUnit) error {
-	root, err := QuadletRoot()
-	if err != nil {
-		return err
-	}
-	target := filepath.Join(root, stackName)
-	old, err := listQuadletUnits(target)
-	if err != nil {
-		return err
-	}
-	keep := map[string]bool{}
-	for _, s := range mainServices(units) {
-		keep[s] = true
-	}
-	var gone []string
-	for _, s := range mainServices(old) {
-		if !keep[s] {
-			gone = append(gone, s)
-		}
-	}
-	if len(gone) > 0 {
-		if err := systemctlUser(ctx, append([]string{"stop"}, gone...)...); err != nil {
-			return err
-		}
-	}
-
-	// Build the new dir outside Quadlet's scan, so a half-written copy is
-	// never seen, then swap it in.
-	tmp := filepath.Join(filepath.Dir(filepath.Dir(root)), ".herald-"+stackName+".new")
-	if err := os.RemoveAll(tmp); err != nil {
-		return fmt.Errorf("clearing %s: %w", tmp, err)
-	}
-	if err := os.MkdirAll(tmp, 0755); err != nil {
-		return fmt.Errorf("creating %s: %w", tmp, err)
-	}
-	if err := copyUnits(inst.QuadletStageDir(), tmp, units); err != nil {
-		return err
-	}
-	if err := os.MkdirAll(root, 0755); err != nil {
-		return fmt.Errorf("creating %s: %w", root, err)
-	}
-	if err := os.RemoveAll(target); err != nil {
-		return fmt.Errorf("removing old units: %w", err)
-	}
-	if err := os.Rename(tmp, target); err != nil {
-		return fmt.Errorf("installing units: %w", err)
-	}
-	return nil
-}
-
-// reloadAndVerify runs daemon-reload and checks that Quadlet generated every
-// service the stack's files define.
-func reloadAndVerify(ctx context.Context, units []quadletUnit) error {
-	if err := systemctlUser(ctx, "daemon-reload"); err != nil {
-		return err
-	}
-	var services []string
+// readUnits returns the content of each unit file in dir. The helper gets
+// contents, never paths.
+func readUnits(dir string, units []quadletUnit) (map[string]string, error) {
+	out := make(map[string]string, len(units))
 	for _, u := range units {
-		services = append(services, u.service())
-	}
-	out, err := systemd.UserCommand(ctx, "systemctl", append([]string{"--user", "show", "-p", "LoadState", "--value"}, services...)...).Output()
-	if err != nil {
-		return fmt.Errorf("reading unit state: %w", err)
-	}
-	states := strings.Fields(string(out))
-	for i, svc := range services {
-		if i >= len(states) || states[i] != "loaded" {
-			return fmt.Errorf("quadlet did not generate %s", svc)
-		}
-	}
-	return nil
-}
-
-// restartQuadlet rebuilds or pulls images first, then restarts the stack's
-// containers, pods and kube units.
-func restartQuadlet(ctx context.Context, units []quadletUnit) error {
-	var rebuild []string
-	for _, u := range units {
-		if u.rebuild() {
-			rebuild = append(rebuild, u.service())
-		}
-	}
-	if len(rebuild) > 0 {
-		if err := systemctlUser(ctx, append([]string{"restart"}, rebuild...)...); err != nil {
-			return err
-		}
-	}
-	return systemctlUser(ctx, append([]string{"restart"}, mainServices(units)...)...)
-}
-
-// checkUnitCollisions refuses units whose service another Quadlet file of the
-// user already generates: another stack's (stacks "mail" and "mail-web" may
-// both ship mail-web.container), Caddy's herald-caddy, or a hand-written unit
-// such as the stalwart.container a stack is meant to replace. Quadlet would
-// silently keep only one of the two.
-func checkUnitCollisions(stackName string, units []quadletUnit) error {
-	quadletDir, err := systemd.QuadletDir()
-	if err != nil {
-		return err
-	}
-	root, err := QuadletRoot()
-	if err != nil {
-		return err
-	}
-	own := filepath.Join(root, stackName)
-	want := map[string]string{} // service → this stack's file
-	for _, u := range units {
-		want[u.service()] = u.file
-	}
-	var errs []error
-	walkErr := filepath.WalkDir(quadletDir, func(path string, e os.DirEntry, err error) error {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
+		data, err := os.ReadFile(filepath.Join(dir, u.file))
 		if err != nil {
-			return err
+			return nil, fmt.Errorf("reading %s: %w", u.file, err)
 		}
-		if e.IsDir() {
-			if path == own {
-				return filepath.SkipDir // this stack's installed units are replaced, not collided with
-			}
-			return nil
-		}
-		ext := filepath.Ext(e.Name())
-		if serviceSuffix[ext] == "" {
-			return nil
-		}
-		other := quadletUnit{file: e.Name(), name: strings.TrimSuffix(e.Name(), ext), ext: ext}
-		if file, clash := want[other.service()]; clash {
-			errs = append(errs, fmt.Errorf("%s generates %s, which %s already does; rename one of them", file, other.service(), path))
-		}
-		return nil
-	})
-	if walkErr != nil {
-		return fmt.Errorf("scanning %s for unit collisions: %w", quadletDir, walkErr)
+		out[u.file] = string(data)
 	}
-	return errors.Join(errs...)
+	return out, nil
 }
 
-func systemctlUser(ctx context.Context, args ...string) error {
-	out, err := systemd.UserCommand(ctx, "systemctl", append([]string{"--user"}, args...)...).CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("systemctl --user %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(string(out)))
+func (d *Deployer) quadletRuntime() (QuadletRuntime, error) {
+	if d.Quadlet == nil {
+		return nil, helper.ErrNoHelper
 	}
-	return nil
+	return d.Quadlet, nil
 }
 
 // upQuadlet is the Quadlet runtime's part of a deploy, run after the source is
-// in place. Every check runs before the installed units change.
+// in place. Every check runs before the helper changes anything.
 func (d *Deployer) upQuadlet(ctx context.Context, u ui.UI, stackName string, stack config.Stack, inst Instance) error {
-	var units []quadletUnit
+	rt, err := d.quadletRuntime()
+	if err != nil {
+		return err
+	}
+	var units map[string]string
 	if err := runStep(u, "Quadlet files", func() error {
-		var err error
-		units, err = checkQuadletFiles(inst.RepoDir(), stackName)
+		checked, err := checkQuadletFiles(inst.RepoDir(), stackName)
 		if err != nil {
 			return err
 		}
-		if err := checkUnitCollisions(stackName, units); err != nil {
+		if err := stageQuadlet(ctx, d.Logger, inst, checked); err != nil {
 			return err
 		}
-		return stageQuadlet(ctx, d.Logger, inst, units)
+		units, err = readUnits(inst.QuadletStageDir(), checked)
+		return err
 	}); err != nil {
 		return err
 	}
-	u.Step("Secrets")
-	n, err := d.deliverQuadletSecrets(ctx, stackName, stack.Secrets)
-	if err != nil {
-		u.StepFail(err)
-		return err
-	}
-	u.StepDone(fmt.Sprintf("%d podman", n))
-	if err := runStep(u, "Install units", func() error { return installQuadlet(ctx, inst, stackName, units) }); err != nil {
-		return err
-	}
-	if err := runStep(u, "Reload systemd", func() error { return reloadAndVerify(ctx, units) }); err != nil {
-		return err
-	}
-	return runStep(u, "Restart", func() error { return restartQuadlet(ctx, units) })
+	return runStep(u, "Apply as "+helper.StackUser(stackName), func() error {
+		return rt.ApplyQuadlet(ctx, helper.QuadletApply{Stack: stackName, Units: units, Secrets: stack.Secrets, AllowPrivate: stack.AllowPrivate})
+	})
 }
 
-// downQuadlet stops the stack's services and uninstalls its units. Volumes
-// and Podman secrets stay: they hold data a redeploy needs.
+// downQuadlet stops the stack's services and uninstalls its units. Its user,
+// volumes and Podman secrets stay: they hold data a redeploy needs.
 func (d *Deployer) downQuadlet(ctx context.Context, u ui.UI, stackName string, removeVolumes bool) error {
 	if removeVolumes {
-		return errors.New("herald does not remove Quadlet volumes; remove them with podman volume rm")
+		return errors.New("herald does not remove Quadlet volumes; remove them as the stack's user: sudo systemd-run --machine=" + helper.StackUser(stackName) + "@.host --user --wait --pipe podman volume rm <volume>")
 	}
-	root, err := QuadletRoot()
+	rt, err := d.quadletRuntime()
 	if err != nil {
 		return err
 	}
-	target := filepath.Join(root, stackName)
-	units, err := listQuadletUnits(target)
-	if err != nil {
-		return err
-	}
-	if len(units) == 0 {
-		return nil
-	}
-	return runStep(u, "Stop units", func() error {
-		if services := mainServices(units); len(services) > 0 {
-			if err := systemctlUser(ctx, append([]string{"stop"}, services...)...); err != nil {
-				return err
-			}
-		}
-		if err := os.RemoveAll(target); err != nil {
-			return fmt.Errorf("removing units: %w", err)
-		}
-		d.Logger.Info("quadlet units removed", "stack", stackName)
-		return systemctlUser(ctx, "daemon-reload")
-	})
+	return runStep(u, "Stop units", func() error { return rt.DownQuadlet(ctx, stackName) })
 }

@@ -10,7 +10,6 @@ import (
 
 	"github.com/nogo/herald/internal/config"
 	"github.com/nogo/herald/internal/deployer"
-	"github.com/nogo/herald/internal/secrets"
 	"github.com/nogo/herald/internal/ui"
 	"github.com/spf13/cobra"
 )
@@ -24,8 +23,10 @@ var deployCmd = &cobra.Command{
 	RunE: func(cmd *cobra.Command, args []string) error {
 		cmd.SilenceUsage = true
 
-		store := secrets.NewStore(dataDir)
+		store := openStore(dataDir)
 		d := &deployer.Deployer{
+			Quadlet: quadletRuntime(),
+			Native:  nativeRuntime(),
 			Config:  config.NewLive(Cfg),
 			Secrets: store,
 			Logger:  quietLogger(),

@@ -36,7 +36,7 @@ func CheckPathRoutes(cfg *config.Config, repoDir string) error {
 	for _, name := range slices.Sorted(maps.Keys(cfg.Stacks)) {
 		stack := cfg.Stacks[name]
 		// Quadlet stacks have no compose file; their domain goes to upstream.
-		if stack.Path == "" || stack.IsQuadlet() {
+		if stack.Path == "" || !stack.IsCompose() {
 			continue
 		}
 		dir := filepath.Join(repoDir, stack.Path)

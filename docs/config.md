@@ -91,9 +91,9 @@ Omitting `server.tls` preserves the existing Caddy setup.
 
 ## `stacks`
 
-Each stack has a domain, secrets, and a source — either a GitHub repo (`repo:`) or a directory in the IaC repo (`path:`). The source field is the only fork in the deploy pipeline; everything else is shared.
+Each stack has a domain, secrets, and a source — a GitHub repo (`repo:`), a directory in the IaC repo (`path:`), or, for `runtime: native`, a released binary (`native:`). The runtime decides how it runs: a compose project (the default), [Quadlet units under its own user](#runtime-quadlet--stacks-as-podman-units), or [a sandboxed system service](#runtime-native--a-released-binary-as-a-sandboxed-service).
 
-Each key under `stacks:` is the stack name used in CLI commands (`herald deploy <name>`). The names `caddy` and `herald`, and names starting with `preview-`, are reserved: they would collide with Caddy's compose project or Quadlet unit, or with preview projects.
+Each key under `stacks:` is the stack name used in CLI commands (`herald deploy <name>`). The names `caddy`, `helper` and `herald`, and names starting with `herald-` or `preview-`, are reserved: they would collide with Caddy's compose project or Quadlet unit, the helper's service, or preview projects.
 
 | Field | Applies to | Required | Default | Description |
 |---|---|---|---|---|
@@ -113,6 +113,9 @@ Each key under `stacks:` is the stack name used in CLI commands (`herald deploy 
 | `update` | path stacks | no | — | Path to a shell script run as a post-deploy hook, relative to the IaC repo root. Receives `STACK_NAME` and `STACK_DIR` as environment variables. |
 | `secrets` | both | no | — | List of secrets to inject. See [Secrets](#secrets). |
 | `preview` | repo stacks | no | — | Preview deployment config. See [Preview deployments](#preview-deployments). |
+| `runtime` | all | no | `compose` | `compose`, `quadlet` or `native`. |
+| `allow_private` | quadlet stacks | no | — | Private addresses the stack's containers may reach. See [runtime: quadlet](#runtime-quadlet--stacks-as-podman-units). |
+| `native` | native stacks | yes | — | The release and sandbox. See [runtime: native](#runtime-native--a-released-binary-as-a-sandboxed-service). |
 | `availability.public` | both | no | `false` | When `true`, the stack appears by name on the public status page with its up/degraded/down state. Default keeps it private — the public page exposes nothing about a stack unless it opts in. |
 
 ### Minimal examples
@@ -277,7 +280,7 @@ routes:
 
 ## `runtime: quadlet` — stacks as Podman units
 
-A path stack with `runtime: quadlet` runs as rootless Podman Quadlet units in the herald user's own systemd manager, not as a compose project. Use it when a stack must start after a host unit (a FUSE mount, a VPN) or when it should not need Docker. One server repo may mix compose and Quadlet stacks.
+A path stack with `runtime: quadlet` runs as rootless Podman Quadlet units under **its own system user**, `herald-<stack>`, in that user's systemd manager. Use it when a stack must start after a host unit (a FUSE mount, a VPN) or when it should not need Docker. One server repo may mix compose, Quadlet and native stacks.
 
 ```yaml
 stacks:
@@ -288,6 +291,7 @@ stacks:
       - key: stalwart/admin_password
         target: admin_password   # podman secret "stalwart.admin_password"
         generate: alphanumeric
+    allow_private: [192.168.42.20]  # the LAN address it may reach
 
   wiki:
     path: stacks/wiki
@@ -296,20 +300,71 @@ stacks:
     upstream: host:8080
 ```
 
-The stack directory holds ordinary Quadlet files: `.container`, `.pod`, `.network`, `.volume`, `.build`, `.image`, `.kube`. Herald reads the top level only and ignores other files.
+The stack directory holds ordinary Quadlet files: `.container`, `.pod`, `.network`, `.volume`, `.build`, `.image`. Herald reads the top level only and ignores other files. `.kube` is not supported: its YAML file would have to be installed beside it.
 
-- Every file name is the stack name or starts with `<stack>-`. A deploy fails when one of its units has the same name as another stack's installed unit (stacks `mail` and `mail-web` could both name a unit `mail-web`) or as Caddy's `herald-caddy`.
-- Every `.container`, `.pod` and `.kube` has an `[Install]` section (`WantedBy=default.target`), or it does not start at boot.
+- Every file name is the stack name or starts with `<stack>-`.
+- Every `.container` and `.pod` has an `[Install]` section (`WantedBy=default.target`), or it does not start at boot.
 - Order on host units with plain systemd keys in `[Unit]`: `Requires=storagebox.service`, `After=…`, `BindsTo=…`.
-- Each secret becomes the Podman secret `<stack>.<target>`. The `.container` file picks how the container sees it: `Secret=stalwart.admin_password,type=env,target=ADMIN_PASSWORD`. `type` is not used.
-- `domain` is optional. Without it, Caddy is not involved. With it, `upstream` is required (`host:<port>` or `<ip>:<port>`), and the port must be published where the Caddy container reaches it.
+- Every secret key starts with `<stack>/`: the helper hands a stack only its own secrets. Each becomes the Podman secret `<stack>.<target>` in the stack user's own store. The `.container` file picks how the container sees it: `Secret=stalwart.admin_password,type=env,target=ADMIN_PASSWORD`. `type` is not used.
+- `allow_private` lists private addresses (IP or CIDR) the stack's containers may reach. Without it they reach the public internet, the host's DNS servers and loopback, and nothing in `10.0.0.0/8`, `100.64.0.0/10` (NetBird, Tailscale), `169.254.0.0/16`, `172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7` or `fe80::/10`. Replies to connections others open, such as Caddy or a LAN client on a published port, stay allowed.
+- `domain` is optional. Without it, Caddy is not involved. With it, `upstream` is required (`host:<port>` or `<ip>:<port>`), and the port must be published where Caddy reaches it.
+- The stack name has at most 25 characters, so `herald-<stack>` fits a Unix user name.
 - `service`, `port`, `compose`, `override`, `env_file`, `config`, `update` and `preview` are not valid.
 
-`herald deploy` checks the files and runs Quadlet's dry run on them, so a bad key fails the deploy before anything changes. Then it stores the secrets, installs the units to `~/.config/containers/systemd/herald/<stack>/`, reloads systemd, and restarts the stack's services. Units removed from the directory are stopped first. `herald down` stops the services and uninstalls the units. It never deletes volumes or secrets.
+`herald deploy` checks the files and runs Quadlet's dry run on them, so a bad key fails the deploy before anything changes. Then the [root helper](security.md#the-root-helper-highest-trust) does the rest: it creates the user on first deploy (home in `/var/lib/herald-stacks/<stack>`, subordinate ID range, linger), applies the stack's egress firewall, stores the secrets as that user, installs the units root-owned in `/etc/containers/systemd/users/<uid>/`, reloads the user's manager and restarts the stack's services. Units removed from the directory are stopped first. `herald down` stops the services and uninstalls the units. It never deletes the user, volumes or secrets.
 
-Quadlet stacks are tested on Podman 6.2 and systemd 262. They need linger for the herald user, so its systemd manager runs without a login: `sudo loginctl enable-linger herald`. `herald doctor` checks linger.
+Inspect a stack as its user: `sudo systemctl --user -M herald-<stack>@ status <stack>.service`, `sudo systemd-run --machine=herald-<stack>@.host --user --wait --pipe podman ps`.
 
-A server without compose stacks needs no Docker when it sets `server.proxy: quadlet`. Caddy then runs as the rootless Quadlet unit `herald-caddy`, from a Caddyfile herald writes, and only when something has a domain. Without any domain, the server runs no Caddy at all. Rootless Caddy binds ports 80 and 443 only when `net.ipv4.ip_unprivileged_port_start` is 80 or lower; `install.sh` sets that when Podman is installed. Switching an existing server to `proxy: quadlet` stops the Docker Caddy and keeps its container and volumes, but the Quadlet Caddy starts with an empty certificate store: the ACME account is restored from its backup, and Caddy issues every certificate again, so watch the Let's Encrypt rate limits.
+Quadlet stacks need Podman 4.6 or later (for `/etc/containers/systemd/users/`) and nftables; they are tested on Podman 6.2 and systemd 262. A unit's `Volume=` or `EnvironmentFile=` sees only what the stack user can read: the IaC repo under `/etc/herald` is not readable to it, so a `.build` unit needs its context elsewhere, or use `Image=` from a registry.
+
+A server without compose stacks needs no Docker when it sets `server.proxy: quadlet`. Caddy then runs as the rootless Quadlet unit `herald-caddy` in the herald user's manager, from a Caddyfile herald writes, and only when something has a domain. It needs linger for the herald user (`sudo loginctl enable-linger herald`; `herald doctor` checks it). Without any domain, the server runs no Caddy at all. Rootless Caddy binds ports 80 and 443 only when `net.ipv4.ip_unprivileged_port_start` is 80 or lower; `install.sh` sets that when Podman is installed. Switching an existing server to `proxy: quadlet` stops the Docker Caddy and keeps its container and volumes, but the Quadlet Caddy starts with an empty certificate store: the ACME account is restored from its backup, and Caddy issues every certificate again, so watch the Let's Encrypt rate limits.
+
+## `runtime: native` — a released binary as a sandboxed service
+
+A stack with `runtime: native` runs one released binary as the system service `herald-<stack>.service`, with no container. Use it for your own single-binary apps (Go, Rust, a Bun-compiled bundle). systemd gives it a fresh user on every start and a sandbox the helper writes: no writable file outside its state directory, no capabilities, a system-call filter, and no network but localhost and the addresses in `native.allow`.
+
+```yaml
+stacks:
+  anvil:
+    runtime: native
+    domain: anvil.example.com
+    upstream: host:8640              # the port it listens on
+    auto_deploy: true                # redeploy when the pin below changes
+    native:
+      url: https://github.com/me/anvil/releases/download/v1.4.0/anvil_linux_{arch}.tar.gz
+      sha256: 4f2c…                  # of the downloaded file
+      binary: anvil                  # inside the archive; omit when the file is the binary
+      args: [--listen, "127.0.0.1:8640", --origin, https://anvil.example.com]
+      env: {LOG_LEVEL: info}
+      allow: [100.90.177.10, 203.0.113.7]   # forge over NetBird, the OIDC server
+      interfaces: [eth0, wt0]        # lo is always allowed
+    secrets:
+      - key: anvil/session_secret
+        type: env                    # becomes the environment variable ANVIL_SESSION_SECRET
+        target: ANVIL_SESSION_SECRET
+        generate: hex
+      - key: anvil/token
+        type: credential             # stays the file $CREDENTIALS_DIRECTORY/ANVIL_TOKEN
+        target: ANVIL_TOKEN
+```
+
+| Field | Required | Description |
+|---|---|---|
+| `native.url` | yes | https URL of the release file. `{arch}` becomes `amd64` or `arm64`. |
+| `native.sha256` | yes | SHA-256 of that file, 64 lowercase hex digits. Herald refuses a download that differs. Changing it is how you release. |
+| `native.binary` | no | Path of the executable inside a `.tar.gz`. Without it, the file itself is the executable. |
+| `native.args` | no | Arguments after the binary. |
+| `native.env` | no | Plain environment variables. Secrets go in `secrets:`. |
+| `native.allow` | no | IP addresses or CIDR ranges the service may reach, both ways, besides localhost. Everything else is blocked. Hostnames are not supported: allow the address, and the DNS server if it is not on localhost. |
+| `native.interfaces` | no | Network interfaces the service may use; `lo` is always added. |
+
+- Secrets: keys start with `<stack>/`. `type: env` sets the environment variable named by `target`; `type: credential` leaves the value as a file in `$CREDENTIALS_DIRECTORY`, which is the safer choice when the app supports it. The helper seals each value with `systemd-creds` for this machine; it never appears in the unit file, on a command line or in the daemon.
+- State: the service writes only to `/var/lib/herald-<stack>` (its `StateDirectory`), which is also its working directory and its `HOME` and `XDG_*_HOME`.
+- Routing: with `domain`, `upstream: host:<port>` names the port it listens on. Caddy reaches it over loopback (Quadlet Caddy) or from the Docker `caddy` network, whose range herald adds to `allow` for you, so the app must listen on `0.0.0.0` with the Docker Caddy.
+- `auto_deploy: true` redeploys when `config.yml` changes the stack, a new `sha256` above all.
+- `repo`, `path`, `service`, `port`, `compose`, `override`, `env_file`, `config`, `update`, `preview`, `branch`, `tag` and `tag_pattern` are not valid.
+
+`herald deploy` downloads the release into the stack's deploy directory, checks the SHA-256, takes the binary out of the archive and hands it to the helper, which stores it root-owned under `/usr/local/lib/herald/native/<stack>/` (the current and the previous one), writes the unit, seals the credentials and restarts the service. `herald down` stops and disables the service; state, credentials and binaries stay. Logs: `journalctl -u herald-<stack>`.
 
 ---
 
@@ -319,8 +374,8 @@ All stacks share the same `secrets:` list format.
 
 | Field | Required | Description |
 |---|---|---|
-| `key` | yes | Identifier in the herald secret store. Namespaced by convention: `<stack>/secret_name`. |
-| `type` | yes | `env` or `docker-secret`. |
+| `key` | yes | Identifier in the herald secret store, `<stack>/secret_name`. Quadlet and native stacks must use their own prefix. |
+| `type` | yes | Compose: `env` or `docker-secret`. Native: `env` or `credential`. Quadlet: not used. |
 | `target` | yes | For `type: env`: the environment variable name. For `type: docker-secret`: the Docker secret name. |
 | `generate` | no | Auto-generate if absent: `base64`, `alphanumeric`, or `hex`. Uses `SetIfAbsent` semantics — generated once, stable across deploys. |
 | `length` | no | Length for generated secrets. For `base64`/`hex`: number of random bytes before encoding. For `alphanumeric`: number of characters. Range: 16–512. Defaults to 32. |

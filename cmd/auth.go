@@ -6,7 +6,6 @@ import (
 	"os"
 
 	"github.com/nogo/herald/internal/github"
-	"github.com/nogo/herald/internal/secrets"
 	"github.com/spf13/cobra"
 )
 
@@ -51,7 +50,7 @@ To create a GitHub OAuth App:
 		}
 
 		// Store token in secrets
-		store := secrets.NewStore(dataDir)
+		store := openStore(dataDir)
 		if err := store.Init(); err != nil {
 			return fmt.Errorf("initializing secrets store: %w", err)
 		}
@@ -73,7 +72,7 @@ var authStatusCmd = &cobra.Command{
 	RunE: func(cmd *cobra.Command, args []string) error {
 		cmd.SilenceUsage = true
 
-		store := secrets.NewStore(dataDir)
+		store := openStore(dataDir)
 		token, err := store.Get("herald/github_token")
 		if err != nil || token == "" {
 			fmt.Fprintln(os.Stdout, "Not authenticated with GitHub.")
@@ -102,7 +101,7 @@ var authLogoutCmd = &cobra.Command{
 	RunE: func(cmd *cobra.Command, args []string) error {
 		cmd.SilenceUsage = true
 
-		store := secrets.NewStore(dataDir)
+		store := openStore(dataDir)
 		if err := store.Delete("herald/github_token"); err != nil {
 			fmt.Fprintln(os.Stdout, "No GitHub token stored.")
 			return nil

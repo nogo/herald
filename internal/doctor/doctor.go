@@ -32,6 +32,7 @@ import (
 	"github.com/nogo/herald/internal/deployer"
 	githelper "github.com/nogo/herald/internal/git"
 	"github.com/nogo/herald/internal/github"
+	"github.com/nogo/herald/internal/helper"
 	"github.com/nogo/herald/internal/maintenance"
 	"github.com/nogo/herald/internal/secrets"
 	"github.com/nogo/herald/internal/status"
@@ -186,11 +187,21 @@ func (di *Diagnosis) checkEnvironment(ctx context.Context, d Deps) {
 		di.pass(catSystem, "data dir")
 	}
 
-	if err := d.Secrets.HealthCheck(); err != nil {
+	switch err := d.Secrets.HealthCheck(); {
+	case err != nil && d.Secrets.IsRemote():
+		di.fail(catSystem, "secrets store", err.Error(),
+			"sudo systemctl status herald-helper.socket herald-helper.service; sudo journalctl -u herald-helper")
+	case err != nil:
 		di.fail(catSystem, "secrets store", err.Error(),
 			"run herald init to create the age key, or restore the key that encrypted secrets.age")
-	} else {
-		di.pass(catSystem, "secrets store")
+	case d.Secrets.IsRemote():
+		di.pass(catSystem, "secrets store (held by root helper)")
+	default:
+		// Without the helper the herald user holds every stack's secrets, so
+		// one compromised container or daemon reads them all.
+		di.warn(catSystem, "secrets held by the herald user",
+			"every stack's secrets are readable by herald and anything that runs as herald",
+			"rerun scripts/install.sh to set up the helper, then: sudo herald helper migrate")
 	}
 
 	// A sealed key protects nothing while the plaintext copy still sits next
@@ -484,10 +495,14 @@ func (di *Diagnosis) checkStacks(ctx context.Context, d Deps) {
 		}
 
 		inspect, what := "docker compose -p "+inst.Project+" ps", "containers"
-		if stack.IsQuadlet() {
+		switch {
+		case stack.IsQuadlet():
 			what = "services"
 			services, _ := deployer.QuadletServices(name)
-			inspect = "systemctl --user status " + strings.Join(services, " ")
+			inspect = "sudo systemctl --user -M " + helper.StackUser(name) + "@ status " + strings.Join(services, " ")
+		case stack.IsNative():
+			what = "services"
+			inspect = "systemctl status " + helper.NativeService(name) + "; journalctl -u " + helper.NativeService(name)
 		}
 		switch up, total, state, _ := status.StackState(ctx, stack, inst, name); state {
 		case "running":
@@ -506,10 +521,11 @@ func (di *Diagnosis) checkStacks(ctx context.Context, d Deps) {
 }
 
 // checkLinger verifies that the herald user's systemd manager outlives login
-// sessions. Quadlet stacks run in that manager: without linger they never start
-// at boot and stop when the last session of the user ends.
+// sessions. The Quadlet Caddy runs in that manager: without linger it never
+// starts at boot and stops when the last session of the user ends. Quadlet
+// stacks run in their own users' managers, which the helper lingers.
 func (di *Diagnosis) checkLinger(ctx context.Context, cfg *config.Config) {
-	if !hasQuadletStacks(cfg) {
+	if !cfg.Server.ProxyIsQuadlet() {
 		return
 	}
 	name := strconv.Itoa(os.Getuid())
@@ -518,7 +534,7 @@ func (di *Diagnosis) checkLinger(ctx context.Context, cfg *config.Config) {
 	}
 	out, err := systemd.UserCommand(ctx, "loginctl", "show-user", strconv.Itoa(os.Getuid()), "-p", "Linger", "--value").Output()
 	if err != nil || strings.TrimSpace(string(out)) != "yes" {
-		di.fail(catSystem, "linger", "quadlet stacks need the "+name+" user's systemd manager to run without a login",
+		di.fail(catSystem, "linger", "the Quadlet Caddy needs the "+name+" user's systemd manager to run without a login",
 			"sudo loginctl enable-linger "+name)
 		return
 	}

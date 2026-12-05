@@ -47,7 +47,7 @@ Refuses to overwrite an existing key; pass --force to replace.`,
 		length, _ := cmd.Flags().GetInt("length")
 		force, _ := cmd.Flags().GetBool("force")
 
-		store := secrets.NewStore(dataDir)
+		store := openStore(dataDir)
 		if err := store.Init(); err != nil {
 			return err
 		}
@@ -123,7 +123,7 @@ var secretGetCmd = &cobra.Command{
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		cmd.SilenceUsage = true
-		store := secrets.NewStore(dataDir)
+		store := openStore(dataDir)
 		val, err := store.Get(args[0])
 		if err != nil {
 			return err
@@ -139,7 +139,7 @@ var secretListCmd = &cobra.Command{
 	Args:  cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		cmd.SilenceUsage = true
-		store := secrets.NewStore(dataDir)
+		store := openStore(dataDir)
 		keys, err := store.List()
 		if err != nil {
 			return err
@@ -162,7 +162,7 @@ var secretImportCmd = &cobra.Command{
 	RunE: func(cmd *cobra.Command, args []string) error {
 		cmd.SilenceUsage = true
 		key, filePath := args[0], args[1]
-		store := secrets.NewStore(dataDir)
+		store := openStore(dataDir)
 		if err := store.Init(); err != nil {
 			return err
 		}
@@ -187,7 +187,7 @@ var secretDeleteCmd = &cobra.Command{
 	RunE: func(cmd *cobra.Command, args []string) error {
 		cmd.SilenceUsage = true
 		key := args[0]
-		store := secrets.NewStore(dataDir)
+		store := openStore(dataDir)
 		if err := store.Delete(key); err != nil {
 			return err
 		}
@@ -210,7 +210,7 @@ deletes age.key. Back it up offline first, then delete it yourself.`,
 	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		cmd.SilenceUsage = true
-		store := secrets.NewStore(dataDir)
+		store := openStore(dataDir)
 		plaintext, sealed := store.KeyState()
 		if !plaintext {
 			if sealed {

@@ -9,13 +9,17 @@ set -eu
 #
 # Default: removes the systemd service and binary. Data, secrets, and config under
 # /etc/herald and deployed stacks under /opt/deploy are PRESERVED.
-# --purge: also removes the herald user, /etc/herald (incl. the age key), and /opt/deploy.
+# --purge: also removes the herald user, /etc/herald, /opt/deploy and
+# /var/lib/herald (the helper's store, incl. the age key) and /var/lib/herald-stacks
+# (the homes of the Quadlet stack users, which hold their volumes). The stack users themselves
+# (herald-<stack>) stay in /etc/passwd; remove them with userdel.
 
 INSTALL_DIR="/usr/local/bin"
 DATA_DIR="/etc/herald"
 DEPLOY_DIR="/opt/deploy"
 USER="herald"
 UNIT_PATH="/etc/systemd/system/herald.service"
+HELPER_DIR="/var/lib/herald"
 
 info() { printf '  \033[36m%s\033[0m\n' "$*"; }
 ok()   { printf '  \033[32m✓\033[0m %s\n' "$*"; }
@@ -46,6 +50,8 @@ if [ "$PURGE" = true ] && [ "$ASSUME_YES" != true ]; then
     printf '      %s\n' "$UNIT_PATH       (systemd unit)"
     printf '      %s\n' "$INSTALL_DIR/herald    (binary)"
     printf '      %s\n' "$DATA_DIR              (age key + secrets — UNRECOVERABLE, config, webhook state)"
+    printf '      %s\n' "$HELPER_DIR         (helper's age key + secrets — UNRECOVERABLE)"
+    printf '      %s\n' "/var/lib/herald-stacks (Quadlet stack users' homes and volumes)"
     printf '      %s\n' "$DEPLOY_DIR            (all deployed stack directories)"
     id "$USER" >/dev/null 2>&1 && printf '      %s\n' "system user '$USER'"
     printf '\n'
@@ -69,6 +75,11 @@ if command -v systemctl >/dev/null 2>&1; then
     ok "Service stopped and disabled"
 fi
 
+if command -v systemctl >/dev/null 2>&1; then
+    systemctl disable --now herald-helper.socket herald-helper.service 2>/dev/null || true
+fi
+rm -f /etc/systemd/system/herald-helper.socket /etc/systemd/system/herald-helper.service
+
 if [ -f "$UNIT_PATH" ]; then
     rm -f "$UNIT_PATH"
     command -v systemctl >/dev/null 2>&1 && systemctl daemon-reload || true
@@ -85,8 +96,11 @@ fi
 # --- purge data + user (only with --purge) ---
 
 if [ "$PURGE" = true ]; then
-    rm -rf "$DATA_DIR" "$DEPLOY_DIR"
-    ok "Removed $DATA_DIR and $DEPLOY_DIR"
+    rm -rf "$DATA_DIR" "$DEPLOY_DIR" "$HELPER_DIR" /var/lib/herald-stacks /usr/local/lib/herald
+    ok "Removed $DATA_DIR, $HELPER_DIR, /usr/local/lib/herald and $DEPLOY_DIR"
+    if command -v nft >/dev/null 2>&1; then
+        nft delete table inet herald_egress 2>/dev/null || true
+    fi
     # Releases before pushes as herald trusted the bare repo system-wide.
     if command -v git >/dev/null 2>&1; then
         git config --system --fixed-value --unset-all safe.directory "$DATA_DIR/server.git" 2>/dev/null || true

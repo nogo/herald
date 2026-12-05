@@ -1,33 +1,55 @@
 # Security Model
 
-## Trust Boundaries
+Herald is split in two. The **daemon** runs as the `herald` user and faces the network: webhooks, git, deploy decisions. The **root helper** holds the secret store and does what needs root: it creates each stack's own user, installs its units, hands it its secrets and keeps its firewall. The daemon reaches the helper over a Unix socket and gets only what the helper's policy allows.
 
-Herald operates with three trust levels:
+Which runtime a stack uses decides how well it is isolated:
 
-### 1. The herald binary (highest trust)
+| Runtime | Runs as | A compromised stack reaches |
+|---|---|---|
+| `native` | a fresh `DynamicUser` per start, in a systemd sandbox | its own state directory and credentials, localhost and its `native.allow` addresses |
+| `quadlet` | its own user, `herald-<stack>`, rootless Podman | its own volumes and Podman secrets, the public internet, its `allow_private` addresses |
+| `compose` | the Docker daemon, as root | the containers and networks Docker gives it; **an escape is root** |
 
-Herald runs as a dedicated system user. What that user can reach depends on the server:
+## Trust boundaries
 
-- **With Docker** (any compose stack, or `server.proxy: docker`, the default), the herald user is in the `docker` group. **Docker socket access is equivalent to root** on the host: any process that can talk to the Docker socket can run privileged containers, mount the host filesystem, and escalate to full root. Herald mitigates this with systemd hardening (`NoNewPrivileges`, `ProtectSystem=strict`, `PrivateTmp`), but the Docker socket itself remains the primary attack surface.
-- **Without Docker** (only `runtime: quadlet` stacks and `server.proxy: quadlet`), the herald user is **not root-equivalent**. Stacks and Caddy run as rootless Podman containers in the herald user's own systemd manager, with no container socket mounted anywhere. A compromise reaches the herald user: its rootless containers, its files under the data dir and `services_dir`, and the secrets herald can decrypt. It does not reach root or other users' files, barring a kernel or Podman escape.
+### The root helper (highest trust)
 
-Herald calls Podman only through `systemd-run --user`, so herald.service keeps its hardening (`RestrictNamespaces`, read-only `/run/user`); the user manager runs Podman outside that sandbox.
+`herald helper serve`, started by `herald-helper.socket` and at boot. It holds:
 
-### 2. The server IaC repo (high trust)
+- the secret store, `/var/lib/herald/secrets.age` and its key (root, 0600; seal the key with `sudo herald helper seal-key`);
+- the stack users, their units in `/etc/containers/systemd/users/<uid>/`, native units in `/etc/systemd/system/herald-<stack>.service`, native binaries in `/usr/local/lib/herald/native/`, sealed native credentials in `/var/lib/herald/creds/`;
+- the egress firewall (nftables table `inet herald_egress`) and the pins.
 
-The server repo (`config.yml`, compose files, deploy scripts) has the same effective trust level as the herald binary. A compromised IaC repo can:
+It identifies each caller by the kernel (`SO_PEERCRED`): root, the herald user, or nobody. Its policy:
 
-- Execute arbitrary shell scripts via `update_script`
-- Mount arbitrary host paths via compose `override`
-- Run privileged containers via compose override
-- Run any Quadlet unit as the herald user, with any Podman option (`PodmanArgs=`, host-path `Volume=`), on a Quadlet stack
-- Access all secrets in the store
+| Operation | root | herald |
+|---|---|---|
+| read a `herald/*` secret (GitHub token, webhook secret, DNS token, ACME backup) | yes | yes |
+| read a stack's secret value | yes | **only if herald is in the `docker` group**, which is root-equivalent anyway; compose needs the values for `.env` files |
+| set or delete a secret | any | only `herald/*` |
+| list secret names, check which are missing | yes | yes |
+| deploy or stop a Quadlet or native stack | yes | yes, unless the stack is **pinned** |
+| pin or unpin a stack | yes | no |
 
-**Treat the IaC repo with the same security as root access to the server.** On a server without Docker it is the same as access to the herald user, which holds every secret.
+The helper builds every unit itself from fixed directives; the daemon supplies values only (unit file contents for Quadlet, checked fields for native), each checked for its exact form. It takes unit contents and binaries in the request, never a path to read, and writes only into root-owned directories, so no stack user and no daemon can point it at another file. Secret keys of a Quadlet or native stack must start with `<stack>/`: a deploy can never hand one stack another's secrets.
 
-Quadlet stacks are path stacks: their units come only from the IaC repo, so the app-repo host-access check below does not apply to them. Herald checks their file names, `[Install]` sections and Quadlet's own dry run, which catch mistakes, not malice.
+### The herald daemon (high trust)
 
-### 3. App repos (moderate trust)
+Runs `herald serve` as the `herald` user, hardened by systemd (`NoNewPrivileges`, `ProtectSystem=strict`, `PrivateTmp`, …).
+
+- **With Docker** (any compose stack, or `server.proxy: docker`), the herald user is in the `docker` group. **Docker socket access is equivalent to root**: a compromised daemon owns the server, whatever the helper refuses.
+- **Without Docker**, the herald user is **not root-equivalent**. A compromised daemon can read its own `herald/*` secrets, run the Quadlet Caddy, and ask the helper to deploy any unpinned stack, so it can run its own code as that stack's user and use that stack's secrets. It cannot read the store, read a stack's secret values directly, touch a pinned stack, or become root.
+
+### The server IaC repo (high trust)
+
+The server repo (`config.yml`, compose files, Quadlet files, deploy scripts) has the daemon's trust: it decides what runs. A compromised IaC repo can:
+
+- execute shell scripts via `update_script` (as herald), mount host paths via a compose `override` (as root, through Docker);
+- ship any Quadlet unit or native release for any unpinned stack; it runs as that stack's user, with that stack's secrets.
+
+**Treat the IaC repo with the same security as root access to a server with Docker, and as access to every unpinned stack on one without.** Pin the stacks that must not change without you: `sudo herald helper pin <stack>`; then only `sudo herald deploy <stack>` deploys them.
+
+### App repos (moderate trust)
 
 App repos contain Dockerfiles and application code. Herald clones and builds them. Mitigations:
 
@@ -39,55 +61,50 @@ A compromised app repo can run arbitrary code **inside its container** but canno
 
 **Not covered:** the check lists what it refuses, so a compose key it does not know passes. An app's compose file can also set Caddy labels that claim another domain, and publish ports on every host interface. Treat push access to an app repo as access to the server's public ports and domains.
 
-## Credential Handling
+### Stacks
+
+- **Native stacks** run with `DynamicUser=yes`, `ProtectSystem=strict`, `ProtectHome`, `PrivateTmp`, `PrivateDevices`, no capabilities, `SystemCallFilter=@system-service`, `MemoryDenyWriteExecute`, and `IPAddressDeny=any` with `IPAddressAllow=localhost` plus `native.allow`. Their secrets are sealed with `systemd-creds` for this machine and decrypted by systemd into the service's private credentials directory at start. The binary must match the SHA-256 in `config.yml`.
+- **Quadlet stacks** run rootless under their own user; root inside a container is that user, not herald. Their Podman secrets live in that user's store (base64, not encrypted, readable by that user only). The egress firewall drops their traffic to private, CGNAT and link-local ranges (the LAN, NetBird) except `allow_private` and the host's DNS servers. A container escape reaches that one stack's user, barring a kernel or Podman escape.
+- **Compose stacks** run under Docker as before: an escape from a container is root on the host.
+
+### Threats, by attacker
+
+| Attacker | Reaches |
+|---|---|
+| Internet | the status page, `/health`, `/webhook` (signed), the stacks' public ports |
+| Webhook forger without the secret | nothing: signatures are checked, failures rate limited |
+| Replayer of a captured webhook | nothing: a signed body seen among the last 1024 is ignored |
+| App-repo pusher | code in that stack's containers; the compose check refuses host access |
+| Compromised native or Quadlet stack | that stack's own data and secrets |
+| Container escape, Quadlet | that stack's user |
+| Container escape, compose | root |
+| Compromised daemon, server without Docker | every unpinned stack, through deploys; not the store, not root |
+| Compromised daemon or IaC repo, server with Docker | root |
+
+## Credential handling
 
 ### GitHub tokens
 
 - **Never embedded in git URLs** — passed via git credential helper environment variables, invisible in `ps`, `/proc`, and `.git/config`
-- **Never in systemd unit files** — stored in `/etc/herald/environment` (0600) or the encrypted secrets store
+- **Never in systemd unit files** — stored in the secret store (`herald/github_token`)
 - **Never logged** — log messages contain key names only, never values
-- **Stored encrypted at rest** with age encryption in `secrets.age`
 
-### Secrets store
+### Secret store
 
-- Encrypted with [age](https://age-encryption.org/) (X25519 + ChaCha20-Poly1305)
-- Master key at `/etc/herald/age.key` (0600, owned by herald user)
-- Secrets file at `/etc/herald/secrets.age` (0600)
-- Atomic writes with file locking prevent corruption
-- **Back up `age.key`** — if lost, all secrets are unrecoverable
+- Encrypted with [age](https://age-encryption.org/) (X25519 + ChaCha20-Poly1305), in `/var/lib/herald/secrets.age`, held by the root helper
+- Master key `/var/lib/herald/age.key` (root, 0600). `sudo herald helper seal-key` encrypts it with `systemd-creds` into `age.key.cred`, bound to this machine (TPM2 where present). A disk image or backup then cannot decrypt the store. Back the plaintext key up offline first, then delete it: lose the machine without that backup, and every secret is gone.
+- Set and read stack secrets as root: `sudo herald secret set <stack>/<key>`. The herald user may set only `herald/*`.
+- A server set up before the helper kept the store in `/etc/herald`, readable by the herald user. `install.sh` moves it into the helper (`sudo herald helper migrate`) and parks the old files in a root-only `/var/lib/herald/retired-<time>/`; back them up and delete them.
 
-### Sealed master key
+### Where values live in plain form
 
-`herald secret seal-key`, run as the herald user, encrypts `age.key` with `systemd-creds` into `age.key.cred` (systemd 256 or later). Herald then reads only the sealed key, and a failing decrypt is an error, never a fallback to the plaintext.
+| Runtime | Where | Readable by |
+|---|---|---|
+| compose | `<services_dir>/<stack>/.env` and secret files (0600) | herald, and root through Docker |
+| quadlet | Podman secrets in `/var/lib/herald-stacks/<stack>/.local/share/containers/storage/secrets/` (base64) | that stack's user |
+| native | the service's private credentials directory, only while it runs | that service |
 
-- **Protects:** the data dir at rest. A disk image, a backup or a copy on another machine cannot decrypt `secrets.age`, because the credential is bound to this machine (TPM2 where present, else the host key) and to the herald user.
-- **Does not protect:** a running server. Whoever runs code as the herald user can still decrypt the key, as herald itself does.
-- **The offline backup is mandatory.** Herald never deletes `age.key`; back it up offline, then delete it (`shred -u`). Lose the machine or its TPM without that backup, and every secret is gone.
-
-### File permissions
-
-| File | Mode | Contains |
-|------|------|----------|
-| `/etc/herald/age.key` | 0600 | Master encryption key |
-| `/etc/herald/age.key.cred` | 0600 | Master key sealed with systemd-creds |
-| `/etc/herald/secrets.age` | 0600 | Encrypted secrets |
-| `/etc/herald/environment` | 0600 | Systemd env vars |
-| `.env` files per app | 0600 | Resolved secrets for containers |
-| Docker secret files | 0600 | Individual secret values |
-| Compose overrides | 0644 | Caddy labels, network config (no secrets) |
-
-**Deploy directories hold cleartext secrets.** To run containers, herald writes
-resolved secret values to per-stack `.env` and Docker secret files (mode 0600)
-under `services_dir`. These are unencrypted on disk. Protect `services_dir` and
-**exclude it from backups**, or encrypt those backups — anyone who can read a
-deploy directory can read that stack's secrets.
-
-**Podman secrets are not encrypted either.** A Quadlet stack's secrets, and the
-Hetzner token of the Quadlet Caddy, are stored as Podman secrets with Podman's
-default file driver, which keeps the values base64-encoded, not encrypted, under
-the herald user's `~/.local/share/containers/storage/secrets/`. Treat that
-directory like a deploy directory: protect it and keep it out of backups. Herald
-delivers each value on stdin, never on a command line.
+Exclude `services_dir` and `/var/lib/herald-stacks` from backups, or encrypt those backups. Values always travel on stdin, never on a command line.
 
 ## Network Security
 
@@ -95,6 +112,7 @@ delivers each value on stdin, never on a command line.
 
 - **HMAC-SHA256 signature verification** on every request (constant-time comparison via `hmac.Equal`)
 - **10 MB body size limit** prevents memory exhaustion
+- **Replays are ignored**: a signed body among the last 1024 seen is answered "duplicate" and deploys nothing. A redelivery from GitHub's settings page is a replay too; push again instead
 - **Failed signatures are rate limited** per client IP: 30/minute with burst of 10. Valid signatures are never limited, so an unsigned flood through Caddy (which every request shares as its client IP) cannot lock GitHub out
 - Payload repo names are matched against config (case-insensitive) — unknown repos are ignored
 - Webhook payloads cannot trigger arbitrary commands; only configured apps/stacks are deployable
@@ -126,11 +144,10 @@ delivers each value on stdin, never on a command line.
 
 ## Recommendations
 
-1. **Run herald as a dedicated user**, not root. The `herald` user should only be in the `docker` group, and only on a server that runs Docker.
-2. **Back up `/etc/herald/age.key`** to a password manager or offline storage.
-3. **Use `herald auth login`** instead of `--github-token` flags (CLI args are visible in process listings).
-4. **Use stdin for secrets**: `echo "value" | herald secret set key` instead of `herald secret set key value`.
-5. **Review IaC repo changes** — they have root-equivalent trust. Use branch protection and PR reviews.
-6. **Keep the herald binary updated** — security fixes are applied via new releases.
-7. **Prefer a server without Docker** where its stacks allow it: `runtime: quadlet` on every stack and `server.proxy: quadlet` remove the root-equivalent Docker socket from the herald user.
-8. **Seal the master key** with `herald secret seal-key`, after an offline backup of `age.key`.
+1. **Prefer native and Quadlet stacks** to compose, and a server without Docker (`server.proxy: quadlet`): then no stack and no daemon compromise is root.
+2. **Pin high-value stacks**: `sudo herald helper pin <stack>`.
+3. **Seal the helper's key** with `sudo herald helper seal-key`, after an offline backup of `/var/lib/herald/age.key`.
+4. **Use `herald auth login`** instead of `--github-token` flags (CLI args are visible in process listings).
+5. **Use stdin for secrets**: `echo "value" | sudo herald secret set key`, or the hidden prompt.
+6. **Review IaC repo changes**; use branch protection. Push to a bare repo only with a key restricted to `git-shell` as the herald user (`install.sh` sets that up).
+7. **Keep herald updated**: `install.sh` again; it repeats every setup step.
