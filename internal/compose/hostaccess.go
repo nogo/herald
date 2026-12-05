@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -51,6 +52,11 @@ type hostService struct {
 	EnvFile []struct {
 		Path string `json:"path"`
 	} `json:"env_file"`
+	Ports []struct {
+		HostIP    string `json:"host_ip"`
+		Target    int    `json:"target"`
+		Published string `json:"published"`
+	} `json:"ports"`
 	Build *hostBuild `json:"build"`
 }
 
@@ -186,6 +192,14 @@ func (c *hostCheck) service(name string, svc hostService, services map[string]ho
 	}
 	for _, f := range svc.EnvFile {
 		c.path(at+"env_file", f.Path)
+	}
+	// A published port without a loopback address listens on every
+	// interface, past Caddy and anything it enforces (basic_auth, TLS). A
+	// port without a host side ("5000") is published too, on a random port.
+	for _, port := range svc.Ports {
+		if ip, err := netip.ParseAddr(port.HostIP); err != nil || !ip.IsLoopback() {
+			c.add(at+"port %d published on all interfaces; Caddy reaches the container without it, or bind it to 127.0.0.1", port.Target)
+		}
 	}
 	if svc.Build != nil {
 		c.build(at, *svc.Build)

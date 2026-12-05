@@ -54,12 +54,12 @@ The server repo (`config.yml`, compose files, Quadlet files, deploy scripts) has
 App repos contain Dockerfiles and application code. Herald clones and builds them. Mitigations:
 
 - **Git hooks are disabled** (`core.hooksPath=/dev/null`) on all clone/fetch operations, preventing code execution during git operations
-- **Host access is refused.** Before `compose up`, herald renders the app's compose file with `docker compose config` and refuses the deploy if it reaches the host or another stack: `privileged`, `cap_add`, `devices`, `use_api_socket`, any `security_opt` but `no-new-privileges`, host or foreign `network_mode`/`pid`/`ipc`/`uts`/`userns_mode`/`cgroup`, `volumes_from` another project's container, a privileged `post_start`/`pre_stop` hook, a build with host network, `ssh`, `entitlements` or `privileged`, an external or foreign-named volume or network, or a bind mount, `env_file`, build context, dockerfile, volume device, secret or config file outside the repo (symlinks resolved). This covers production deploys of repo stacks and every preview. Path stacks live in the IaC repo and are not checked.
+- **Host access is refused.** Before `compose up`, herald renders the app's compose file with `docker compose config` and refuses the deploy if it reaches the host or another stack: `privileged`, `cap_add`, `devices`, `use_api_socket`, any `security_opt` but `no-new-privileges`, host or foreign `network_mode`/`pid`/`ipc`/`uts`/`userns_mode`/`cgroup`, `volumes_from` another project's container, a published port not bound to `127.0.0.1` or `::1` (it would bypass Caddy), a privileged `post_start`/`pre_stop` hook, a build with host network, `ssh`, `entitlements` or `privileged`, an external or foreign-named volume or network, or a bind mount, `env_file`, build context, dockerfile, volume device, secret or config file outside the repo (symlinks resolved). This covers production deploys of repo stacks and every preview. Path stacks live in the IaC repo and are not checked.
 - **Host access is granted only in the IaC repo**, through the stack's `override` in `config.yml`. The check runs on the app's file alone, so the override is not refused.
 
 A compromised app repo can run arbitrary code **inside its container** but cannot reach the host through its compose file (assuming no Docker vulnerabilities).
 
-**Not covered:** the check lists what it refuses, so a compose key it does not know passes. An app's compose file can also set Caddy labels that claim another domain, and publish ports on every host interface. Treat push access to an app repo as access to the server's public ports and domains.
+**Not covered:** the check lists what it refuses, so a compose key it does not know passes. An app's compose file can also set Caddy labels that claim another domain. Treat push access to an app repo as access to the server's domains.
 
 ### Stacks
 

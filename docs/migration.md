@@ -34,6 +34,8 @@ When Docker is no longer needed, uninstall it and run the installer again: the u
 
 **Quadlet stacks run as their own user**, `herald-<stack>`, behind an egress firewall, and their secret keys must start with `<stack>/`. **Native stacks** are new: see [runtime: native](config.md#runtime-native--a-released-binary-as-a-sandboxed-service).
 
+**App repo compose files may not publish ports on all interfaces.** `ports: ["3000:3000"]`, `"0.0.0.0:…"` and a bare `"3000"` are refused: they let anyone reach the app past Caddy and whatever it enforces, such as `basic_auth`. Caddy reaches the container over the `caddy` network without them. Replace them with `expose: ["3000"]`, or bind to `127.0.0.1:` for local access. A stack's `override` may still publish ports.
+
 **Webhook replays are ignored**: a signed body seen among the last 1024 deploys nothing. A manual redelivery from GitHub's settings page counts as a replay; push again instead.
 
 **Pushes to a bare server repo go as the herald user.** The hooks belong to herald; a push as the operator ran them as the operator, so a compromised herald user could take the operator over on the next push. The installer now lets the operator's SSH keys push as herald through `git-shell`, and removes the system-wide `safe.directory` entry that let other users push. A push as any other user, root included, now fails with git's "dubious ownership" error.
