@@ -2,7 +2,7 @@
 
 Your repo. Your server. Herald in between.
 
-Herald is a single-binary deployment daemon for one server. It reacts to GitHub webhooks or a `git push` to the server, deploys stacks as Docker Compose projects or rootless Podman Quadlet units, wires Caddy TLS, resolves encrypted secrets, and keeps the server reproducible from a git repo.
+Herald is a single-binary deployment daemon for one server. It reacts to GitHub webhooks or a `git push` to the server, deploys stacks as Docker Compose projects or Podman Quadlet units, wires Caddy TLS, resolves encrypted secrets, and keeps the server reproducible from a git repo.
 
 No database. No control panel. No SSH deploy scripts.
 
@@ -32,7 +32,7 @@ git clone https://github.com/nogo/herald.git && cd herald && make
 
 ## Setup
 
-Docker is optional: compose stacks need it, Quadlet stacks (`runtime: quadlet`) run on rootless Podman alone. A server without Docker sets `server.proxy: quadlet`, so Caddy runs as a rootless Quadlet unit too. `herald init` without a repo suggests that setting when Docker is missing.
+Docker is optional: compose stacks need it, Quadlet stacks (`runtime: quadlet`) run on Podman alone. A server without Docker sets `server.proxy: quadlet`, so Caddy runs as a rootless Quadlet unit too. `herald init` without a repo suggests that setting when Docker is missing.
 
 ```sh
 # 1. Install the binary, create the herald user, and install the systemd unit (root)
@@ -118,7 +118,7 @@ stacks:
 
   mail:
     path: stacks/mail                # .container / .volume Quadlet files
-    runtime: quadlet                 # rootless Podman under systemd
+    runtime: quadlet                 # Podman under systemd, as the stack's own user
     secrets:
       - key: mail/admin_password
         target: admin_password       # podman secret "mail.admin_password"
@@ -276,7 +276,7 @@ doco-cd does more: GitLab, Gitea and other forges, Docker Swarm, several hosts, 
 Herald covers the whole path from push to a live HTTPS URL, from one `config.yml`:
 
 - **Routing and TLS.** A domain is one line; Caddy gets the certificate. doco-cd leaves the reverse proxy to you.
-- **Docker or rootless Podman.** A stack can run as Podman Quadlet units under systemd, ordered on host units such as a mount. A server without Docker runs Caddy as a rootless Quadlet unit too.
+- **Docker or Podman.** A stack can run as Podman Quadlet units under systemd, ordered on host units such as a mount. A server without Docker runs Caddy as a rootless Quadlet unit too.
 - **Generated secrets.** `generate:` creates a password on first deploy and keeps it age-encrypted on the server. Nobody types or sees it.
 - **Preview environments.** Each branch gets a subdomain, with no secrets and no previews from forks.
 - **Webhooks registered for you.** Herald creates and prunes them through the GitHub API.
@@ -319,8 +319,7 @@ If you already run your own proxy and certificates and want more forges or hosts
   creds/<stack>/              native stacks' credentials, sealed for this machine
   egress.json, pinned         firewall exceptions, pinned stacks
 
-/var/lib/herald-stacks/<stack>/  home of a Quadlet stack's user: its images and volumes
-/etc/containers/systemd/users/<uid>/   a Quadlet stack's units, root-owned
+/etc/containers/systemd/herald/<stack>/   a Quadlet stack's units, root-owned
 /etc/systemd/system/herald-<stack>.service   a native stack's service
 /usr/local/lib/herald/native/<stack>/  a native stack's binaries
 /run/herald/helper.sock       the helper's socket (root and herald)

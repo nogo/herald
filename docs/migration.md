@@ -2,17 +2,17 @@
 
 ## Moving a server to Podman
 
-A server can move to rootless Podman one stack at a time. Compose, Quadlet and native stacks run side by side until the last compose stack is gone. Repo stacks and previews run on compose only, so a server that needs them keeps Docker; a single-binary app can move to `runtime: native` instead.
+A server can move to Podman one stack at a time. Compose, Quadlet and native stacks run side by side until the last compose stack is gone. Repo stacks and previews run on compose only, so a server that needs them keeps Docker; a single-binary app can move to `runtime: native` instead.
 
 ### Prepare the server
 
-1. Install Podman (4.6 or later) and nftables, then run the installer again. With Podman present it adds subuid/subgid ranges for the `herald` user (for the Quadlet Caddy), enables linger, and lowers `net.ipv4.ip_unprivileged_port_start` to 80 when it is higher. Each Quadlet stack gets its own user on its first deploy.
+1. Install Podman (5 or later) and nftables, then run the installer again. With Podman present it adds subuid/subgid ranges for the `herald` user (for the Quadlet Caddy), enables linger, and lowers `net.ipv4.ip_unprivileged_port_start` to 80 when it is higher. Each Quadlet stack gets its own system user on its first deploy. Quadlet stacks run under rootful Podman and need no user namespaces; only the Quadlet Caddy does.
 2. `sudo -iu herald herald doctor` checks Podman and linger.
 
 ### Move a stack
 
 1. Write the stack's Quadlet files into its `path:` directory: `<stack>.container`, `<stack>-*.volume`, and so on, each `.container` with `[Install] WantedBy=default.target`. See [runtime: quadlet](config.md#runtime-quadlet--stacks-as-podman-units).
-2. Deploy the stack once with no data to create its user `herald-<stack>`, then copy the data from its Docker volumes or bind mounts to where the Quadlet units expect it. Files inside a rootless container belong to that user's subordinate IDs: set their owner as that user, `sudo systemd-run --machine=herald-<stack>@.host --user --wait --pipe podman unshare chown -R <uid>:<gid> <path>`. A bind mount must be a path that user can read; `/etc/herald` is not. Test on a copy and keep a backup.
+2. Deploy the stack once with no data to create its user `herald-<stack>`, then copy the data from its Docker volumes or bind mounts to where the Quadlet units expect it, and give it to that user: `sudo chown -R herald-<stack>: /srv/<stack>/data`. Every container runs with that user's uid, whatever user the image names. The directories above a bind mount must belong to root and not be group- or world-writable. Test on a copy and keep a backup.
 3. Run `herald down <stack>` while `config.yml` still describes the compose stack. After the next step, `herald down` acts on the Quadlet units instead.
 4. In `config.yml`, add `runtime: quadlet`, drop `type:` from the stack's secrets (the `.container` file's `Secret=` lines pick env or mount), make sure every secret key starts with `<stack>/`, drop compose-only keys, give a stack with a domain an `upstream:`, and list in `allow_private` any LAN or VPN address it must reach. Push, then `herald deploy <stack>`.
 
@@ -23,6 +23,15 @@ Once no compose stack remains, set `server.proxy: quadlet` and push. The next ma
 The Quadlet Caddy starts with an empty certificate store. The maintenance pass restores the ACME account from its backup in the secrets store, so the account stays the same, but Caddy issues every certificate again. On a server with many domains, mind the Let's Encrypt rate limits. Setting `server.proxy` back to `docker` starts the old container with its certificates.
 
 When Docker is no longer needed, uninstall it and run the installer again: the unit then drops `docker.service` and the Docker socket.
+
+## 5.0 to 5.1
+
+**Quadlet stacks run under rootful Podman.** 5.0 ran them rootless in each stack user's own systemd manager, which needs unprivileged user namespaces; hardened servers turn those off. Now root's Podman runs them as the stack user's uid and gid, with no capabilities and no user namespace. The helper accepts only checked keys: see [runtime: quadlet](config.md#runtime-quadlet--stacks-as-podman-units). For a stack deployed under 5.0:
+
+1. Stop it as its user before the upgrade: `sudo systemctl --user -M herald-<stack>@ stop <stack>.service`, then `sudo rm -r /etc/containers/systemd/users/<uid>`.
+2. Fix its files: every `.container` needs `Network=` (its own `.network` or `none`); drop `.pod`, `.build` and `.image` files, `UserNS=` and `User=`; bind-mount sources must belong to the stack user.
+3. Move volumes out of `/var/lib/herald-stacks/<stack>/` if they hold data, then `herald deploy <stack>`. The helper stores the secrets again in root's Podman store.
+4. When the stack runs, remove the user's old setup: `sudo loginctl disable-linger herald-<stack>`, its lines in `/etc/subuid` and `/etc/subgid`, and `/var/lib/herald-stacks/<stack>`.
 
 ## 4.1 to 5.0
 

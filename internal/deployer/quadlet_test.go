@@ -62,7 +62,7 @@ exit 0
 	t.Cleanup(func() { quadletGenerators = saved })
 
 	e.src = filepath.Join(e.dataDir, "repo", "stacks", "mail")
-	e.writeUnit(t, "mail.container", "[Container]\nImage=docker.io/stalwartlabs/stalwart:latest\nSecret=mail.admin,type=env,target=ADMIN\n\n[Install]\nWantedBy=default.target\n")
+	e.writeUnit(t, "mail.container", "[Container]\nImage=docker.io/stalwartlabs/stalwart:latest\nSecret=mail.admin,type=env,target=ADMIN\nNetwork=mail.network\n\n[Install]\nWantedBy=default.target\n")
 	e.writeUnit(t, "mail.network", "[Network]\n")
 	e.writeUnit(t, "README.md", "not a unit\n")
 	if err := e.store.Set("mail/admin", "s3cr3t"); err != nil {
@@ -99,7 +99,7 @@ func TestDeploy_QuadletStack(t *testing.T) {
 	}
 
 	stage := filepath.Join(e.servicesDir, "mail", "quadlet")
-	if got := readFile(t, e.callLog); !strings.Contains(got, "generator -user -dryrun dirs="+stage) {
+	if got := readFile(t, e.callLog); !strings.Contains(got, "generator -dryrun dirs="+stage) {
 		t.Errorf("dry run over the stage missing: %q", got)
 	}
 	if len(e.runtime.applied) != 1 {
@@ -149,6 +149,12 @@ func TestDeploy_QuadletRejectedNeverReachesHelper(t *testing.T) {
 		{"ServiceName", func(t *testing.T, e *quadletEnv) {
 			e.writeUnit(t, "mail-db.container", "[Container]\nImage=x\nServiceName=db\n[Install]\nWantedBy=default.target\n")
 		}, "ServiceName= is not supported"},
+		{"pod file", func(t *testing.T, e *quadletEnv) {
+			e.writeUnit(t, "mail.pod", "[Pod]\n")
+		}, "takes .container, .network and .volume files only"},
+		{"helper's unit check", func(t *testing.T, e *quadletEnv) {
+			e.writeUnit(t, "mail-db.container", "[Container]\nImage=x\nNetwork=mail.network\nVolume=/srv/db:/data:U\n[Install]\nWantedBy=default.target\n")
+		}, `option "U" is not allowed`},
 		{"generator failure", func(t *testing.T, e *quadletEnv) {
 			t.Setenv("HERALD_TEST_GEN_FAIL", "1")
 		}, "unsupported key 'BogusKey'"},

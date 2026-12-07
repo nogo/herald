@@ -7,7 +7,7 @@ Which runtime a stack uses decides how well it is isolated:
 | Runtime | Runs as | A compromised stack reaches |
 |---|---|---|
 | `native` | a fresh `DynamicUser` per start, in a systemd sandbox | its own state directory and credentials, localhost and its `native.allow` addresses |
-| `quadlet` | its own user, `herald-<stack>`, rootless Podman | its own volumes and Podman secrets, the public internet, its `allow_private` addresses |
+| `quadlet` | its own user, `herald-<stack>`, under rootful Podman without capabilities or user namespace | its own volumes and Podman secrets, the public internet, its `allow_private` addresses |
 | `compose` | the Docker daemon, as root | the containers and networks Docker gives it; **an escape is root** |
 
 ## Trust boundaries
@@ -17,7 +17,7 @@ Which runtime a stack uses decides how well it is isolated:
 `herald helper serve`, started by `herald-helper.socket` and at boot. It holds:
 
 - the secret store, `/var/lib/herald/secrets.age` and its key (root, 0600; seal the key with `sudo herald helper seal-key`);
-- the stack users, their units in `/etc/containers/systemd/users/<uid>/`, native units in `/etc/systemd/system/herald-<stack>.service`, native binaries in `/usr/local/lib/herald/native/`, sealed native credentials in `/var/lib/herald/creds/`;
+- the stack users, Quadlet units in `/etc/containers/systemd/herald/<stack>/`, Podman secrets in root's Podman store, native units in `/etc/systemd/system/herald-<stack>.service`, native binaries in `/usr/local/lib/herald/native/`, sealed native credentials in `/var/lib/herald/creds/`;
 - the egress firewall (nftables table `inet herald_egress`) and the pins.
 
 It identifies each caller by the kernel (`SO_PEERCRED`): root, the herald user, or nobody. Its policy:
@@ -31,7 +31,7 @@ It identifies each caller by the kernel (`SO_PEERCRED`): root, the herald user, 
 | deploy or stop a Quadlet or native stack | yes | yes, unless the stack is **pinned** |
 | pin or unpin a stack | yes | no |
 
-The helper builds every unit itself from fixed directives; the daemon supplies values only (unit file contents for Quadlet, checked fields for native), each checked for its exact form. It takes unit contents and binaries in the request, never a path to read, and writes only into root-owned directories, so no stack user and no daemon can point it at another file. Secret keys of a Quadlet or native stack must start with `<stack>/`: a deploy can never hand one stack another's secrets.
+The helper builds every unit itself; the daemon supplies values only. For native stacks those are checked fields. For Quadlet stacks they are unit file contents, which rootful Podman would run as root: the helper parses each, refuses every key outside a fixed list, checks the values that reach the host or another stack (networks, volumes, host paths, published ports, secrets, dependencies, unit names), and installs its own rendering with the confining keys added. It takes unit contents and binaries in the request, never a path to read, and writes only into root-owned directories, so no stack user and no daemon can point it at another file. Secret keys of a Quadlet or native stack must start with `<stack>/`: a deploy can never hand one stack another's secrets.
 
 ### The herald daemon (high trust)
 
@@ -64,8 +64,8 @@ A compromised app repo can run arbitrary code **inside its container** but canno
 ### Stacks
 
 - **Native stacks** run with `DynamicUser=yes`, `ProtectSystem=strict`, `ProtectHome`, `PrivateTmp`, `PrivateDevices`, no capabilities, `SystemCallFilter=@system-service`, `MemoryDenyWriteExecute`, and `IPAddressDeny=any` with `IPAddressAllow=localhost` plus `native.allow`. Their secrets are sealed with `systemd-creds` for this machine and decrypted by systemd into the service's private credentials directory at start. The binary must match the SHA-256 in `config.yml`.
-- **Quadlet stacks** run rootless under their own user; root inside a container is that user, not herald. Their Podman secrets live in that user's store (base64, not encrypted, readable by that user only). The egress firewall drops their traffic to private, CGNAT and link-local ranges (the LAN, NetBird) except `allow_private` and the host's DNS servers. A container escape reaches that one stack's user, barring a kernel or Podman escape.
-- **Limits**: every native service and every Quadlet stack user is capped at 2 GB of memory, no swap and 1024 tasks unless `limits` says otherwise, so one stack cannot take all memory or processes. Disk and CPU are not capped; compose stacks set their own limits; the caps of all stacks together may exceed the server's memory.
+- **Quadlet stacks** run under rootful Podman as their own user: `User=` and `Group=` are the stack user's, `DropCapability=all`, `NoNewPrivileges=true`, `UserNS=host`, and `RestrictNamespaces=~user` on the service. There is no root inside the container. Rootful Podman needs no user namespaces, so the host may keep them off: they are kernel attack surface, and the stack's processes cannot create one either. Each stack has its own bridge networks; the shared default network, host networking and other stacks' networks, volumes and secrets are refused. Their Podman secrets live in root's Podman store (base64, not encrypted, root only) and are mounted into the stack's own containers. The egress firewall matches the stack's bridges and drops traffic to private, CGNAT and link-local ranges (the LAN, NetBird, the host's private addresses) except `allow_private`, the host's DNS servers and the network's own resolver. A container escape reaches that one stack's user, barring a kernel, Podman or helper-check escape.
+- **Limits**: every native service and every Quadlet stack's slice is capped at 2 GB of memory, no swap and 1024 tasks unless `limits` says otherwise, so one stack cannot take all memory or processes. Disk and CPU are not capped; compose stacks set their own limits; the caps of all stacks together may exceed the server's memory.
 - **Compose stacks** run under Docker as before: an escape from a container is root on the host.
 
 ### Threats, by attacker
@@ -102,7 +102,7 @@ A compromised app repo can run arbitrary code **inside its container** but canno
 | Runtime | Where | Readable by |
 |---|---|---|
 | compose | `<services_dir>/<stack>/.env` and secret files (0600) | herald, and root through Docker |
-| quadlet | Podman secrets in `/var/lib/herald-stacks/<stack>/.local/share/containers/storage/secrets/` (base64) | that stack's user |
+| quadlet | Podman secrets in `/var/lib/containers/storage/secrets/` (base64), mounted into the stack's containers | root, and that stack's containers |
 | native | the service's private credentials directory, only while it runs | that service |
 
 Exclude `services_dir` and `/var/lib/herald-stacks` from backups, or encrypt those backups. Values always travel on stdin, never on a command line.

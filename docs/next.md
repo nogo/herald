@@ -22,6 +22,9 @@ The maintenance pass behind `herald sync`, daemon startup and server-repo pushes
 - **Approval for pinned stacks.** A pinned stack refuses daemon deploys; `sudo herald deploy` is the way in. Showing the pending unit diff for approval would make that routine.
 - **Deploy the pushed commit.** Deploys fetch the branch head. Replays are ignored, and the head is what GitHub holds, so pinning the payload's SHA adds little until deploys need exact reproducibility.
 - **Quadlet repo stacks and previews.** Only path stacks can run on Podman. App repos would ship Quadlet files and a `.build` unit; previews could use template units (`app@.container`). Not verified that `.network` and `.volume` units support templates.
+- **Pods, builds and images in rootful Quadlet stacks.** The helper refuses `.pod`, `.build` and `.image`. A rootful `.build` runs its steps as root, so it would need a build as the stack user (or in a VM); `.pod` and `.image` only need their keys checked.
+- **Rootful Quadlet Caddy.** `server.proxy: quadlet` still runs Caddy rootless in the herald user's manager, which needs user namespaces. Running it under root's Podman like the stacks would let a hardened server drop Docker.
+- **gVisor for third-party images.** `runsc` as the OCI runtime of Quadlet stacks would answer their system calls in user space, so the host kernel sees far fewer. Costs speed and a dependency.
 - **`herald destroy <stack>`** (down plus removing the deploy dir, volumes opt-in) is the fix command an orphan report wants. Manual only, never run by the daemon. Deferred until teardown semantics are designed.
 
 ## Rules for automated maintenance

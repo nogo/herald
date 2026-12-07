@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
-	"os/user"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -19,13 +18,13 @@ import (
 	"github.com/nogo/herald/internal/ui"
 )
 
-// A Quadlet stack runs as rootless Podman containers under its own system
-// user, herald-<stack>, in that user's systemd manager. The daemon checks the
-// stack's Quadlet files and runs Quadlet's dry run over a staged copy; the
-// root helper does everything that needs another user: it creates the user,
-// installs the units root-owned, stores the stack's secrets as that user's
-// Podman secrets and restarts the services. A container escape therefore
-// reaches one stack, not the herald user or the others.
+// A Quadlet stack runs under rootful Podman without a user namespace: its
+// containers run as the stack's own system user, herald-<stack>, with no
+// capabilities. The daemon checks the stack's Quadlet files and runs
+// Quadlet's dry run over a staged copy; the root helper checks every unit
+// again, renders it with the keys that confine it, creates the user, stores
+// the stack's secrets and restarts the system services. A container escape
+// therefore reaches one stack's user, not root, the herald user or the others.
 
 // QuadletRuntime is the helper's part of a Quadlet deploy. *helper.Client
 // implements it.
@@ -37,7 +36,7 @@ type QuadletRuntime interface {
 // quadletGenerators are the places distributions install the Quadlet
 // generator, tried in order. The dry-run check uses the first that exists.
 var quadletGenerators = []string{
-	"/usr/lib/systemd/user-generators/podman-user-generator",
+	"/usr/lib/systemd/system-generators/podman-system-generator",
 	"/usr/libexec/podman/quadlet",
 	"/usr/lib/podman/quadlet",
 }
@@ -60,6 +59,10 @@ var serviceSuffix = map[string]string{
 	".volume":    "-volume.service",
 }
 
+// rootfulExt are the Quadlet file types the helper installs. A rootful
+// .build runs its steps as root; pods and images are not checked yet.
+var rootfulExt = []string{".container", ".network", ".volume"}
+
 func (u quadletUnit) service() string { return u.name + serviceSuffix[u.ext] }
 
 // main reports whether the unit is something herald starts and stops: a
@@ -69,16 +72,12 @@ func (u quadletUnit) main() bool {
 }
 
 // QuadletServices lists the systemd services of a stack's installed Quadlet
-// units (from .container and .pod files), sorted. The helper installs them
-// world-readable under /etc/containers/systemd/users/<uid>, so the daemon
+// units (from .container files), sorted. The helper installs them
+// world-readable under /etc/containers/systemd/herald/<stack>, so the daemon
 // reads them without asking. It returns nil and no error when the stack's
-// user or units do not exist.
+// units do not exist.
 func QuadletServices(stackName string) ([]string, error) {
-	u, err := user.Lookup(helper.StackUser(stackName))
-	if err != nil {
-		return nil, nil
-	}
-	units, err := listQuadletUnits(filepath.Join(helper.DefaultQuadletUsersDir, u.Uid))
+	units, err := listQuadletUnits(filepath.Join(helper.DefaultQuadletDir, stackName))
 	if err != nil {
 		return nil, err
 	}
@@ -127,10 +126,13 @@ func checkQuadletFiles(dir, stackName string) ([]quadletUnit, error) {
 		return nil, err
 	}
 	if len(units) == 0 {
-		return nil, fmt.Errorf("no Quadlet files (.container, .pod, .network, .volume, .build, .image) in %s", dir)
+		return nil, fmt.Errorf("no Quadlet files (.container, .network, .volume) in %s", dir)
 	}
 	services := map[string]string{}
 	for _, u := range units {
+		if !slices.Contains(rootfulExt, u.ext) {
+			return nil, fmt.Errorf("%s: herald runs Quadlet stacks under rootful Podman and takes .container, .network and .volume files only", u.file)
+		}
 		if u.name != stackName && !strings.HasPrefix(u.name, stackName+"-") {
 			return nil, fmt.Errorf("%s: name it %s%s or %s-<name>%s, so its service cannot collide with another stack's", u.file, stackName, u.ext, stackName, u.ext)
 		}
@@ -219,7 +221,7 @@ func stageQuadlet(ctx context.Context, logger *slog.Logger, inst Instance, units
 		logger.Warn("quadlet generator not found; skipping dry-run", "tried", quadletGenerators)
 		return nil
 	}
-	cmd := exec.CommandContext(ctx, gen, "-user", "-dryrun")
+	cmd := exec.CommandContext(ctx, gen, "-dryrun")
 	cmd.Env = append(os.Environ(), "QUADLET_UNIT_DIRS="+stage)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
@@ -266,8 +268,10 @@ func (d *Deployer) upQuadlet(ctx context.Context, u ui.UI, stackName string, sta
 		if err := stageQuadlet(ctx, d.Logger, inst, checked); err != nil {
 			return err
 		}
-		units, err = readUnits(inst.QuadletStageDir(), checked)
-		return err
+		if units, err = readUnits(inst.QuadletStageDir(), checked); err != nil {
+			return err
+		}
+		return helper.CheckQuadlet(stackName, units)
 	}); err != nil {
 		return err
 	}
@@ -280,7 +284,7 @@ func (d *Deployer) upQuadlet(ctx context.Context, u ui.UI, stackName string, sta
 // volumes and Podman secrets stay: they hold data a redeploy needs.
 func (d *Deployer) downQuadlet(ctx context.Context, u ui.UI, stackName string, removeVolumes bool) error {
 	if removeVolumes {
-		return errors.New("herald does not remove Quadlet volumes; remove them as the stack's user: sudo systemd-run --machine=" + helper.StackUser(stackName) + "@.host --user --wait --pipe podman volume rm <volume>")
+		return errors.New("herald does not remove Quadlet volumes; remove them with: sudo podman volume rm systemd-<name> (the .volume file's name without its extension)")
 	}
 	rt, err := d.quadletRuntime()
 	if err != nil {

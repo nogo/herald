@@ -10,9 +10,9 @@ set -eu
 # Default: removes the systemd service and binary. Data, secrets, and config under
 # /etc/herald and deployed stacks under /opt/deploy are PRESERVED.
 # --purge: also removes the herald user, /etc/herald, /opt/deploy and
-# /var/lib/herald (the helper's store, incl. the age key) and /var/lib/herald-stacks
-# (the homes of the Quadlet stack users, which hold their volumes). The stack users themselves
-# (herald-<stack>) stay in /etc/passwd; remove them with userdel.
+# /var/lib/herald (the helper's store, incl. the age key), /etc/containers/systemd/herald
+# (the Quadlet stacks' units) and /var/lib/herald-stacks (5.0's stack user homes). The stack
+# users (herald-<stack>), Podman's volumes and secrets stay; remove them with userdel and podman.
 
 INSTALL_DIR="/usr/local/bin"
 DATA_DIR="/etc/herald"
@@ -51,7 +51,7 @@ if [ "$PURGE" = true ] && [ "$ASSUME_YES" != true ]; then
     printf '      %s\n' "$INSTALL_DIR/herald    (binary)"
     printf '      %s\n' "$DATA_DIR              (age key + secrets — UNRECOVERABLE, config, webhook state)"
     printf '      %s\n' "$HELPER_DIR         (helper's age key + secrets — UNRECOVERABLE)"
-    printf '      %s\n' "/var/lib/herald-stacks (Quadlet stack users' homes and volumes)"
+    printf '      %s\n' "/etc/containers/systemd/herald (Quadlet stacks' units)"
     printf '      %s\n' "$DEPLOY_DIR            (all deployed stack directories)"
     id "$USER" >/dev/null 2>&1 && printf '      %s\n' "system user '$USER'"
     printf '\n'
@@ -96,7 +96,7 @@ fi
 # --- purge data + user (only with --purge) ---
 
 if [ "$PURGE" = true ]; then
-    rm -rf "$DATA_DIR" "$DEPLOY_DIR" "$HELPER_DIR" /var/lib/herald-stacks /usr/local/lib/herald
+    rm -rf "$DATA_DIR" "$DEPLOY_DIR" "$HELPER_DIR" /var/lib/herald-stacks /usr/local/lib/herald /etc/containers/systemd/herald
     ok "Removed $DATA_DIR, $HELPER_DIR, /usr/local/lib/herald and $DEPLOY_DIR"
     if command -v nft >/dev/null 2>&1; then
         nft delete table inet herald_egress 2>/dev/null || true
@@ -105,8 +105,10 @@ if [ "$PURGE" = true ]; then
     if command -v git >/dev/null 2>&1; then
         git config --system --fixed-value --unset-all safe.directory "$DATA_DIR/server.git" 2>/dev/null || true
     fi
-    # The helper caps each stack user's slice with a drop-in. It outlives the
-    # user, so a later user with the same uid would inherit the cap.
+    # The helper caps each Quadlet stack's slice with a drop-in (5.0 capped
+    # the stack user's slice). A drop-in outlives its stack, so a later stack
+    # or user of the same name or uid would inherit the cap.
+    rm -rf /etc/systemd/system.control/herald-*.slice.d
     getent passwd | awk -F: '$1 ~ /^herald-/ {print $3}' | while read -r uid; do
         rm -rf "/etc/systemd/system.control/user-$uid.slice.d"
     done

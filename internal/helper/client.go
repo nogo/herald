@@ -16,9 +16,9 @@ import (
 
 // Default paths of a helper installed by scripts/install.sh.
 const (
-	DefaultSocket          = "/run/herald/helper.sock"
-	DefaultDir             = "/var/lib/herald"
-	DefaultQuadletUsersDir = "/etc/containers/systemd/users"
+	DefaultSocket     = "/run/herald/helper.sock"
+	DefaultDir        = "/var/lib/herald"
+	DefaultQuadletDir = "/etc/containers/systemd/herald"
 )
 
 // Client calls the helper's runtime operations. The daemon and the CLI use

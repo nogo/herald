@@ -499,7 +499,7 @@ func (di *Diagnosis) checkStacks(ctx context.Context, d Deps) {
 		case stack.IsQuadlet():
 			what = "services"
 			services, _ := deployer.QuadletServices(name)
-			inspect = "sudo systemctl --user -M " + helper.StackUser(name) + "@ status " + strings.Join(services, " ")
+			inspect = "systemctl status " + strings.Join(services, " ")
 		case stack.IsNative():
 			what = "services"
 			inspect = "systemctl status " + helper.NativeService(name) + "; journalctl -u " + helper.NativeService(name)

@@ -281,7 +281,7 @@ routes:
 
 ## `runtime: quadlet` — stacks as Podman units
 
-A path stack with `runtime: quadlet` runs as rootless Podman Quadlet units under **its own system user**, `herald-<stack>`, in that user's systemd manager. Use it when a stack must start after a host unit (a FUSE mount, a VPN) or when it should not need Docker. One server repo may mix compose, Quadlet and native stacks.
+A path stack with `runtime: quadlet` runs as Podman Quadlet units under rootful Podman, as **its own system user**, `herald-<stack>`: every container runs with that user's uid and gid, no capabilities and no user namespace, so it works on servers that turn user namespaces off. Use it when a stack must start after a host unit (a FUSE mount, a VPN) or when it should not need Docker. One server repo may mix compose, Quadlet and native stacks.
 
 ```yaml
 stacks:
@@ -301,23 +301,30 @@ stacks:
     upstream: host:8080
 ```
 
-The stack directory holds ordinary Quadlet files: `.container`, `.pod`, `.network`, `.volume`, `.build`, `.image`. Herald reads the top level only and ignores other files. `.kube` is not supported: its YAML file would have to be installed beside it.
+The stack directory holds `.container`, `.network` and `.volume` files. Herald reads the top level only and ignores other files. `.pod`, `.build`, `.image` and `.kube` are refused: a rootful `.build` runs its steps as root, and the others have no checks yet. Use `Image=` from a registry.
 
-- Every file name is the stack name or starts with `<stack>-`.
-- Every `.container` and `.pod` has an `[Install]` section (`WantedBy=default.target`), or it does not start at boot.
-- Order on host units with plain systemd keys in `[Unit]`: `Requires=storagebox.service`, `After=…`, `BindsTo=…`.
-- Every secret key starts with `<stack>/`: the helper hands a stack only its own secrets. Each becomes the Podman secret `<stack>.<target>` in the stack user's own store. The `.container` file picks how the container sees it: `Secret=stalwart.admin_password,type=env,target=ADMIN_PASSWORD`. `type` is not used.
-- `allow_private` lists private addresses (IP or CIDR) the stack's containers may reach. Without it they reach the public internet, the host's DNS servers and loopback, and nothing in `10.0.0.0/8`, `100.64.0.0/10` (NetBird, Tailscale), `169.254.0.0/16`, `172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7` or `fe80::/10`. Replies to connections others open, such as Caddy or a LAN client on a published port, stay allowed.
+Rootful Podman runs whatever a unit says as root, so the helper accepts only keys it can check, and refuses the rest with the key's name:
+
+- Every file name is the stack name or starts with `<stack>-`, and no other stack, Quadlet file or system unit uses the name.
+- Every `.container` has an `[Install]` section (`WantedBy=default.target`), or it does not start at boot.
+- Every `.container` sets `Network=` to one of the stack's own `.network` files, or `none`. Podman's shared default network is refused. `NetworkAlias=` gives a container a name other containers of the network can use; `ContainerName=` must be `<stack>` or start with `<stack>-`.
+- `Volume=` takes one of the stack's own `.volume` files, an anonymous volume (`/data`), or an absolute host path. A host path must exist, be free of symlinks, and sit below directories that belong to root, are not group- or world-writable and that other users can search. Give the directory itself to the stack user: `sudo chown -R herald-<stack>: /srv/<stack>`. Options are `ro`, `rw`, `noexec`, `nosuid` and `nodev`; `U`, `z`, `Z` and `idmap` would have root change host files.
+- `PublishPort=` names a loopback or private host address and a host port of 1024 or above: `127.0.0.1:8080:80`.
+- Order on host units with plain systemd keys in `[Unit]`: `After=storagebox.service`. `Requires=`, `Wants=`, `BindsTo=` and `PartOf=` may name the stack's own units only. `[Service]` takes `Restart`, `RestartSec`, `TimeoutStartSec` and `TimeoutStopSec`.
+- `.network` files take `DisableDNS`, `DNS`, `Driver=bridge`, `Internal`, `IPv6` and `Label`; Podman picks the subnet. `.volume` files take `Copy` and `Label`.
+- Values may not use systemd specifiers: in a system unit `%h` is root's home. Write `%%` for a literal `%`.
+- Every secret key starts with `<stack>/`: the helper hands a stack only its own secrets. Each becomes the Podman secret `<stack>.<target>` in root's Podman store, and a `.container` may name only its own stack's: `Secret=stalwart.admin_password,type=env,target=ADMIN_PASSWORD`. `type` is not used.
+- `allow_private` lists private addresses (IP or CIDR) the stack's containers may reach. Without it they reach the public internet, the host's DNS servers and their network's own resolver, and nothing in `10.0.0.0/8`, `100.64.0.0/10` (NetBird, Tailscale), `169.254.0.0/16`, `172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7` or `fe80::/10`, the host's private addresses included. Replies to connections others open, such as Caddy or a LAN client on a published port, stay allowed.
 - `domain` is optional. Without it, Caddy is not involved. With it, `upstream` is required (`host:<port>` or `<ip>:<port>`), and the port must be published where Caddy reaches it.
-- `limits` caps the stack user's slice, all its containers together: 2 GB of memory and 1024 tasks unless set.
+- `limits` caps the stack's slice, all its containers together: 2 GB of memory and 1024 tasks unless set.
 - The stack name has at most 25 characters, so `herald-<stack>` fits a Unix user name.
 - `service`, `port`, `compose`, `override`, `env_file`, `config`, `update` and `preview` are not valid.
 
-`herald deploy` checks the files and runs Quadlet's dry run on them, so a bad key fails the deploy before anything changes. Then the [root helper](security.md#the-root-helper-highest-trust) does the rest: it creates the user on first deploy (home in `/var/lib/herald-stacks/<stack>`, subordinate ID range, linger), applies the stack's egress firewall, stores the secrets as that user, installs the units root-owned in `/etc/containers/systemd/users/<uid>/`, reloads the user's manager and restarts the stack's services. Units removed from the directory are stopped first. `herald down` stops the services and uninstalls the units. It never deletes the user, volumes or secrets.
+`herald deploy` checks the files, runs Quadlet's dry run on them and applies the helper's checks, so a refused key fails the deploy before anything changes. Then the [root helper](security.md#the-root-helper-highest-trust) checks every unit again and installs its own rendering of it, with `User=`, `Group=`, `UserNS=host`, `DropCapability=all`, `NoNewPrivileges=true`, the stack's slice and `RestrictNamespaces=~user` added. It creates the user on first deploy (a system user without home), applies the stack's egress firewall, caps the stack's slice, stores the secrets, installs the units root-owned in `/etc/containers/systemd/herald/<stack>/`, reloads systemd and restarts the stack's services. Units removed from the directory are stopped first. `herald down` stops the services and uninstalls the units. It never deletes the user, volumes or secrets.
 
-Inspect a stack as its user: `sudo systemctl --user -M herald-<stack>@ status <stack>.service`, `sudo systemd-run --machine=herald-<stack>@.host --user --wait --pipe podman ps`.
+Inspect a stack with `systemctl status <stack>.service` and `sudo podman ps`.
 
-Quadlet stacks need Podman 4.6 or later (for `/etc/containers/systemd/users/`) and nftables; they are tested on Podman 6.2 and systemd 262. A unit's `Volume=` or `EnvironmentFile=` sees only what the stack user can read: the IaC repo under `/etc/herald` is not readable to it, so a `.build` unit needs its context elsewhere, or use `Image=` from a registry.
+Quadlet stacks need Podman 5 or later and nftables; they are tested on Podman 6.2 and systemd 262. A container reaches only what its user may read: the IaC repo under `/etc/herald` is not readable to it.
 
 A server without compose stacks needs no Docker when it sets `server.proxy: quadlet`. Caddy then runs as the rootless Quadlet unit `herald-caddy` in the herald user's manager, from a Caddyfile herald writes, and only when something has a domain. It needs linger for the herald user (`sudo loginctl enable-linger herald`; `herald doctor` checks it). Without any domain, the server runs no Caddy at all. Rootless Caddy binds ports 80 and 443 only when `net.ipv4.ip_unprivileged_port_start` is 80 or lower; `install.sh` sets that when Podman is installed. Switching an existing server to `proxy: quadlet` stops the Docker Caddy and keeps its container and volumes, but the Quadlet Caddy starts with an empty certificate store: the ACME account is restored from its backup, and Caddy issues every certificate again, so watch the Let's Encrypt rate limits.
 

@@ -129,14 +129,14 @@ func TestPolicy_Root(t *testing.T) {
 }
 
 // fakeBin puts scripts on PATH that log their argv (and stdin for
-// systemd-run) to the returned file and succeed.
+// systemd-run, nft and podman) to the returned file and succeed.
 func fakeBin(t *testing.T, failing ...string) string {
 	t.Helper()
 	bin := t.TempDir()
 	log := filepath.Join(bin, "calls.log")
-	for _, name := range []string{"useradd", "usermod", "loginctl", "systemctl", "systemd-run", "nft"} {
+	for _, name := range []string{"useradd", "usermod", "loginctl", "systemctl", "systemd-run", "nft", "podman"} {
 		script := "#!/bin/sh\necho \"" + name + " $*\" >> " + log + "\n"
-		if name == "systemd-run" || name == "nft" {
+		if name == "systemd-run" || name == "nft" || name == "podman" {
 			script += "printf 'stdin=' >> " + log + "; cat >> " + log + "; echo >> " + log + "\n"
 		}
 		for _, f := range failing {
@@ -155,31 +155,27 @@ func fakeBin(t *testing.T, failing ...string) string {
 func newRuntime(t *testing.T, store *secrets.Store) *Runtime {
 	t.Helper()
 	dir := t.TempDir()
-	subuid := filepath.Join(dir, "subuid")
-	if err := os.WriteFile(subuid, []byte("herald:100000:65536\nother:300000:65536\n"), 0644); err != nil {
-		t.Fatal(err)
-	}
 	created := false
 	return &Runtime{
-		QuadletUsersDir: filepath.Join(dir, "users"),
-		StackHomeDir:    filepath.Join(dir, "stacks"),
-		SubUIDFile:      subuid,
-		SubGIDFile:      filepath.Join(dir, "subgid"),
-		PinFile:         filepath.Join(dir, "pinned"),
-		EgressFile:      filepath.Join(dir, "egress.json"),
-		ResolvConf:      filepath.Join(dir, "resolv.conf"),
-		Store:           store,
-		Logger:          discard(),
+		QuadletDir: filepath.Join(dir, "systemd", "herald"),
+		PinFile:    filepath.Join(dir, "pinned"),
+		EgressFile: filepath.Join(dir, "egress.json"),
+		ResolvConf: filepath.Join(dir, "resolv.conf"),
+		Store:      store,
+		Logger:     discard(),
 		lookupUser: func(name string) (*user.User, error) {
 			// The first lookup misses, so the helper creates the user.
 			if !created {
 				created = true
 				return nil, user.UnknownUserError(name)
 			}
-			return &user.User{Username: name, Uid: "990", Gid: "990"}, nil
+			return &user.User{Username: name, Uid: "990", Gid: "991"}, nil
 		},
 	}
 }
+
+// container is a minimal .container file the helper accepts.
+const container = "[Container]\nImage=x\nNetwork=none\n[Install]\nWantedBy=default.target\n"
 
 func readLog(t *testing.T, path string) string {
 	t.Helper()
@@ -200,7 +196,8 @@ func TestApplyQuadlet_CreatesUserInstallsUnitsDeliversSecrets(t *testing.T) {
 	err := rt.applyQuadlet(context.Background(), QuadletApply{
 		Stack: "mail",
 		Units: map[string]string{
-			"mail.container":   "[Container]\nImage=x\n[Install]\nWantedBy=default.target\n",
+			"mail.container":   "[Container]\nImage=x\nNetwork=mail.network\nVolume=mail-data.volume:/data\nSecret=mail.admin,type=env,target=ADMIN\n[Install]\nWantedBy=default.target\n",
+			"mail.network":     "[Network]\n",
 			"mail-data.volume": "[Volume]\n",
 		},
 		Secrets: []config.SecretRef{{Key: "mail/admin", Target: "admin"}, {Key: "mail/gen", Target: "gen", Generate: "hex"}},
@@ -210,27 +207,36 @@ func TestApplyQuadlet_CreatesUserInstallsUnitsDeliversSecrets(t *testing.T) {
 	}
 	calls := readLog(t, log)
 	for _, want := range []string{
-		"useradd --system --create-home --home-dir " + rt.StackHomeDir + "/mail --shell /usr/sbin/nologin --user-group herald-mail",
-		// Next range after every listed one, also another user's.
-		"usermod --add-subuids 365536-431071 herald-mail",
-		"usermod --add-subgids 100000-165535 herald-mail",
-		"loginctl enable-linger herald-mail",
-		"systemctl start user@990.service",
-		"systemd-run --machine=herald-mail@.host --user --wait --pipe --quiet podman secret create --replace mail.admin -\nstdin=pw",
+		"useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin --user-group herald-mail",
+		"podman secret create --replace mail.admin -\nstdin=pw",
 		"podman secret create --replace mail.gen -",
-		"systemctl --user -M herald-mail@ daemon-reload",
-		"systemctl --user -M herald-mail@ restart mail.service",
+		"systemctl daemon-reload",
+		"systemctl restart mail.service",
 	} {
 		if !strings.Contains(calls, want) {
 			t.Errorf("missing call %q in:\n%s", want, calls)
 		}
 	}
+	for _, gone := range []string{"usermod", "loginctl", "systemd-run", "systemctl --user"} {
+		if strings.Contains(calls, gone) {
+			t.Errorf("rootful deploy still calls %q:\n%s", gone, calls)
+		}
+	}
 	if v, err := store.Get("mail/gen"); err != nil || len(v) != 64 {
 		t.Errorf("generated secret not stored: %q, %v", v, err)
 	}
-	unit, err := os.ReadFile(filepath.Join(rt.QuadletUsersDir, "990", "mail.container"))
-	if err != nil || !strings.Contains(string(unit), "Image=x") {
-		t.Fatalf("unit not installed: %v", err)
+	dir := filepath.Join(rt.QuadletDir, "mail")
+	unit := readLog(t, filepath.Join(dir, "mail.container"))
+	for _, want := range []string{"Image=x\n", "User=990\n", "Group=991\n", "UserNS=host\n", "DropCapability=all\n", "NoNewPrivileges=true\n", "Slice=herald-mail.slice\n", "RestrictNamespaces=~user\n"} {
+		if !strings.Contains(unit, want) {
+			t.Errorf("installed unit lacks %q:\n%s", want, unit)
+		}
+	}
+	if vol := readLog(t, filepath.Join(dir, "mail-data.volume")); !strings.Contains(vol, "User=990\nGroup=991\n") {
+		t.Errorf("volume not owned by the stack user:\n%s", vol)
+	}
+	if net := readLog(t, filepath.Join(dir, "mail.network")); !strings.Contains(net, "PodmanArgs=--interface-name="+bridgeName("mail", "mail.network")) {
+		t.Errorf("network bridge not named:\n%s", net)
 	}
 }
 
@@ -238,17 +244,17 @@ func TestApplyQuadlet_StopsRemovedServices(t *testing.T) {
 	log := fakeBin(t)
 	rt := newRuntime(t, newStore(t))
 	ctx := context.Background()
-	two := map[string]string{"mail.container": "a", "mail-web.container": "b"}
+	two := map[string]string{"mail.container": container, "mail-web.container": container}
 	if err := rt.applyQuadlet(ctx, QuadletApply{Stack: "mail", Units: two}); err != nil {
 		t.Fatal(err)
 	}
-	if err := rt.applyQuadlet(ctx, QuadletApply{Stack: "mail", Units: map[string]string{"mail.container": "a"}}); err != nil {
+	if err := rt.applyQuadlet(ctx, QuadletApply{Stack: "mail", Units: map[string]string{"mail.container": container}}); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(readLog(t, log), "systemctl --user -M herald-mail@ stop mail-web.service") {
+	if !strings.Contains(readLog(t, log), "systemctl stop mail-web.service") {
 		t.Fatal("removed service not stopped")
 	}
-	if _, err := os.Stat(filepath.Join(rt.QuadletUsersDir, "990", "mail-web.container")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(rt.QuadletDir, "mail", "mail-web.container")); !os.IsNotExist(err) {
 		t.Fatalf("removed unit still installed: %v", err)
 	}
 }
@@ -256,13 +262,15 @@ func TestApplyQuadlet_StopsRemovedServices(t *testing.T) {
 func TestApplyQuadlet_Refusals(t *testing.T) {
 	fakeBin(t)
 	for name, in := range map[string]QuadletApply{
-		"another stack's secret": {Stack: "mail", Units: map[string]string{"mail.container": ""}, Secrets: []config.SecretRef{{Key: "budget/session", Target: "s"}}},
-		"daemon key":             {Stack: "mail", Units: map[string]string{"mail.container": ""}, Secrets: []config.SecretRef{{Key: "herald/github_token", Target: "s"}}},
-		"path in unit name":      {Stack: "mail", Units: map[string]string{"../mail.container": ""}},
-		"foreign unit name":      {Stack: "mail", Units: map[string]string{"caddy.container": ""}},
+		"another stack's secret": {Stack: "mail", Units: map[string]string{"mail.container": container}, Secrets: []config.SecretRef{{Key: "budget/session", Target: "s"}}},
+		"daemon key":             {Stack: "mail", Units: map[string]string{"mail.container": container}, Secrets: []config.SecretRef{{Key: "herald/github_token", Target: "s"}}},
+		"path in unit name":      {Stack: "mail", Units: map[string]string{"../mail.container": container}},
+		"foreign unit name":      {Stack: "mail", Units: map[string]string{"caddy.container": container}},
 		"kube":                   {Stack: "mail", Units: map[string]string{"mail.kube": ""}},
+		"pod":                    {Stack: "mail", Units: map[string]string{"mail.pod": "[Pod]\n"}},
+		"build":                  {Stack: "mail", Units: map[string]string{"mail.build": "[Build]\n"}},
 		"no units":               {Stack: "mail"},
-		"bad target":             {Stack: "mail", Units: map[string]string{"mail.container": ""}, Secrets: []config.SecretRef{{Key: "mail/x", Target: "a/b"}}},
+		"bad target":             {Stack: "mail", Units: map[string]string{"mail.container": container}, Secrets: []config.SecretRef{{Key: "mail/x", Target: "a/b"}}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			rt := newRuntime(t, newStore(t))
@@ -270,6 +278,41 @@ func TestApplyQuadlet_Refusals(t *testing.T) {
 				t.Fatalf("err = %v, want refused", err)
 			}
 		})
+	}
+}
+
+// Units of every stack and the operator's own Quadlet files share one
+// namespace of system services.
+func TestApplyQuadlet_RefusesNameAnotherFileHas(t *testing.T) {
+	log := fakeBin(t)
+	rt := newRuntime(t, newStore(t))
+	other := filepath.Join(filepath.Dir(rt.QuadletDir), "mail-db.container")
+	if err := os.MkdirAll(filepath.Dir(other), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(other, []byte(container), 0644); err != nil {
+		t.Fatal(err)
+	}
+	err := rt.applyQuadlet(context.Background(), QuadletApply{Stack: "mail", Units: map[string]string{"mail-db.container": container}})
+	if !errors.Is(err, errRefused) || !strings.Contains(err.Error(), "already exists") {
+		t.Fatalf("err = %v, want refused for the existing file", err)
+	}
+	if calls, _ := os.ReadFile(log); strings.Contains(string(calls), "useradd") {
+		t.Error("a refused deploy created a user")
+	}
+}
+
+// A generated service would override a system unit from /usr/lib.
+func TestApplyQuadlet_RefusesNameOfSystemUnit(t *testing.T) {
+	log := fakeBin(t)
+	script := "#!/bin/sh\ncase \"$*\" in *FragmentPath*sshd.service) echo /usr/lib/systemd/system/sshd.service;; esac\n"
+	if err := os.WriteFile(filepath.Join(filepath.Dir(log), "systemctl"), []byte(script), 0755); err != nil {
+		t.Fatal(err)
+	}
+	rt := newRuntime(t, newStore(t))
+	err := rt.applyQuadlet(context.Background(), QuadletApply{Stack: "sshd", Units: map[string]string{"sshd.container": container}})
+	if !errors.Is(err, errRefused) || !strings.Contains(err.Error(), "/usr/lib/systemd/system/sshd.service") {
+		t.Fatalf("err = %v, want refused for the system unit", err)
 	}
 }
 
@@ -321,19 +364,20 @@ func TestGuard_ReservedNames(t *testing.T) {
 	}
 }
 
-// The stack user's slice is capped before its containers start.
+// The stack's slice is capped before its containers start. The slice name
+// escapes the dash, so stack mail's limits do not nest over stack mail-x.
 func TestApplyQuadlet_LimitsSliceBeforeStart(t *testing.T) {
 	log := fakeBin(t)
 	rt := newRuntime(t, newStore(t))
 	err := rt.applyQuadlet(context.Background(), QuadletApply{
-		Stack: "mail", Units: map[string]string{"mail.container": ""}, Limits: &config.Limits{Memory: "1G"},
+		Stack: "mail-x", Units: map[string]string{"mail-x.container": container}, Limits: &config.Limits{Memory: "1G"},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	calls := readLog(t, log)
-	limit := strings.Index(calls, "systemctl set-property user-990.slice MemoryMax=1G MemorySwapMax=0 TasksMax=1024")
-	restart := strings.Index(calls, "restart mail.service")
+	limit := strings.Index(calls, `systemctl set-property herald-mail\x2dx.slice MemoryMax=1G MemorySwapMax=0 TasksMax=1024`)
+	restart := strings.Index(calls, "restart mail-x.service")
 	if limit < 0 || limit > restart {
 		t.Fatalf("want the slice limited before the restart:\n%s", calls)
 	}

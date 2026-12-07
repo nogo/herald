@@ -1,7 +1,6 @@
 package helper
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -17,37 +16,42 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/nogo/herald/internal/config"
 	"github.com/nogo/herald/internal/secrets"
 )
 
-// Runtime performs the root steps of a Quadlet deploy. Each stack runs as its
-// own system user, herald-<stack>, in that user's systemd manager. Its units
-// are root-owned files in <QuadletUsersDir>/<uid>/, which Podman's Quadlet
-// generator loads for that user (Podman 4.6 or later): the helper never
-// writes into a directory a stack user controls.
+// Runtime performs the root steps of a Quadlet deploy. Each stack runs under
+// rootful Podman without a user namespace: its containers run as the stack's
+// own system user, herald-<stack>, with no capabilities, so an escape lands
+// in that user, not root. Rootful Podman needs no user namespaces, so it
+// works on hosts that turn them off. The units are root-owned files in
+// <QuadletDir>/<stack>/, which Podman's system generator reads (it searches
+// subdirectories); planQuadlet checks and confines every unit first.
 type Runtime struct {
-	QuadletUsersDir string         // /etc/containers/systemd/users
-	StackHomeDir    string         // /var/lib/herald-stacks: home of each stack user; outside the root-only helper dir, which a stack user cannot enter
-	SubUIDFile      string         // /etc/subuid
-	SubGIDFile      string         // /etc/subgid
-	PinFile         string         // /var/lib/herald/pinned: stacks only root may deploy
-	NativeDir       string         // /usr/local/lib/herald/native: native binaries, readable by their DynamicUser
-	CredDir         string         // /var/lib/herald/creds: sealed credentials of native stacks, root only
-	UnitDir         string         // /etc/systemd/system: where native stacks' services go
-	HeraldBin       string         // the herald binary, run by a native service as exec-creds
-	EgressFile      string         // /var/lib/herald/egress.json: each Quadlet stack user's egress exceptions
-	ResolvConf      string         // /etc/resolv.conf: its nameservers stay reachable for every stack
-	Store           *secrets.Store // the helper's store, for the stack's secret values
-	Logger          *slog.Logger
+	QuadletDir string         // /etc/containers/systemd/herald: one directory of units per stack
+	PinFile    string         // /var/lib/herald/pinned: stacks only root may deploy
+	NativeDir  string         // /usr/local/lib/herald/native: native binaries, readable by their DynamicUser
+	CredDir    string         // /var/lib/herald/creds: sealed credentials of native stacks, root only
+	UnitDir    string         // /etc/systemd/system: where native stacks' services go
+	HeraldBin  string         // the herald binary, run by a native service as exec-creds
+	EgressFile string         // /var/lib/herald/egress.json: each Quadlet stack's egress exceptions
+	ResolvConf string         // /etc/resolv.conf: its nameservers stay reachable for every stack
+	Store      *secrets.Store // the helper's store, for the stack's secret values
+	Logger     *slog.Logger
 
-	mu sync.Mutex // serialises runtime operations and pin changes: users, ID ranges, units and pins are shared state
+	mu sync.Mutex // serialises runtime operations and pin changes: users, units, slices and pins are shared state
 
 	// lookupUser finds a user by name; nil means user.Lookup. Tests replace
 	// it, since the users a fake useradd "creates" are not in /etc/passwd.
 	lookupUser func(string) (*user.User, error)
+	// pathTop and pathOwner bound the bind-mount check: the directories
+	// from pathTop down to a source must belong to pathOwner. Zero values
+	// mean "/" and root; tests point them at a temp dir.
+	pathTop   string
+	pathOwner int
 }
 
 func (rt *Runtime) lookup(name string) (*user.User, error) {
@@ -68,6 +72,7 @@ const (
 // QuadletApply installs a stack's Quadlet units and secrets and restarts it.
 // Units maps a file name to its content: the helper takes contents, never a
 // path to read, so nothing the daemon controls can point it at another file.
+// The helper checks every unit and installs its own rendering of it.
 type QuadletApply struct {
 	Stack   string             `json:"stack"`
 	Units   map[string]string  `json:"units"`
@@ -75,7 +80,7 @@ type QuadletApply struct {
 	// AllowPrivate lists the private addresses the stack's containers may
 	// reach; every other private, CGNAT and link-local address is blocked.
 	AllowPrivate []string `json:"allow_private,omitempty"`
-	// Limits caps the stack user's slice; nil takes the defaults.
+	// Limits caps the stack's slice; nil takes the defaults.
 	Limits *config.Limits `json:"limits,omitempty"`
 }
 
@@ -99,15 +104,12 @@ type StackState struct {
 type Done struct{}
 
 // quadletExt lists the Quadlet files a stack may ship and the suffix of the
-// service each generates. .kube is left out: its YAML file would have to be
-// installed beside it, and the helper installs unit files only.
+// service each generates. .pod, .build, .image and .kube are left out: a
+// rootful build runs as root, and pods and kube files need checks of their own.
 var quadletExt = map[string]string{
 	".container": ".service",
-	".pod":       "-pod.service",
 	".network":   "-network.service",
 	".volume":    "-volume.service",
-	".build":     "-build.service",
-	".image":     "-image.service",
 }
 
 // StackUser is the system user a stack's containers run as.
@@ -139,7 +141,7 @@ func checkUnits(stack string, units map[string]string) error {
 		ext := filepath.Ext(name)
 		base := strings.TrimSuffix(name, ext)
 		if quadletExt[ext] == "" || filepath.Base(name) != name || (base != stack && !strings.HasPrefix(base, stack+"-")) {
-			return refuse("unit %q: name it %s<ext> or %s-<name><ext> with one of the Quadlet extensions", name, stack, stack)
+			return refuse("unit %q: name it %s<ext> or %s-<name><ext>, where <ext> is .container, .network or .volume", name, stack, stack)
 		}
 		if strings.ContainsRune(content, 0) || len(content) > 1<<20 {
 			return refuse("unit %q: not a text file under 1 MB", name)
@@ -242,10 +244,11 @@ func (rt *Runtime) setPin(stack string, pinned bool) error {
 }
 
 // applyQuadlet runs every step of a Quadlet deploy that needs root. Checks
-// come first; the installed units change only after the user and its
-// secrets are in place. Callers hold rt.mu (see guard).
+// come first; the installed units change only after the user, its firewall,
+// limits and secrets are in place. Callers hold rt.mu (see guard).
 func (rt *Runtime) applyQuadlet(ctx context.Context, in QuadletApply) error {
-	if err := checkUnits(in.Stack, in.Units); err != nil {
+	// A first pass with placeholder ids checks the units before a user exists.
+	if _, err := planQuadlet(in.Stack, in.Units, "0", "0"); err != nil {
 		return err
 	}
 	if err := checkSecretRefs(in.Stack, in.Secrets); err != nil {
@@ -257,32 +260,44 @@ func (rt *Runtime) applyQuadlet(ctx context.Context, in QuadletApply) error {
 	if err := config.ValidateLimits(in.Limits); err != nil {
 		return refuse("%v", err)
 	}
+	if err := rt.checkCollisions(ctx, in.Stack, in.Units); err != nil {
+		return err
+	}
 
 	u, err := rt.ensureUser(ctx, in.Stack)
 	if err != nil {
 		return err
 	}
+	plan, err := planQuadlet(in.Stack, in.Units, u.Uid, u.Gid)
+	if err != nil {
+		return err
+	}
+	for _, p := range plan.hostPaths {
+		if err := checkHostPath(p, rt.pathTop, rt.pathOwner); err != nil {
+			return err
+		}
+	}
 	// The firewall and the limits are in place before any container of the
-	// stack starts. The limits cap the user's whole slice: every container,
-	// pasta and conmon of the stack together. Without MemorySwapMax=0 the
-	// stack would spill past MemoryMax into all of the host's swap.
-	if err := rt.setEgress(ctx, in.Stack, u.Uid, in.AllowPrivate); err != nil {
+	// stack starts. The limits cap the stack's slice: every container and
+	// conmon of the stack together. Without MemorySwapMax=0 the stack would
+	// spill past MemoryMax into all of the host's swap.
+	if err := rt.setEgress(ctx, in.Stack, plan.interfaces, in.AllowPrivate); err != nil {
 		return err
 	}
 	memory, tasks := limitsOf(in.Limits)
-	if err := run(ctx, "systemctl", "set-property", "user-"+u.Uid+".slice", "MemoryMax="+memory, "MemorySwapMax=0", "TasksMax="+strconv.Itoa(tasks)); err != nil {
+	if err := run(ctx, "systemctl", "set-property", StackSlice(in.Stack), "MemoryMax="+memory, "MemorySwapMax=0", "TasksMax="+strconv.Itoa(tasks)); err != nil {
 		return err
 	}
-	if err := rt.deliverSecrets(ctx, in.Stack, u, in.Secrets); err != nil {
+	if err := rt.deliverSecrets(ctx, in.Stack, in.Secrets); err != nil {
 		return err
 	}
-	dir := filepath.Join(rt.QuadletUsersDir, u.Uid)
+	dir := filepath.Join(rt.QuadletDir, in.Stack)
 	old, err := installedServices(dir)
 	if err != nil {
 		return err
 	}
 	keep := map[string]bool{}
-	for _, svc := range mainServices(in.Units) {
+	for _, svc := range mainServices(plan.units) {
 		keep[svc] = true
 	}
 	var gone []string
@@ -292,70 +307,49 @@ func (rt *Runtime) applyQuadlet(ctx context.Context, in QuadletApply) error {
 		}
 	}
 	if len(gone) > 0 {
-		if err := userSystemctl(ctx, u, append([]string{"stop"}, gone...)...); err != nil {
+		if err := run(ctx, "systemctl", append([]string{"stop"}, gone...)...); err != nil {
 			return err
 		}
 	}
-	if err := replaceDir(dir, in.Units); err != nil {
+	if err := replaceDir(dir, plan.units); err != nil {
 		return err
 	}
-	if err := userSystemctl(ctx, u, "daemon-reload"); err != nil {
+	if err := run(ctx, "systemctl", "daemon-reload"); err != nil {
 		return err
 	}
-	var rebuild []string
-	for name := range in.Units {
-		if ext := filepath.Ext(name); ext == ".build" || ext == ".image" {
-			rebuild = append(rebuild, serviceOf(name))
-		}
-	}
-	slices.Sort(rebuild)
-	if len(rebuild) > 0 {
-		if err := userSystemctl(ctx, u, append([]string{"restart"}, rebuild...)...); err != nil {
-			return err
-		}
-	}
-	if err := userSystemctl(ctx, u, append([]string{"restart"}, mainServices(in.Units)...)...); err != nil {
+	if err := run(ctx, "systemctl", append([]string{"restart"}, mainServices(plan.units)...)...); err != nil {
 		return err
 	}
-	rt.Logger.Info("quadlet stack applied", "stack", in.Stack, "user", u.Username, "units", len(in.Units), "secrets", len(in.Secrets))
+	rt.Logger.Info("quadlet stack applied", "stack", in.Stack, "user", u.Username, "units", len(plan.units), "secrets", len(in.Secrets))
 	return nil
 }
 
 func (rt *Runtime) downQuadlet(ctx context.Context, stack string) error {
-	u, err := rt.lookup(StackUser(stack))
-	if err != nil {
-		return nil // never deployed: nothing runs
-	}
-	dir := filepath.Join(rt.QuadletUsersDir, u.Uid)
+	dir := filepath.Join(rt.QuadletDir, stack)
 	services, err := installedServices(dir)
 	if err != nil || len(services) == 0 {
 		return err
 	}
-	if err := userSystemctl(ctx, u, append([]string{"stop"}, services...)...); err != nil {
+	if err := run(ctx, "systemctl", append([]string{"stop"}, services...)...); err != nil {
 		return err
 	}
 	if err := os.RemoveAll(dir); err != nil {
 		return fmt.Errorf("removing units: %w", err)
 	}
-	return userSystemctl(ctx, u, "daemon-reload")
+	return run(ctx, "systemctl", "daemon-reload")
 }
 
 func (rt *Runtime) quadletState(ctx context.Context, stack string) (StackState, error) {
 	state := StackState{Services: map[string]string{}}
-	u, err := rt.lookup(StackUser(stack))
-	if err != nil {
-		return state, nil
-	}
-	services, err := installedServices(filepath.Join(rt.QuadletUsersDir, u.Uid))
+	services, err := installedServices(filepath.Join(rt.QuadletDir, stack))
 	if err != nil || len(services) == 0 {
 		return state, err
 	}
-	args := append([]string{"--user", "-M", u.Username + "@", "show", "-p", "ActiveState", "--value"}, services...)
+	args := append([]string{"show", "-p", "ActiveState", "--value"}, services...)
 	out, err := exec.CommandContext(ctx, "systemctl", args...).Output()
 	if err != nil {
-		// An unreachable manager runs nothing; report every service inactive.
 		for _, s := range services {
-			state.Services[s] = "inactive"
+			state.Services[s] = "unknown"
 		}
 		return state, nil
 	}
@@ -370,35 +364,97 @@ func (rt *Runtime) quadletState(ctx context.Context, stack string) (StackState, 
 	return state, nil
 }
 
-// ensureUser creates the stack's system user on first deploy: a home for
-// Podman's storage, subordinate ID ranges for rootless containers, linger so
-// its manager runs at boot. It then starts that manager, which the next
-// steps talk to.
+// checkCollisions refuses units whose names another stack, the operator's
+// own Quadlet files or a system unit already use. Every Quadlet file under
+// /etc/containers/systemd generates one shared namespace of system services,
+// and a generated unit would override one from /usr/lib.
+func (rt *Runtime) checkCollisions(ctx context.Context, stack string, units map[string]string) error {
+	root := filepath.Dir(rt.QuadletDir)
+	own := filepath.Join(rt.QuadletDir, stack)
+	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return nil
+			}
+			return err
+		}
+		if d.IsDir() && (path == own || path == filepath.Join(root, "users")) {
+			return filepath.SkipDir
+		}
+		if _, dup := units[d.Name()]; dup && !d.IsDir() {
+			return refuse("unit %q: %s already exists; rename the stack's file", d.Name(), path)
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	for _, name := range slices.Sorted(maps.Keys(units)) {
+		svc := serviceOf(name)
+		out, err := exec.CommandContext(ctx, "systemctl", "show", "-p", "FragmentPath", "--value", svc).Output()
+		if err != nil {
+			continue // no manager to ask: nothing is loaded to collide with
+		}
+		if frag := strings.TrimSpace(string(out)); frag != "" && !strings.HasPrefix(frag, "/run/systemd/generator") {
+			return refuse("unit %q: it would generate %s, which %s already defines; rename the stack's file", name, svc, frag)
+		}
+	}
+	return nil
+}
+
+// checkHostPath accepts a bind-mount source only if the stack cannot swap
+// it for a symlink and the stack user could reach it anyway: no symlink on
+// the way, and every directory above it, up to top, owned by owner, not
+// group- or world-writable, and searchable by others. Root mounts the path,
+// so without this a unit could reach into a root-only directory.
+func checkHostPath(path, top string, owner int) error {
+	if top == "" {
+		top = "/"
+	}
+	real, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return refuse("Volume source %s: %v; create it and give it to the stack user", path, err)
+	}
+	if real != path {
+		return refuse("Volume source %s is or passes a symlink (to %s); name the real path", path, real)
+	}
+	if !strings.HasPrefix(path, top) {
+		return refuse("Volume source %s is outside %s", path, top)
+	}
+	for dir := filepath.Dir(path); ; dir = filepath.Dir(dir) {
+		fi, err := os.Lstat(dir)
+		if err != nil {
+			return fmt.Errorf("checking %s: %w", dir, err)
+		}
+		st, ok := fi.Sys().(*syscall.Stat_t)
+		if !ok || int(st.Uid) != owner || fi.Mode().Perm()&0o022 != 0 {
+			return refuse("Volume source %s: %s must belong to root and not be group- or world-writable, so no stack can swap the path", path, dir)
+		}
+		if fi.Mode().Perm()&0o001 == 0 {
+			return refuse("Volume source %s: %s is not searchable by other users, so the stack user could not reach the path", path, dir)
+		}
+		if dir == top || dir == filepath.Dir(dir) {
+			return nil
+		}
+	}
+}
+
+// ensureUser creates the stack's system user on first deploy. It owns no
+// home and no subordinate ids: rootful Podman runs the containers with the
+// user's own uid and gid.
 func (rt *Runtime) ensureUser(ctx context.Context, stack string) (*user.User, error) {
 	name := StackUser(stack)
+	if u, err := rt.lookup(name); err == nil {
+		return u, nil
+	}
+	if err := run(ctx, "useradd", "--system", "--no-create-home", "--home-dir", "/nonexistent", "--shell", "/usr/sbin/nologin", "--user-group", name); err != nil {
+		return nil, err
+	}
 	u, err := rt.lookup(name)
 	if err != nil {
-		home := filepath.Join(rt.StackHomeDir, stack)
-		if err := os.MkdirAll(rt.StackHomeDir, 0755); err != nil {
-			return nil, fmt.Errorf("creating %s: %w", rt.StackHomeDir, err)
-		}
-		if err := run(ctx, "useradd", "--system", "--create-home", "--home-dir", home, "--shell", "/usr/sbin/nologin", "--user-group", name); err != nil {
-			return nil, err
-		}
-		if u, err = rt.lookup(name); err != nil {
-			return nil, fmt.Errorf("looking up %s after creating it: %w", name, err)
-		}
-		rt.Logger.Info("stack user created", "stack", stack, "user", name, "uid", u.Uid)
+		return nil, fmt.Errorf("looking up %s after creating it: %w", name, err)
 	}
-	if err := rt.ensureSubIDs(ctx, name); err != nil {
-		return nil, err
-	}
-	if err := run(ctx, "loginctl", "enable-linger", name); err != nil {
-		return nil, err
-	}
-	if err := run(ctx, "systemctl", "start", "user@"+u.Uid+".service"); err != nil {
-		return nil, err
-	}
+	rt.Logger.Info("stack user created", "stack", stack, "user", name, "uid", u.Uid)
 	return u, nil
 }
 
@@ -414,62 +470,10 @@ func limitsOf(l *config.Limits) (memory string, tasks int) {
 	return memory, tasks
 }
 
-// subIDRange is the size of each stack user's subordinate ID range: one full
-// 16-bit range, what rootless images expect.
-const subIDRange = 65536
-
-// ensureSubIDs gives name the next free subordinate uid and gid range after
-// every range already listed, unless it has one.
-func (rt *Runtime) ensureSubIDs(ctx context.Context, name string) error {
-	for _, f := range []struct{ path, flag string }{{rt.SubUIDFile, "--add-subuids"}, {rt.SubGIDFile, "--add-subgids"}} {
-		has, next, err := scanSubIDs(f.path, name)
-		if err != nil {
-			return err
-		}
-		if has {
-			continue
-		}
-		if err := run(ctx, "usermod", f.flag, fmt.Sprintf("%d-%d", next, next+subIDRange-1), name); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// scanSubIDs reports whether path lists a range for name, and the first id
-// after every listed range (100000 at least).
-func scanSubIDs(path, name string) (has bool, next int, err error) {
-	next = 100000
-	f, err := os.Open(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return false, next, nil
-	}
-	if err != nil {
-		return false, 0, fmt.Errorf("reading %s: %w", path, err)
-	}
-	defer f.Close()
-	sc := bufio.NewScanner(f)
-	for sc.Scan() {
-		parts := strings.Split(strings.TrimSpace(sc.Text()), ":")
-		if len(parts) != 3 {
-			continue
-		}
-		if parts[0] == name {
-			has = true
-		}
-		start, err1 := strconv.Atoi(parts[1])
-		count, err2 := strconv.Atoi(parts[2])
-		if err1 == nil && err2 == nil && start+count > next {
-			next = start + count
-		}
-	}
-	return has, next, sc.Err()
-}
-
 // deliverSecrets stores each secret as the Podman secret <stack>.<target> in
-// the stack user's own store, generating missing values that may be
-// generated. Values travel on stdin.
-func (rt *Runtime) deliverSecrets(ctx context.Context, stack string, u *user.User, refs []config.SecretRef) error {
+// root's store, generating missing values that may be generated. Values
+// travel on stdin. planQuadlet keeps each stack's Secret= to its own prefix.
+func (rt *Runtime) deliverSecrets(ctx context.Context, stack string, refs []config.SecretRef) error {
 	if len(refs) == 0 {
 		return nil
 	}
@@ -484,11 +488,10 @@ func (rt *Runtime) deliverSecrets(ctx context.Context, stack string, u *user.Use
 	}
 	for _, target := range slices.Sorted(maps.Keys(values)) {
 		name := stack + "." + target
-		cmd := exec.CommandContext(ctx, "systemd-run", "--machine="+u.Username+"@.host", "--user", "--wait", "--pipe", "--quiet",
-			"podman", "secret", "create", "--replace", name, "-")
+		cmd := exec.CommandContext(ctx, "podman", "secret", "create", "--replace", name, "-")
 		cmd.Stdin = strings.NewReader(values[target])
 		if out, err := cmd.CombinedOutput(); err != nil {
-			return fmt.Errorf("storing podman secret %s for %s: %w: %s", name, u.Username, err, strings.TrimSpace(string(out)))
+			return fmt.Errorf("storing podman secret %s: %w: %s", name, err, strings.TrimSpace(string(out)))
 		}
 	}
 	return nil
@@ -499,11 +502,12 @@ func serviceOf(file string) string {
 	return strings.TrimSuffix(file, ext) + quadletExt[ext]
 }
 
-// mainServices are the services herald starts and stops: containers and pods.
+// mainServices are the services herald starts and stops: the containers.
+// Networks and volumes start as their dependencies.
 func mainServices(units map[string]string) []string {
 	var out []string
 	for name := range units {
-		if ext := filepath.Ext(name); ext == ".container" || ext == ".pod" {
+		if filepath.Ext(name) == ".container" {
 			out = append(out, serviceOf(name))
 		}
 	}
@@ -572,11 +576,6 @@ func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 		return fmt.Errorf("writing %s: %w", tmp, err)
 	}
 	return os.Rename(tmp, path)
-}
-
-// userSystemctl runs systemctl against the stack user's manager.
-func userSystemctl(ctx context.Context, u *user.User, args ...string) error {
-	return run(ctx, "systemctl", append([]string{"--user", "-M", u.Username + "@"}, args...)...)
 }
 
 // cmdTimeout bounds one external command; an image pull on restart may be slow.
