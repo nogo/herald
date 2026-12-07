@@ -119,7 +119,8 @@ func handle[In any, Out any](logger *slog.Logger, op string, fn func(caller, In)
 		switch {
 		case errors.Is(err, errRefused):
 			logger.Warn("helper refused a call", "op", op, "caller", c.String(), "reason", err)
-			sockhttp.WriteError(w, http.StatusForbidden, err.Error())
+			// The 403 says refused; the client adds the word back.
+			sockhttp.WriteError(w, http.StatusForbidden, strings.TrimPrefix(err.Error(), errRefused.Error()+": "))
 		case err != nil:
 			sockhttp.WriteError(w, http.StatusInternalServerError, err.Error())
 		default:

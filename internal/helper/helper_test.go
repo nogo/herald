@@ -344,8 +344,13 @@ func TestPin_RefusedForDaemonOverSocket(t *testing.T) {
 	}
 	srv := &Server{Store: newStore(t), DaemonUID: os.Getuid(), Runtime: newRuntime(t, newStore(t)), Logger: discard()}
 	c := serve(t, srv)
-	if _, err := post[Done](t, c, OpPin, PinCall{Stack: "anvil", Pinned: false}); !errors.Is(err, sockhttp.ErrRefused) {
+	_, err := post[Done](t, c, OpPin, PinCall{Stack: "anvil", Pinned: false})
+	if !errors.Is(err, sockhttp.ErrRefused) {
 		t.Fatalf("err = %v, want refused", err)
+	}
+	// The client marks a 403 as refused; the reason must not say it twice.
+	if n := strings.Count(err.Error(), "refused"); n != 1 {
+		t.Errorf("err = %q says refused %d times, want once", err, n)
 	}
 }
 
