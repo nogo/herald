@@ -236,6 +236,14 @@ func TestCheckEnvironment_DockerOnlyForComposeStacks(t *testing.T) {
 		return Deps{Config: cfg, DataDir: dir, Secrets: secrets.NewStore(dir)}
 	}
 
+	aardvark := filepath.Join(t.TempDir(), "aardvark-dns")
+	if err := os.WriteFile(aardvark, nil, 0755); err != nil {
+		t.Fatal(err)
+	}
+	saved := aardvarkPaths
+	t.Cleanup(func() { aardvarkPaths = saved })
+	aardvarkPaths = []string{aardvark}
+
 	t.Run("quadlet only, no docker installed", func(t *testing.T) {
 		fakeBinDir(t, map[string]string{"git": "echo git version 2.50.0", "podman": "echo 6.2.1"})
 		di := &Diagnosis{}
@@ -244,8 +252,8 @@ func TestCheckEnvironment_DockerOnlyForComposeStacks(t *testing.T) {
 		if !slices.Contains(labels, "docker: not needed (no compose stacks)") {
 			t.Errorf("labels = %q, want the docker-not-needed pass", labels)
 		}
-		if !slices.Contains(labels, "podman 6.2.1") {
-			t.Errorf("labels = %q, want a podman version", labels)
+		if !slices.Contains(labels, "podman 6.2.1") || !slices.Contains(labels, "aardvark-dns") {
+			t.Errorf("labels = %q, want a podman version and aardvark-dns", labels)
 		}
 		for _, c := range di.Checks {
 			if c.Label == "docker" || c.Label == "compose" {
@@ -270,6 +278,22 @@ func TestCheckEnvironment_DockerOnlyForComposeStacks(t *testing.T) {
 		if slices.ContainsFunc(checkLabels(di), func(l string) bool { return strings.HasPrefix(l, "podman") }) {
 			t.Error("podman checked without a quadlet stack")
 		}
+	})
+
+	// Podman starts containers without it and only warns; names such as
+	// NetworkAlias= then do not resolve.
+	t.Run("quadlet stack without aardvark-dns fails", func(t *testing.T) {
+		fakeBinDir(t, map[string]string{"git": "echo git version 2.50.0", "podman": "echo 6.2.1"})
+		aardvarkPaths = []string{filepath.Join(t.TempDir(), "missing")}
+		defer func() { aardvarkPaths = []string{aardvark} }()
+		di := &Diagnosis{}
+		di.checkEnvironment(context.Background(), deps(quadlet))
+		for _, c := range di.Checks {
+			if c.Label == "aardvark-dns" && c.Severity == SeverityAttention {
+				return
+			}
+		}
+		t.Errorf("checks = %+v, want a failed aardvark-dns check", di.Checks)
 	})
 
 	t.Run("quadlet stack without podman fails", func(t *testing.T) {

@@ -173,6 +173,12 @@ func (di *Diagnosis) checkEnvironment(ctx context.Context, d Deps) {
 		} else {
 			di.pass(catSystem, "podman "+v)
 		}
+		if p := findAardvark(); p == "" {
+			di.fail(catSystem, "aardvark-dns", "not installed: Quadlet containers cannot reach each other by name (NetworkAlias=, container names)",
+				"install aardvark-dns (Debian: apt install aardvark-dns)")
+		} else {
+			di.pass(catSystem, "aardvark-dns")
+		}
 	}
 
 	if v, err := bootstrap.CheckGit(ctx); err != nil {
@@ -291,6 +297,25 @@ func hasQuadletStacks(cfg *config.Config) bool {
 		}
 	}
 	return false
+}
+
+// aardvarkPaths are where Podman looks for aardvark-dns, its resolver for
+// container names on a network (helper_binaries_dir's defaults). Without it
+// Podman only warns and starts the containers with DNS off.
+var aardvarkPaths = []string{
+	"/usr/local/libexec/podman/aardvark-dns",
+	"/usr/local/lib/podman/aardvark-dns",
+	"/usr/libexec/podman/aardvark-dns",
+	"/usr/lib/podman/aardvark-dns",
+}
+
+func findAardvark() string {
+	for _, p := range aardvarkPaths {
+		if _, err := os.Stat(p); err == nil {
+			return p
+		}
+	}
+	return ""
 }
 
 // checkPodman returns the Podman client version. The CLI runs it directly;
