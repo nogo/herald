@@ -157,4 +157,12 @@ func TestBareCompletion_ProxyQuadletWithoutDocker(t *testing.T) {
 	if strings.Contains(with.String(), "proxy:") {
 		t.Errorf("starter config with Docker sets proxy:\n%s", with.String())
 	}
+	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte("#!/bin/sh\nexit 1\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	var denied bytes.Buffer
+	printBareCompletion(&denied, BareOptions{DataDir: t.TempDir()}, nil)
+	if !strings.Contains(denied.String(), "proxy: quadlet") {
+		t.Error("suggested Docker without access")
+	}
 }

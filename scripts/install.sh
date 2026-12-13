@@ -35,15 +35,11 @@ need_cmd() {
 # $DATA_DIR/repo/config.yml after `herald init` runs. A custom services_dir
 # requires editing ReadWritePaths below by hand.
 #
-# Docker is optional: only compose stacks need it. The Docker lines go into the
-# unit only when Docker is installed now; a ReadWritePaths entry for a missing
-# socket would stop the unit from starting. Install Docker later and rerun
-# this script: the update path rewrites the unit.
 write_service() {
     DOCKER_UNIT=""
     DOCKER_REQUIRES=""
     DOCKER_SOCK=""
-    if command -v docker >/dev/null 2>&1; then
+    if [ "$DOCKER" = yes ]; then
         DOCKER_UNIT=" docker.service"
         DOCKER_REQUIRES="Requires=docker.service"
         DOCKER_SOCK=" /var/run/docker.sock"
@@ -60,7 +56,7 @@ ${DOCKER_REQUIRES}
 Type=simple
 User=${USER}
 Group=${USER}
-ExecStart=${INSTALL_DIR}/herald serve --data-dir ${DATA_DIR}
+ExecStart=${INSTALL_DIR}/herald serve --data-dir ${DATA_DIR}${HTTP_FLAG}
 Restart=on-failure
 RestartSec=10
 TimeoutStartSec=30
@@ -99,8 +95,8 @@ SyslogIdentifier=herald
 WantedBy=multi-user.target
 EOF
 
-    # Placeholder environment file (loaded by the unit; never holds secrets at rest).
-    if [ ! -f "$DATA_DIR/environment" ]; then
+    # Only create the optional environment file on first install.
+    if [ "$IS_UPDATE" = false ] && [ ! -e "$DATA_DIR/environment" ]; then
         cat > "$DATA_DIR/environment" <<'ENVEOF'
 # Herald environment variables
 # Add environment variables here. They will be loaded by the systemd service.
@@ -147,56 +143,23 @@ setup_podman() {
     ok "Podman ready for '$USER' (subuid/subgid ranges, linger)"
 }
 
-# setup_git_push lets the operator push to the bare server repo as the herald
-# user, so its hooks run as herald and never as the operator. The hooks and
-# the repo belong to herald; if they ran as the pusher, a compromised herald
-# user could edit a hook and run code as the operator, often root, on the
-# next push. Idempotent; called on install and on every update.
-#
-# Each plain key in the operator's authorized_keys may push as herald,
-# restricted to git-shell: no shell, no forwarding. Those keys already reach
-# herald through the operator's sudo, so this grants nothing new. A key with
-# options (from=, expiry-time=, command=) is skipped: copying it would drop
-# its limits. Comments, disabled keys among them, are skipped too.
+# Restrict the key to one repository. Never evaluate client input as a command.
 setup_git_push() {
-    BARE_REPO="$DATA_DIR/server.git"
-    # Earlier releases let other users push by trusting the repo system-wide.
-    # A push as anyone but herald would run herald-owned hooks as that user.
-    if git config --system --get-all safe.directory 2>/dev/null | grep -qxF "$BARE_REPO"; then
-        git config --system --fixed-value --unset-all safe.directory "$BARE_REPO"
-        warn "Pushes to $BARE_REPO now go as '$USER': git remote set-url <remote> ssh://$USER@<host>$BARE_REPO"
-    fi
-
-    GIT_SHELL=$(command -v git-shell 2>/dev/null || true)
-    if [ -z "$GIT_SHELL" ]; then
-        warn "git-shell not found — cannot set up pushes as '$USER'"
-        return 0
-    fi
-    OPERATOR_NAME="${SUDO_USER:-root}"
-    OPERATOR_HOME=$(getent passwd "$OPERATOR_NAME" | cut -d: -f6)
-    SOURCE_KEYS="$OPERATOR_HOME/.ssh/authorized_keys"
-    HERALD_HOME=$(getent passwd "$USER" | cut -d: -f6)
-    KEYS="$HERALD_HOME/.ssh/authorized_keys"
-    install -d -o "$USER" -g "$USER" -m 700 "$HERALD_HOME/.ssh"
-    [ -f "$KEYS" ] || install -o "$USER" -g "$USER" -m 600 /dev/null "$KEYS"
-    if [ -f "$SOURCE_KEYS" ]; then
-        SKIPPED=$(awk '!/^[[:space:]]*(#|$)/ && $1 !~ /^(ssh-|ecdsa-|sk-)/' "$SOURCE_KEYS" | wc -l)
-        [ "$SKIPPED" -eq 0 ] || warn "$SKIPPED key(s) with options in $SOURCE_KEYS not copied; add them to $KEYS by hand"
-        awk '$1 ~ /^(ssh-|ecdsa-|sk-)/ && NF >= 2 {print $1, $2}' "$SOURCE_KEYS" |
-        while read -r type blob; do
-            grep -qF "$blob" "$KEYS" && continue
-            printf 'restrict,command="%s -c \\"$SSH_ORIGINAL_COMMAND\\"" %s %s %s-push\n' \
-                "$GIT_SHELL" "$type" "$blob" "$OPERATOR_NAME" >> "$KEYS"
-        done
-        ok "Keys of '$OPERATOR_NAME' may push as '$USER' (git-shell only)"
-    else
-        warn "No $SOURCE_KEYS — add a push key to $KEYS by hand, prefixed with restrict,command=\"$GIT_SHELL -c \\\"\$SSH_ORIGINAL_COMMAND\\\"\""
-    fi
-    # sshd without PAM refuses a key login for a locked account ('!'); '*'
-    # still allows no password login.
-    if getent shadow "$USER" | cut -d: -f2 | grep -q '^!'; then
-        usermod -p '*' "$USER"
-    fi
+    cat > /usr/local/lib/herald/git-access <<'GATE'
+#!/bin/sh
+case "$SSH_ORIGINAL_COMMAND" in
+    "git-upload-pack '/etc/herald/server.git'") exec git-upload-pack /etc/herald/server.git ;;
+    "git-receive-pack '/etc/herald/server.git'") exec git-receive-pack /etc/herald/server.git ;;
+    *) echo "Only fetch and push to /etc/herald/server.git are allowed" >&2; exit 1 ;;
+esac
+GATE
+    chmod 755 /usr/local/lib/herald/git-access
+    install -d -m 755 -o root -g root /home/herald/.ssh
+    printf 'restrict,command="/usr/local/lib/herald/git-access" %s\n' "$PUBLIC_KEY" > /home/herald/.ssh/authorized_keys
+    chmod 644 /home/herald/.ssh/authorized_keys
+    # Permit public keys on hosts without PAM. '*' cannot match a password.
+    usermod -p '*' "$USER"
+    ok "One SSH key authorized for /etc/herald/server.git"
 }
 
 # write_helper_units installs the root helper: a socket the herald user may
@@ -261,10 +224,10 @@ WantedBy=multi-user.target
 EOF
     install -d -o root -g root -m 755 /usr/local/lib/herald /usr/local/lib/herald/native
     systemctl daemon-reload
-    systemctl enable --now herald-helper.socket >/dev/null 2>&1 || warn "could not enable herald-helper.socket"
-    systemctl enable herald-helper.service >/dev/null 2>&1 || warn "could not enable herald-helper.service"
+    systemctl enable --now herald-helper.socket
+    systemctl enable herald-helper.service
     # A running helper keeps the old binary until it restarts.
-    systemctl try-restart herald-helper.service >/dev/null 2>&1 || true
+    systemctl try-restart herald-helper.service
     ok "Helper ready ($HELPER_SOCKET, store in $HELPER_DIR)"
 }
 
@@ -277,16 +240,52 @@ migrate_store() {
     fi
 }
 
-# --- checks ---
+usage() {
+    cat <<'HELP'
+Usage: sh install.sh [--yes] [--mode local|github|ssh] [--ssh-key FILE]
+                     [--with-docker] [--http] [--install-podman]
+Fresh installs default to local configuration and Podman. SSH requires a
+single public key file and existing sshd. GitHub requires the HTTP listener.
+--install-podman permits apt to install missing Podman. --yes accepts the
+displayed plan without a terminal. Updates preserve existing access.
+HELP
+}
 
-if [ "$(id -u)" -ne 0 ]; then
-    die "This script must be run as root. Try: sudo sh install.sh"
-fi
-
+MODE=""
+KEY_FILE=""
+DOCKER=no
+HTTP_FLAG=" --no-http"
+APT=no
+YES=no
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --help|-h) usage; exit 0 ;;
+        --mode) MODE=${2:?missing mode}; shift ;;
+        --ssh-key) KEY_FILE=${2:?missing public key file}; shift ;;
+        --with-docker) DOCKER=yes ;;
+        --http) HTTP_FLAG="" ;;
+        --install-podman) APT=yes ;;
+        --yes) YES=yes ;;
+        *) die "Unknown option: $1 (see --help)" ;;
+    esac
+    shift
+done
+[ "$(id -u)" -eq 0 ] || die "Run as root: sudo sh install.sh"
 need_cmd git
-# Compose stacks run on Docker, Quadlet stacks on Podman; one of them is enough.
-if ! command -v docker >/dev/null 2>&1 && ! command -v podman >/dev/null 2>&1; then
-    die "Docker or Podman is required"
+need_cmd systemctl
+
+# stdin may still carry the script from curl.
+ask() {
+    printf '  %s ' "$1" >&3
+    IFS= read -r answer <&3 || die "No answer. Nothing changed."
+}
+confirm() {
+    ask "$1 [y/N]"
+    case "$answer" in y|Y|yes|YES) return 0 ;; *) return 1 ;; esac
+}
+if [ "$YES" = no ]; then
+    ( : < /dev/tty ) 2>/dev/null || die "No terminal. Review --help and use --yes for unattended setup."
+    exec 3<>/dev/tty
 fi
 
 # Detect downloader
@@ -298,15 +297,84 @@ else
     die "curl or wget required"
 fi
 
-# --- detect mode ---
-
 IS_UPDATE=false
 OLD_VERSION=""
+PODMAN=no
+command -v podman >/dev/null 2>&1 && PODMAN=yes
+info "Herald setup on $(uname -srm)"
+info "Podman: $PODMAN. Docker CLI: $(command -v docker || echo absent). SSH daemon: $(command -v sshd || echo not-found)."
 if [ -x "$INSTALL_DIR/herald" ]; then
     IS_UPDATE=true
     OLD_VERSION=$("$INSTALL_DIR/herald" version 2>/dev/null || echo "unknown")
-    info "Existing installation found: $OLD_VERSION"
+    [ -z "$MODE$KEY_FILE" ] && [ -n "$HTTP_FLAG" ] && [ "$DOCKER$APT" = nono ] || die "Updates preserve setup. Use only --yes."
+    id "$USER" >/dev/null 2>&1 || die "Existing binary but no herald account. Check the installation."
+    if id -nG "$USER" | grep -qw docker; then DOCKER=yes; fi
+    [ -r "$UNIT_PATH" ] || die "Missing Herald unit. Cannot determine existing HTTP access."
+    if ! grep -Eq '^ExecStart=.*[[:space:]]--no-http([[:space:]]|$)' "$UNIT_PATH"; then HTTP_FLAG=""; fi
+    info "Remove any obsolete system-wide Git trust for $DATA_DIR/server.git."
+    info "Update $OLD_VERSION. Preserve SSH keys and Docker membership. Restart active services and migrate any old secret store."
+    warn "Older installs may have copied SSH keys. Review ~herald/.ssh/authorized_keys separately."
+else
+    if id "$USER" >/dev/null 2>&1 || [ -e /home/herald ] || [ -L /home/herald ]; then
+        die "Existing herald account or home. Refusing to replace existing access."
+    fi
+    if [ "$YES" = no ]; then
+        if [ -z "$MODE" ]; then
+            ask "Manage configuration via 1) SSH Git push, 2) GitHub, 3) local files [3]?"
+            case "$answer" in 1) MODE=ssh ;; 2) MODE=github ;; 3|'') MODE=local ;; *) die "Invalid choice" ;; esac
+        fi
+        if [ "$DOCKER" = no ] && command -v docker >/dev/null 2>&1; then
+            confirm "Grant Docker access for Compose? This grants root-equivalent access and all stack secrets." && DOCKER=yes
+        fi
+        if [ "$MODE" != github ] && [ -n "$HTTP_FLAG" ]; then
+            confirm "Enable HTTP for webhooks and public status? Defaults to all interfaces on port 9483." && HTTP_FLAG=""
+        fi
+    fi
+    MODE=${MODE:-local}
+    case "$MODE" in
+        ssh)
+            need_cmd sshd
+            need_cmd ssh-keygen
+            need_cmd runuser
+            info "Use existing SSH. One deployment key may read and change the server repo. No shell, forwarding, sshd or firewall changes."
+            if [ -z "$KEY_FILE" ] && [ "$YES" = no ]; then ask "Path to a public key on this server:"; KEY_FILE=$answer; fi
+            [ -f "$KEY_FILE" ] || die "SSH mode requires --ssh-key FILE"
+            PUBLIC_KEY=$(awk 'NR!=1 || $1 !~ /^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)|sk-ssh-ed25519@openssh.com|sk-ecdsa-sha2-nistp256@openssh.com)$/ || $2 !~ /^[A-Za-z0-9+\/=]+$/ {exit 1} {print $1, $2}' "$KEY_FILE") || die "Expected one plain SSH public key"
+            fingerprint=$(printf '%s\n' "$PUBLIC_KEY" | ssh-keygen -lf -) || die "Invalid public key"
+            info "Deployment key: $fingerprint"
+            ;;
+        github) HTTP_FLAG="" ;;
+        local) ;;
+        *) die "Choose --mode ssh, github or local" ;;
+    esac
+    [ "$MODE" = ssh ] || [ -z "$KEY_FILE" ] || die "--ssh-key requires --mode ssh"
+    if [ "$APT" = yes ]; then need_cmd apt-get; fi
+    if [ "$DOCKER" = yes ]; then
+        need_cmd docker
+        getent group docker >/dev/null || die "Docker group missing"
+    elif [ "$PODMAN" = no ]; then
+        need_cmd apt-get
+        if [ "$APT" = no ] && [ "$YES" = no ]; then
+            confirm "Install Podman and dependencies via apt?" && APT=yes
+        fi
+        [ "$APT" = yes ] || die "Install Podman first or pass --install-podman"
+    fi
+    info "Create herald account, /etc/herald and /opt/deploy. Configuration: $MODE. Install Podman via apt: $APT."
+    if [ "$DOCKER" = no ]; then info "Use server.proxy: quadlet for domains. Compose requires Docker access."; fi
+    if [ "$MODE" = ssh ]; then
+        info "Initialize Git and start Herald at boot. SSH key only for /etc/herald/server.git."
+    else
+        info "Leave SSH unchanged and Herald stopped until configured."
+    fi
 fi
+info "Download latest Herald, check SHA-256, install in $INSTALL_DIR. Enable root helper for secrets, firewall and stack users."
+info "Docker group: $DOCKER (membership grants root-equivalent access and all stack secrets)."
+if [ -n "$HTTP_FLAG" ]; then info "Daemon HTTP disabled. Local control socket only."
+else info "Daemon HTTP enabled for webhooks and status. Default bind is all interfaces on port 9483."; fi
+if [ "$PODMAN" = yes ] || [ "$APT" = yes ]; then
+    info "Podman: assign subordinate IDs and enable linger for Caddy. Allow ALL users to bind ports 80 and above if currently restricted."
+fi
+if [ "$YES" = no ]; then confirm "Apply this plan?" || die "Cancelled. Nothing changed."; fi
 
 # --- detect arch ---
 
@@ -320,7 +388,6 @@ esac
 OS=$(uname -s | tr '[:upper:]' '[:lower:]')
 case "$OS" in
     linux)  ;;
-    darwin) ;;
     *)      die "Unsupported OS: $OS" ;;
 esac
 
@@ -366,131 +433,51 @@ chmod +x "$BINARY"
 NEW_VERSION=$($BINARY version 2>/dev/null || echo "herald")
 ok "Downloaded $NEW_VERSION"
 
-# --- update path ---
+if [ -n "$HTTP_FLAG" ]; then
+    "$BINARY" serve --help | grep -q -- '--no-http' || die "Release lacks --no-http. Refusing to enable HTTP."
+fi
+if [ "$APT" = yes ] && [ "$PODMAN" = no ]; then
+    apt-get update
+    apt-get install -y podman
+fi
+if [ "$IS_UPDATE" = false ]; then
+    # The daemon needs writable application directories, never a writable
+    # parent of authorized_keys.
+    useradd -r -U -M -d /home/herald -s /bin/bash "$USER"
+    install -d -o root -g root -m 755 /home/herald
+    for dir in .local .config .cache .docker; do
+        install -d -o herald -g herald -m 700 "/home/herald/$dir"
+    done
+    if [ "$DOCKER" = yes ]; then usermod -aG docker "$USER"; fi
+    getent group "$GIT_GROUP" >/dev/null 2>&1 || groupadd "$GIT_GROUP"
+    usermod -aG "$GIT_GROUP" "$USER"
+    install -d -o "$USER" -g "$GIT_GROUP" -m 2710 "$DATA_DIR"
+    install -d -o "$USER" -g "$USER" -m 755 "$DEPLOY_DIR"
+    ok "Account and directories ready"
+fi
+
+install -m 755 "$BINARY" "$INSTALL_DIR/herald"
+write_service
+write_helper_units
+setup_podman
 
 if [ "$IS_UPDATE" = true ]; then
-    # The setup steps run on every update, also with an unchanged binary:
-    # rerunning the script is how an operator applies them after installing
-    # Podman, or repairs them.
-    if [ "$OLD_VERSION" = "$NEW_VERSION" ]; then
-        ok "Already up to date ($NEW_VERSION); refreshing setup"
-        if command -v systemctl >/dev/null 2>&1; then
-            write_service
-            write_helper_units
-            migrate_store
-            info "Unit refreshed; it applies on the next restart: systemctl restart herald"
-        fi
-        setup_podman
-        setup_git_push
-        exit 0
+    migrate_store
+    # Retire the old system-wide trust exception for daemon-owned hooks.
+    if git config --system --get-all safe.directory 2>/dev/null | grep -qxF "$DATA_DIR/server.git"; then
+        git config --system --fixed-value --unset-all safe.directory "$DATA_DIR/server.git"
     fi
-
-    info "Updating: $OLD_VERSION -> $NEW_VERSION"
-    install -m 755 "$BINARY" "$INSTALL_DIR/herald"
-    ok "Binary updated"
-
-    # Refresh the unit so hardening/path changes in this release propagate.
-    if command -v systemctl >/dev/null 2>&1; then
-        write_service
-        write_helper_units
-        migrate_store
-    fi
-    setup_podman
+    systemctl try-restart herald
+elif [ "$MODE" = ssh ]; then
+    [ -S "$HELPER_SOCKET" ] || die "Root helper socket unavailable"
+    runuser -u herald -- "$INSTALL_DIR/herald" init
+    systemctl enable --now herald
     setup_git_push
-
-    # Restart service if running
-    if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet herald 2>/dev/null; then
-        info "Restarting herald service..."
-        systemctl restart herald
-        ok "Service restarted"
-    else
-        warn "Service not running. Start with: systemctl start herald"
-    fi
-
-    cat <<EOF
-
-  ──────────────────────────────────────
-  Herald updated: $OLD_VERSION -> $NEW_VERSION
-  ──────────────────────────────────────
-EOF
-    exit 0
-fi
-
-# --- fresh install ---
-
-# Create user
-if id "$USER" >/dev/null 2>&1; then
-    ok "User '$USER' already exists"
+elif [ "$MODE" = github ]; then
+    info "Next: sudo -iu herald herald init <owner/repo>"
+    info "Then: sudo systemctl enable --now herald"
 else
-    info "Creating user '$USER'..."
-    if getent group docker >/dev/null 2>&1; then
-        useradd -r -m -d "/home/$USER" -s /bin/bash -G docker "$USER"
-        ok "User '$USER' created (docker group)"
-    else
-        useradd -r -m -d "/home/$USER" -s /bin/bash "$USER"
-        ok "User '$USER' created"
-    fi
+    install -d -o herald -g herald -m 750 "$DATA_DIR/repo"
+    info "Next: place config.yml in $DATA_DIR/repo/ readable by herald. Start with sudo systemctl enable --now herald"
 fi
-
-# Ensure user is in docker group
-if getent group docker >/dev/null 2>&1 && ! id -nG "$USER" | grep -qw docker; then
-    usermod -aG docker "$USER"
-    ok "Added '$USER' to docker group"
-fi
-
-# Group of the data dir. Pushes go over SSH as herald (setup_git_push), so the
-# operator needs no membership: a push as any other user would run herald's
-# hooks as that user. The setgid bit makes new files under $DATA_DIR inherit
-# the group.
-getent group "$GIT_GROUP" >/dev/null 2>&1 || groupadd "$GIT_GROUP"
-usermod -aG "$GIT_GROUP" "$USER"
-
-# Directories
-install -d -o "$USER" -g "$GIT_GROUP" -m 2710 "$DATA_DIR"
-install -d -o "$USER" -g "$USER" -m 755 "$DEPLOY_DIR"
-ok "Directories ready"
-
-# Install binary
-install -m 755 "$BINARY" "$INSTALL_DIR/herald"
-ok "Installed to $INSTALL_DIR/herald"
-
-# systemd unit (written disabled/stopped — there is no config until `herald init`)
-if command -v systemctl >/dev/null 2>&1; then
-    write_service
-    write_helper_units
-else
-    warn "systemd not found — skipping service install"
-fi
-setup_podman
-setup_git_push
-
-cat <<EOF
-
-  ──────────────────────────────────────
-  Herald installed: $NEW_VERSION
-
-  Binary:   $INSTALL_DIR/herald
-  User:     $USER
-  Data:     $DATA_DIR
-  Deploy:   $DEPLOY_DIR
-  Service:  $UNIT_PATH (installed, not started)
-
-  Next steps:
-
-    # 1. Bootstrap from your server repo (handles auth, secrets, webhooks):
-    sudo -iu $USER herald init <your-org/server-repo>
-
-    # ...or, without GitHub, create a bare server repo to \`git push\` to:
-    sudo -iu $USER herald init
-
-    # 2. Start the daemon (wires Caddy + webhooks on first start):
-    sudo systemctl enable --now herald
-
-  Set any required app secrets with:
-    sudo herald secret set <stack>/<key>
-
-  Uninstall later with:
-    curl -fsSL https://raw.githubusercontent.com/$REPO/main/scripts/uninstall.sh | sudo sh
-
-  ──────────────────────────────────────
-EOF
+ok "$NEW_VERSION installed. Review access with sudo herald permissions."

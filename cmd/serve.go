@@ -28,6 +28,7 @@ import (
 )
 
 var port int
+var noHTTP bool
 
 var serveCmd = &cobra.Command{
 	Use:   "serve",
@@ -42,10 +43,17 @@ var serveCmd = &cobra.Command{
 			listenPort = port
 		}
 
+		if err := checkListener(Cfg); err != nil {
+			return err
+		}
 		store := openStore(dataDir)
-		secret, err := store.Get("herald/webhook_secret")
-		if err != nil && len(Cfg.GitHubRepos(getIaCRepo(dataDir))) > 0 {
-			return fmt.Errorf("webhook secret not configured. Run: herald secret set herald/webhook_secret")
+		var secret string
+		if !noHTTP {
+			var err error
+			secret, err = store.Get("herald/webhook_secret")
+			if err != nil && len(Cfg.GitHubRepos(getIaCRepo(dataDir))) > 0 {
+				return fmt.Errorf("webhook secret not configured. Run: herald secret set herald/webhook_secret")
+			}
 		}
 
 		// live is the authoritative config shared by every daemon component. The
@@ -93,17 +101,23 @@ var serveCmd = &cobra.Command{
 			Preview: previewMgr,
 		}
 		webHandler := web.NewWebHandler(collector, live, slog.Default())
-		if webHandler != nil {
+		if !noHTTP && webHandler != nil {
 			slog.Info("public status page enabled")
 		}
 
 		runner := &maintenance.Runner{
-			DataDir:    dataDir,
-			Logger:     slog.Default(),
-			Secrets:    store,
-			Deployer:   d,
-			Config:     live,
-			Reload:     func() (*config.Config, error) { return LoadConfigWithToken(cfgFile, dataDir) },
+			DataDir:  dataDir,
+			Logger:   slog.Default(),
+			Secrets:  store,
+			Deployer: d,
+			Config:   live,
+			Reload: func() (*config.Config, error) {
+				cfg, err := LoadConfigWithToken(cfgFile, dataDir)
+				if err != nil {
+					return nil, err
+				}
+				return cfg, checkListener(cfg)
+			},
 			IaCRepo:    getIaCRepo(dataDir),
 			HeraldPort: listenPort,
 		}
@@ -172,14 +186,22 @@ var serveCmd = &cobra.Command{
 			ReadHeaderTimeout: 10 * time.Second,
 		}
 
-		ln, err := net.Listen("tcp", addr)
-		if err != nil {
-			return fmt.Errorf("listen %s: %w", addr, err)
+		var ln net.Listener
+		if !noHTTP {
+			var err error
+			ln, err = net.Listen("tcp", addr)
+			if err != nil {
+				return fmt.Errorf("listen %s: %w", addr, err)
+			}
+		} else {
+			addr = "disabled"
 		}
 		controlPath := config.DataDir(dataDir).ControlSocket()
 		controlLn, err := webhook.ListenControl(controlPath)
 		if err != nil {
-			ln.Close()
+			if ln != nil {
+				ln.Close()
+			}
 			return err
 		}
 		slog.Info("herald ready, listening on", "addr", addr, "control", controlPath)
@@ -194,6 +216,9 @@ var serveCmd = &cobra.Command{
 			srv *http.Server
 			ln  net.Listener
 		}{{httpSrv, ln}, {controlSrv, controlLn}} {
+			if served.ln == nil {
+				continue
+			}
 			go func() {
 				if err := served.srv.Serve(served.ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 					slog.Error("server error", "error", err)
@@ -281,7 +306,15 @@ func effectivePort() int {
 	return config.DefaultPort
 }
 
+func checkListener(cfg *config.Config) error {
+	if noHTTP && cfg.Server.DeployDomain != "" {
+		return errors.New("server.deploy_domain requires HTTP, remove --no-http from the Herald service")
+	}
+	return nil
+}
+
 func init() {
+	serveCmd.Flags().BoolVar(&noHTTP, "no-http", false, "Only listen on the local control socket (no webhooks, health or status page)")
 	serveCmd.GroupID = "daemon"
 	rootCmd.AddCommand(serveCmd)
 	serveCmd.Flags().IntVar(&port, "port", config.DefaultPort, "Port to listen on")

@@ -13,8 +13,10 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/nogo/herald/internal/config"
+	"github.com/nogo/herald/internal/helper"
 )
 
 // LocalRemoteCommands gives the operator one remote command per reachable network.
@@ -125,13 +127,19 @@ func printBareCompletion(w io.Writer, opts BareOptions, remotes []string) {
 	// Without Docker, the default caddy-docker-proxy cannot start once a domain
 	// appears, so the starter config picks the Quadlet Caddy up front.
 	proxy := ""
-	if _, err := exec.LookPath("docker"); err != nil {
-		proxy = "  proxy: quadlet   # no Docker here: Caddy runs as a Quadlet unit\n"
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if _, err := CheckDocker(ctx); err != nil {
+		proxy = "  proxy: quadlet   # no Docker access: Caddy runs as a Quadlet unit\n"
 	}
 	fmt.Fprintf(w, "\nOr start a new repo on your laptop:\n  mkdir server && cd server\n  git init -b main\n  cat > config.yml <<'EOF'\nserver:\n  name: %q\n  services_dir: %q\n  acme_email: ops@example.com\n%sEOF\n", name, services, proxy)
 	fmt.Fprintln(w, "  # Replace acme_email with your email; add stacks to config.yml.")
 	fmt.Fprintln(w, "  # Run one of the git remote add commands above here.")
 	fmt.Fprintf(w, "  git add config.yml\n  git commit -m 'Configure server'\n  git push %s HEAD:main\n", name)
 	fmt.Fprintln(w, "\nOn this server, start the daemon before pushing:\n  sudo systemctl enable --now herald\nCheck that a push landed:\n  herald status")
-	fmt.Fprintf(w, "\nOnly on-server copies to add to backups:\n  Bare repo: %s\n  Age store: %s and %s (keep the key with the encrypted store)\n", config.DataDir(opts.DataDir).BareRepo(), filepath.Join(opts.DataDir, "age.key"), filepath.Join(opts.DataDir, "secrets.age"))
+	storeDir := opts.DataDir
+	if _, err := os.Stat(helper.DefaultSocket); err == nil {
+		storeDir = helper.DefaultDir
+	}
+	fmt.Fprintf(w, "\nOnly on-server copies to add to backups:\n  Bare repo: %s\n  Age store: %s and %s (keep the key with the encrypted store)\n", config.DataDir(opts.DataDir).BareRepo(), filepath.Join(storeDir, "age.key"), filepath.Join(storeDir, "secrets.age"))
 }

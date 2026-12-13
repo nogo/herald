@@ -37,7 +37,7 @@ The helper builds every unit itself; the daemon supplies values only. For native
 
 Runs `herald serve` as the `herald` user, hardened by systemd (`NoNewPrivileges`, `ProtectSystem=strict`, `PrivateTmp`, …).
 
-- **With Docker** (any compose stack, or `server.proxy: docker`), the herald user is in the `docker` group. **Docker socket access is equivalent to root**: a compromised daemon owns the server, whatever the helper refuses.
+- **With Docker access** (an explicit grant on fresh installs for Compose or `server.proxy: docker`), the herald user is in the `docker` group. **Docker socket access is equivalent to root**: a compromised daemon owns the server, whatever the helper refuses.
 - **Without Docker**, the herald user is **not root-equivalent**. A compromised daemon can read its own `herald/*` secrets, run the Quadlet Caddy, and ask the helper to deploy any unpinned stack, so it can run its own code as that stack's user and use that stack's secrets. It cannot read the store, read a stack's secret values directly, touch a pinned stack, or become root.
 
 ### The server IaC repo (high trust)
@@ -128,7 +128,9 @@ Exclude `services_dir` and `/var/lib/herald-stacks` from backups, or encrypt tho
 
 ### Bare repo pushes
 
-- The operator pushes over SSH **as the herald user**. The installer copies the operator's plain keys from `authorized_keys` into herald's with `restrict` and a forced `git-shell` command: no shell, no forwarding, only git pushes and fetches. Keys with options (`from=`, `expiry-time=`, `command=`) and commented-out keys are not copied, so no limit is lost.
+- On fresh installs, only SSH mode grants a key access. The installer accepts one plain public key. Root owns the home directory, `.ssh`, and `authorized_keys`. The key uses `restrict` and a forced command that accepts only fetch and push requests for `/etc/herald/server.git`. Git runs as `herald`. A push can change what runs on the server. Protect this key like the server repo.
+- The installer leaves sshd and firewall configuration alone. Upgrades keep previous keys and restrictions. Older installers copied operator keys independently. Revoking the operator's key does not revoke those copies. Review `~herald/.ssh/authorized_keys` and the ownership of its parent directories.
+- For local and SSH modes, the default service uses `serve --no-http`. Only the local control socket accepts daemon requests. GitHub mode and explicit HTTP opt-in enable the routes below.
 - The repo and its hooks belong to herald, so the hooks run as the user that can already edit them. A push as any other user would run herald-editable hooks as that user, so herald could take over the operator, often root. Git refuses such a push: the installer no longer trusts the repo system-wide with `safe.directory`, and removes that entry from earlier releases.
 
 ### Status page
@@ -150,5 +152,5 @@ Exclude `services_dir` and `/var/lib/herald-stacks` from backups, or encrypt tho
 3. **Seal the helper's key** with `sudo herald helper seal-key`, after an offline backup of `/var/lib/herald/age.key`.
 4. **Use `herald auth login`** instead of `--github-token` flags (CLI args are visible in process listings).
 5. **Use stdin for secrets**: `echo "value" | sudo herald secret set key`, or the hidden prompt.
-6. **Review IaC repo changes**; use branch protection. Push to a bare repo only with a key restricted to `git-shell` as the herald user (`install.sh` sets that up).
+6. **Review IaC repo changes**; use branch protection. Push to a bare repo only with a key restricted to the server repo as the herald user.
 7. **Keep herald updated**: `install.sh` again; it repeats every setup step.

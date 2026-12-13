@@ -18,11 +18,34 @@ Or with wget:
 wget -qO- https://raw.githubusercontent.com/nogo/herald/main/scripts/install.sh | sh
 ```
 
-This creates a `herald` user, downloads the latest binary, and sets up directories. Run as root. It needs git and Docker or Podman. With Podman installed it also prepares the `herald` user for rootless containers: subuid/subgid ranges, linger, and `net.ipv4.ip_unprivileged_port_start=80` so a rootless Caddy can bind ports 80 and 443 (a lower value is kept).
+Run as root on Linux with systemd and Git. The installer reads answers from your terminal, including when you pipe it into `sh`. Review the plan before you confirm. It downloads Herald, verifies the archive checksum, creates the `herald` user and enables the root helper.
+
+Choose how to manage the server.
+
+- **Local files** is the default. Place `config.yml` in `/etc/herald/repo/` and run `sudo systemctl enable --now herald`.
+- **SSH** uses your existing SSH server. Give the installer a path to one public key on the VPS. Verify its fingerprint. Herald initializes the server repo, starts the daemon and prints the Git remote. Push your configuration from your laptop. Run the first deploy manually.
+- **GitHub** enables HTTP for webhooks. Follow the setup steps below to authenticate and start Herald.
+
+SSH and local installs disable the daemon's HTTP listener unless you request it. This disables webhooks, health and status endpoints. Omit `server.deploy_domain` in that mode. With HTTP enabled, the daemon listens on all interfaces on port 9483 by default. Review `server.bind` and your firewall.
+
+Choose an installed Docker for Compose only if you accept root-equivalent access. Otherwise use Podman and set `server.proxy: quadlet` for domains. On apt systems the installer can install Podman with your approval. When Podman is present, setup assigns subordinate IDs and enables user services at boot. For Caddy, it lowers the host's unprivileged port threshold to 80 if needed. This affects **all users**.
+
+Run `sudo herald permissions` to inspect installed settings, even before you create a configuration. It checks standard paths. It cannot verify firewall rules, SSH policy or systemd overrides.
+
+### Unattended setup
+
+Use `sh scripts/install.sh --help` to review options. With `--yes`, the installer prints the plan and proceeds without a terminal.
+
+```sh
+sudo sh scripts/install.sh --yes --mode ssh --ssh-key /root/deploy.pub --install-podman
+sudo sh scripts/install.sh --yes --mode github --with-docker
+```
+
+These are separate examples for fresh servers. Add `--http` for webhooks and status on SSH or local installs.
 
 ### Upgrading
 
-Run the same install command; it replaces the binary and restarts a running daemon. Coming from 3.x, read [docs/migration.md](docs/migration.md) first: 4.0 needs `service:` or `port:` on some stacks.
+Run the installer again. Use only `--yes` for unattended upgrades. The installer preserves Docker membership, existing SSH keys and the standard service's HTTP setting. It refreshes units and restarts active services. Review older copies of operator keys in `~herald/.ssh/authorized_keys` separately. Coming from 3.x, read [docs/migration.md](docs/migration.md) first.
 
 ### From source
 
@@ -30,12 +53,12 @@ Run the same install command; it replaces the binary and restarts a running daem
 git clone https://github.com/nogo/herald.git && cd herald && make
 ```
 
-## Setup
+## GitHub setup
 
 Docker is optional: compose stacks need it, Quadlet stacks (`runtime: quadlet`) run on Podman alone. A server without Docker sets `server.proxy: quadlet`, so Caddy runs as a rootless Quadlet unit too. `herald init` without a repo suggests that setting when Docker is missing.
 
 ```sh
-# 1. Install the binary, create the herald user, and install the systemd unit (root)
+# 1. Choose GitHub and grant Docker access only if you use Compose
 curl -fsSL https://raw.githubusercontent.com/nogo/herald/main/scripts/install.sh | sudo sh
 
 # 2. Bootstrap from your server's IaC repo (handles auth, secrets, webhooks)

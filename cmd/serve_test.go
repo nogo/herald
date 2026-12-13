@@ -269,3 +269,26 @@ func TestServeEmptyBareRepo(t *testing.T) {
 		t.Fatal(resp.Status)
 	}
 }
+
+func TestServeNoHTTPKeepsLocalSync(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yml")
+	if err := os.WriteFile(path, []byte("server:\n  name: host\n  services_dir: "+dir+"\n  acme_email: ops@example.com\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	// An occupied port would prevent startup if serve attempted a TCP listener.
+	ln, err := net.Listen("tcp", ":0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	daemon := heraldProcess(t, "serve", "--config", path, "--data-dir", dir, "--no-http", "--port", strconv.Itoa(ln.Addr().(*net.TCPAddr).Port))
+	if err := daemon.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { daemon.Process.Kill(); daemon.Wait() }()
+	waitFor(t, func() bool { _, err := os.Stat(config.DataDir(dir).ControlSocket()); return err == nil })
+	if err := signalSync(t.Context(), config.DataDir(dir).ControlSocket()); err != nil {
+		t.Fatal(err)
+	}
+}

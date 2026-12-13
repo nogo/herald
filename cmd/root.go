@@ -25,8 +25,9 @@ var (
 
 // skipConfigCommands are commands that run without a config file.
 var skipConfigCommands = map[string]bool{
-	"version": true,
-	"signal":  true,
+	"version":     true,
+	"permissions": true,
+	"signal":      true,
 	// check-push validates the pushed config.yml, not the deployed one.
 	"check-push": true,
 	"init":       true,
