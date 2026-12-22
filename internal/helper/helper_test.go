@@ -387,3 +387,40 @@ func TestApplyQuadlet_LimitsSliceBeforeStart(t *testing.T) {
 		t.Fatalf("want the slice limited before the restart:\n%s", calls)
 	}
 }
+
+// A deploy that cannot start must say why, and must not hand the daemon an
+// app's output: it may hold the stack's secrets.
+func TestApplyQuadlet_FailedStartNamesPodmansError(t *testing.T) {
+	for _, tc := range []struct {
+		name, journal, want string
+	}{
+		{"podman's error", "Error: an older attempt\nTrying to pull docker.io/x/mail:9...\nError: unable to copy from source docker://x/mail:9: not found\n", "Error: unable to copy from source docker://x/mail:9: not found"},
+		{"only app output", "password=hunter2\n", "sudo journalctl -u mail.service"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			log := fakeBin(t)
+			bin := filepath.Dir(log)
+			for name, script := range map[string]string{
+				"systemctl":  "#!/bin/sh\n[ \"$1\" != restart ]\n",
+				"journalctl": "#!/bin/sh\ncase \"$*\" in *_COMM=podman*_SYSTEMD_UNIT=mail.service*) cat <<'J'\n" + tc.journal + "J\n;; esac\n",
+			} {
+				if err := os.WriteFile(filepath.Join(bin, name), []byte(script), 0755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			rt := newRuntime(t, newStore(t))
+			units := map[string]string{"mail.container": "[Container]\nImage=x/mail:9\nNetwork=none\n[Install]\nWantedBy=default.target\n"}
+
+			err := rt.applyQuadlet(t.Context(), QuadletApply{Stack: "mail", Units: units})
+
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("error = %v, want it to contain %q", err, tc.want)
+			}
+			for _, unwanted := range []string{"hunter2", "older attempt"} {
+				if err != nil && strings.Contains(err.Error(), unwanted) {
+					t.Errorf("error = %v, want no %q in it", err, unwanted)
+				}
+			}
+		})
+	}
+}

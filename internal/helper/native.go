@@ -210,7 +210,7 @@ func (rt *Runtime) applyNative(ctx context.Context, in NativeApply) error {
 	if err := run(ctx, "systemctl", "enable", NativeService(in.Stack)); err != nil {
 		return err
 	}
-	if err := run(ctx, "systemctl", "restart", NativeService(in.Stack)); err != nil {
+	if err := restartServices(ctx, NativeService(in.Stack)); err != nil {
 		return err
 	}
 	rt.pruneBinaries(in.Stack, in.Binary)

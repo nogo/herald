@@ -317,7 +317,7 @@ func (rt *Runtime) applyQuadlet(ctx context.Context, in QuadletApply) error {
 	if err := run(ctx, "systemctl", "daemon-reload"); err != nil {
 		return err
 	}
-	if err := run(ctx, "systemctl", append([]string{"restart"}, mainServices(plan.units)...)...); err != nil {
+	if err := restartServices(ctx, mainServices(plan.units)...); err != nil {
 		return err
 	}
 	rt.Logger.Info("quadlet stack applied", "stack", in.Stack, "user", u.Username, "units", len(plan.units), "secrets", len(in.Secrets))
@@ -586,7 +586,47 @@ func run(ctx context.Context, name string, args ...string) error {
 	defer cancel()
 	out, err := exec.CommandContext(ctx, name, args...).CombinedOutput()
 	if err != nil {
-		return fmt.Errorf("%s %s: %w: %s", name, strings.Join(args, " "), err, strings.TrimSpace(string(out)))
+		err = fmt.Errorf("%s %s: %w", name, strings.Join(args, " "), err)
+		if text := strings.TrimSpace(string(out)); text != "" {
+			err = fmt.Errorf("%w: %s", err, text)
+		}
+		return err
 	}
 	return nil
+}
+
+// restartServices restarts a stack's services. systemctl only says that one
+// failed, so the error adds what Podman said, or where the app's output is.
+func restartServices(ctx context.Context, services ...string) error {
+	since := time.Now()
+	err := run(ctx, "systemctl", append([]string{"restart"}, services...)...)
+	if err == nil {
+		return nil
+	}
+	if cause := podmanErrors(ctx, since, services); cause != "" {
+		return fmt.Errorf("%w\n%s", err, cause)
+	}
+	return fmt.Errorf("%w\nthe app's output is on the server: sudo journalctl -u %s", err, strings.Join(services, " -u "))
+}
+
+// podmanErrors returns the last error Podman itself logged for each service since
+// then: a missing image, a port in use. It leaves out every other line, because
+// the daemon gets this text and an app's own output may hold the stack's
+// secrets. Best-effort: without a journal the error just stays short.
+func podmanErrors(ctx context.Context, since time.Time, services []string) string {
+	_ = run(ctx, "journalctl", "--sync") // or the last lines may be missing
+	var causes []string
+	for _, s := range services {
+		out, err := exec.CommandContext(ctx, "journalctl", "--no-pager", "--output=cat",
+			fmt.Sprintf("--since=@%.3f", float64(since.UnixMilli())/1000), "_COMM=podman", "_SYSTEMD_UNIT="+s).Output()
+		if err != nil {
+			continue
+		}
+		// A service systemd keeps restarting repeats itself; the last error counts.
+		if i := strings.LastIndex("\n"+string(out), "\nError:"); i >= 0 {
+			line, _, _ := strings.Cut(string(out)[i:], "\n")
+			causes = append(causes, strings.TrimSpace(line))
+		}
+	}
+	return strings.Join(causes, "\n")
 }
