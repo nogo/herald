@@ -61,6 +61,7 @@
   h2 { font-size: var(--step-2); line-height: 1.25; margin: 0 0 var(--space-2); }
   h2::before { content: "## "; color: var(--text-faint); }
   h3 { font-size: var(--step-0); line-height: 1.4; margin: 0 0 var(--space-1); }
+  * + h3 { margin-top: var(--space-2); }
 
   .lede { font-size: var(--step-1); line-height: 1.5; color: var(--text-muted); margin: 0 0 var(--space-3); }
 
@@ -345,7 +346,7 @@
       <div class="cmd"><span class="ps">~/herald $</span> <span class="typed">tmux attach -t push</span></div>
       <div class="out">
         <h2 id="push-h" class="visually-hidden">What a push does</h2>
-    <p class="visually-hidden">The terminal below shows one push: you add a stack to config.yml and push, nothing else. An editor adds a wiki stack to config.yml. The shell commits and pushes the server repo. On the server, the Herald log shows the webhook arrive, a generated secret, and docker compose up. Finally curl gets HTTP 200 from https://wiki.example.com.</p>
+    <p class="visually-hidden">The terminal below shows one release: you change a tag in config.yml and push, nothing else. An editor changes the tag of the shop stack from v1.4.0 to v1.5.0. The shell commits and pushes the server repo, and the push waits. On the server, the Herald log shows docker compose up. Then git push prints the answer: success, shop deployed, now running, and the same as one line of JSON. Finally curl gets HTTP 200 from https://shop.example.com.</p>
     <div class="term">
       <div class="panes" aria-hidden="true">
         <div class="pane ed">
@@ -363,7 +364,7 @@
         </div>
       </div>
       <div class="status">
-        <ol class="steps" id="steps" aria-hidden="true"><li>0:edit</li><li>1:push</li><li>2:webhook</li><li>3:deploy</li><li>4:live</li></ol>
+        <ol class="steps" id="steps" aria-hidden="true"><li>0:edit</li><li>1:push</li><li>2:deploy</li><li>3:answer</li><li>4:live</li></ol>
         <span class="dim">srv1 <button type="button" id="demo-toggle" hidden>pause</button></span>
       </div>
     </div>
@@ -421,23 +422,41 @@
         <h2 id="compare-h">Neighbours</h2>
         <div class="scroll-x" tabindex="0" role="region" aria-label="Comparison table, scrolls sideways">
           <table class="ps-table">
-            <thead><tr><th scope="col">TOOL</th><th scope="col">DATABASE</th><th scope="col">ON THE SERVER</th><th scope="col">CONFIG LIVES IN</th><th scope="col">DEPLOYS ON</th><th scope="col">TLS</th></tr></thead>
+            <thead><tr><th scope="col">TOOL</th><th scope="col">RUNS</th><th scope="col">DATABASE</th><th scope="col">PANEL</th><th scope="col">CONFIG LIVES IN</th><th scope="col">DEPLOYS ON</th><th scope="col">TLS</th></tr></thead>
             <tbody>
-              <tr class="self"><th scope="row">herald</th><td>none</td><td>one daemon</td><td>YAML in a server repo</td><td>webhook, git push</td><td>Caddy</td></tr>
-              <tr><th scope="row">doco-cd</th><td>none</td><td>one daemon</td><td>YAML in each repo</td><td>webhook, polling</td><td>bring your own</td></tr>
-              <tr><th scope="row">kamal</th><td>none</td><td>proxy only</td><td>YAML in the app repo</td><td>CLI over SSH</td><td>kamal-proxy</td></tr>
-              <tr><th scope="row">dokku</th><td>none</td><td>git hooks, plugins</td><td>CLI commands</td><td>git push</td><td>plugin</td></tr>
-              <tr><th scope="row">haloy</th><td>SQLite</td><td>daemon + proxy</td><td>YAML in the app repo</td><td>CLI</td><td>built in</td></tr>
-              <tr><th scope="row">disco</th><td>SQL, via migrations</td><td>daemon</td><td>dashboard, CLI</td><td>webhook</td><td>built in</td></tr>
-              <tr><th scope="row">uncloud</th><td>distributed SQLite</td><td>daemon per machine</td><td>compose + CLI</td><td>CLI over SSH</td><td>Caddy</td></tr>
-              <tr><th scope="row">komodo</th><td>MongoDB or FerretDB</td><td>core + agent</td><td>web UI, TOML sync</td><td>webhook, polling</td><td>bring your own</td></tr>
-              <tr><th scope="row">dokploy</th><td>Postgres + Redis</td><td>platform</td><td>web UI</td><td>webhook</td><td>Traefik</td></tr>
-              <tr><th scope="row">coolify</th><td>Postgres + Redis</td><td>platform</td><td>web UI</td><td>webhook</td><td>Traefik or Caddy</td></tr>
+              <tr class="self"><th scope="row">herald</th><td>Compose, Podman, binaries</td><td>none</td><td>no</td><td>a server repo</td><td>git push, webhook</td><td>Caddy</td></tr>
+              <tr><th scope="row">doco-cd</th><td>Compose, Swarm</td><td>none</td><td>no</td><td>YAML in each repo</td><td>webhook, polling</td><td>bring your own</td></tr>
+              <tr><th scope="row">single server</th><td>Docker</td><td>none</td><td>no</td><td>YAML on the server</td><td>GitHub push</td><td>Cloudflare</td></tr>
+              <tr><th scope="row">materia</th><td>Podman Quadlet</td><td>none</td><td>no</td><td>a server repo</td><td>timer</td><td>bring your own</td></tr>
+              <tr><th scope="row">orches</th><td>Podman Quadlet, systemd</td><td>none</td><td>no</td><td>a server repo</td><td>polling</td><td>bring your own</td></tr>
+              <tr><th scope="row">kamal</th><td>Docker</td><td>none</td><td>no</td><td>YAML in the app repo</td><td>CLI over SSH</td><td>kamal-proxy</td></tr>
+              <tr><th scope="row">dokku</th><td>Docker</td><td>none</td><td>no</td><td>CLI commands</td><td>git push</td><td>plugin</td></tr>
+              <tr><th scope="row">haloy</th><td>Docker</td><td>SQLite</td><td>no</td><td>YAML in the app repo</td><td>CLI</td><td>built in</td></tr>
+              <tr><th scope="row">uncloud</th><td>Compose, many servers</td><td>distributed SQLite</td><td>no</td><td>Compose files, CLI</td><td>CLI over SSH</td><td>Caddy</td></tr>
+              <tr><th scope="row">komodo</th><td>Compose, many servers</td><td>MongoDB or FerretDB</td><td>yes</td><td>web UI, TOML sync</td><td>webhook, polling</td><td>bring your own</td></tr>
+              <tr><th scope="row">levelrail</th><td>Docker or Podman</td><td>SQLite</td><td>yes</td><td>web UI, CLI</td><td>git push</td><td>built in</td></tr>
+              <tr><th scope="row">dokploy</th><td>Docker, Compose</td><td>Postgres</td><td>yes</td><td>web UI</td><td>webhook</td><td>Traefik</td></tr>
+              <tr><th scope="row">coolify</th><td>Docker, Compose</td><td>Postgres + Redis</td><td>yes</td><td>web UI</td><td>webhook</td><td>Traefik or Caddy</td></tr>
+              <tr><th scope="row">openship</th><td>Docker, Compose</td><td>Postgres + Redis</td><td>yes</td><td>web UI, JSON in the app repo</td><td>webhook, CLI</td><td>OpenResty</td></tr>
             </tbody>
           </table>
         </div>
-        <p class="note">As of October 2026, from least to most moving parts.</p>
-        <p class="note">Closest neighbour: doco-cd. It leaves routing and certificates to you.</p>
+        <p class="note">As of December 2026, from least to most moving parts.</p>
+        <h3>Which one fits you</h3>
+        <dl class="man">
+          <dt>a dashboard or a team</dt>
+          <dd>Coolify, Dokploy, Openship or Levelrail. One-click apps, managed databases, logins. They do far more, and run far more on your server.</dd>
+          <dt>several servers</dt>
+          <dd>Uncloud, Komodo or Kamal. Materia for Podman.</dd>
+          <dt>GitLab, Gitea, own proxy</dt>
+          <dd>doco-cd, the closest neighbour. It leaves routing and certificates to you.</dd>
+          <dt>only Dockerfiles</dt>
+          <dd>Single Server, if Cloudflare and Tailscale are fine.</dd>
+          <dt>one server, mixed apps</dt>
+          <dd>Herald. A compose file you found, a third-party app to lock away, a Go binary of your own: one repo, one way to deploy, one answer. Move an app from Docker to Podman without touching the others.</dd>
+        </dl>
+        <h3>What Herald does not do</h3>
+        <p class="muted">Zero-downtime deploys, automatic rollback, backups, log viewing, a second server, forges other than GitHub. It has no MCP server either: an agent pushes and reads the answer.</p>
       </div>
       <div class="cmd tail" aria-hidden="true"><span class="ps">~/herald $</span> <span class="cursor"></span></div>
     </section>
@@ -478,10 +497,9 @@ sudo systemctl enable --now herald</code></pre>
   const ed = $("ed"), edStatus = $("ed-status"), sh = $("sh"), log = $("log"), steps = $("steps"), toggle = $("demo-toggle");
   const instant = matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-  const FILE = ["server:", "  name: srv1", "", "stacks:", "  blog:", "    path: stacks/blog", "    domain: blog.example.com"];
-  const ADDED = ["  wiki:", "    path: stacks/wiki", "    domain: wiki.example.com", "    auto_deploy: true", "    secrets:",
-    "      - key: wiki/db_password", "        target: DB_PASSWORD", "        type: env", "        generate: alphanumeric"];
-  const T = "time=2026-10-05T14:02:";
+  const FILE = ["server:", "  name: srv1", "", "stacks:", "  shop:", "    repo: me/shop", "    tag: v1.4.0", "    domain: shop.example.com", "    auto_deploy: true"];
+  const TAG = 6, OLD = "4.0", NEW = "5.0"; // the edited line of FILE, and what changes at its end
+  const T = "time=2026-12-22T14:02:";
 
   let paused = false;
   let run = 0;
@@ -512,11 +530,11 @@ sudo systemctl enable --now herald</code></pre>
     for (const ch of text) { t.textContent += ch; await wait(28, id); }
     c.remove();
   }
-  function edLine(n, text, added) {
-    return line(ed, ["gut", String(n)], ["sign", added ? "+" : " "], added ? ["added", text] : text);
+  function edLine(n, text) {
+    return line(ed, ["gut", String(n)], ["sign", " "], text);
   }
   function logLine(time, msg, rest) {
-    line(log, ["dim", T + time + "+02:00 level=INFO "], ["hl", "msg=" + msg], " " + rest);
+    line(log, ["dim", T + time + "+01:00 level=INFO "], ["hl", "msg=" + msg], " " + rest);
   }
   async function cmd(text, id) {
     const d = line(sh, ["ps", "~/my-server $ "]);
@@ -527,50 +545,52 @@ sudo systemctl enable --now herald</code></pre>
 
   async function play(id) {
     ed.replaceChildren(); sh.replaceChildren(); log.replaceChildren();
-    FILE.forEach((t, i) => edLine(i + 1, t, false));
+    const lines = FILE.map((t, i) => edLine(i + 1, t));
     edStatus.textContent = "config.yml";
-    line(log, ["dim", "time=2026-10-05T14:01:58.112+02:00 level=INFO "], ["hl", 'msg="herald ready, listening on"'], " addr=:9483");
-    line(sh, ["dim", "# add a stack to config.yml and push. nothing else."]);
+    line(log, ["dim", "time=2026-12-22T14:01:58.112+01:00 level=INFO "], ["hl", 'msg="herald ready, listening on"'], " addr=disabled control=/etc/herald/herald.sock");
+    line(sh, ["dim", "# release v1.5.0: change the tag and push. nothing else."]);
     const idle = line(sh, ["ps", "~/my-server $ "], cursor());
 
     stage(0);
     await wait(900, id);
     edStatus.textContent = "-- INSERT --";
-    for (const [i, t] of ADDED.entries()) {
-      const d = line(ed, ["gut", String(FILE.length + i + 1)], ["sign", "+"]);
-      const a = span("added", ""); d.append(a);
-      await type(a, t, id);
-    }
-    edStatus.textContent = `"config.yml" ${FILE.length + ADDED.length}L written`;
+    const tag = lines[TAG];
+    const edited = span("added", FILE[TAG].slice(0, -OLD.length));
+    tag.replaceChildren(span("gut", String(TAG + 1)), span("sign", "~"), edited);
+    await wait(500, id);
+    await type(edited, NEW, id);
+    edStatus.textContent = `"config.yml" ${FILE.length}L written`;
     await wait(700, id);
 
     stage(1);
     idle.remove();
-    await cmd('git add -A && git commit -m "wiki: add stack"', id);
-    line(sh, "[main e4f5a6b] wiki: add stack");
-    line(sh, " 2 files changed, 31 insertions(+)");
-    line(sh, " create mode 100644 stacks/wiki/compose.yml");
+    await cmd('git commit -am "shop: release v1.5.0"', id);
+    line(sh, "[main e4f5a6b] shop: release v1.5.0");
+    line(sh, " 1 file changed, 1 insertion(+), 1 deletion(-)");
     await cmd("git push", id);
-    line(sh, "To github.com:me/my-server.git");
-    line(sh, "   a1b2c3d..e4f5a6b  main -> main");
-    await wait(900, id);
-
-    stage(2);
-    logLine("11.204", "webhook", 'event=push repo=me/my-server result="accepted: IaC repo push"');
-    await wait(1100, id);
-
-    stage(3);
-    logLine("12.031", '"maintenance: redeploying changed path stack"', "stack=wiki config_drift=false");
-    await wait(600, id);
-    logLine("12.040", '"generated secret"', "key=wiki/db_password");
-    await wait(600, id);
-    logLine("12.388", '"compose up"', "project=herald-wiki");
-    await wait(1600, id);
-    logLine("19.902", '"IaC push: maintenance pass complete"', "webhooks_created=0 webhooks_pruned=0 orphans=0");
+    line(sh, ["dim", "remote: "], "herald: deploying, waiting for the result");
     await wait(700, id);
 
+    stage(2);
+    logLine("12.031", '"maintenance: redeploying changed stack"', "stack=shop config_drift=true");
+    await wait(600, id);
+    logLine("12.388", '"compose up"', "project=herald-shop");
+    await wait(1900, id);
+    logLine("19.871", '"deploy complete"', "stack=shop duration=7.84s");
+    await wait(300, id);
+    logLine("19.902", '"IaC push: maintenance pass complete"', 'outcome=success message="deployed shop"');
+    await wait(400, id);
+
+    stage(3);
+    line(sh, ["dim", "remote: "], ["ok", "herald: success e4f5a6b"]);
+    line(sh, ["dim", "remote: "], "  shop: deployed, now running");
+    line(sh, ["dim", "remote: "], 'herald-receipt: {"commit":"e4f5a6b…","outcome":"success",…}');
+    line(sh, "To ssh://srv1/etc/herald/server.git");
+    line(sh, "   a1b2c3d..e4f5a6b  main -> main");
+    await wait(1600, id);
+
     stage(4);
-    await cmd("curl -sI https://wiki.example.com | head -1", id);
+    await cmd("curl -sI https://shop.example.com | head -1", id);
     line(sh, ["ok", "HTTP/2 200"]);
     line(sh, ["ps", "~/my-server $ "], cursor());
     await wait(5000, id);

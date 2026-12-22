@@ -4,7 +4,7 @@ Your repo. Your server. Herald in between.
 
 Herald is a single-binary deployment daemon for one server. It reacts to GitHub webhooks or a `git push` to the server, deploys stacks as Docker Compose projects or Podman Quadlet units, wires Caddy TLS, resolves encrypted secrets, and keeps the server reproducible from a git repo.
 
-No database. No control panel. No SSH deploy scripts.
+No database. No dashboard. No SSH deploy scripts. `git push` waits for the deploy and prints the result, as text for you and as JSON for your agent.
 
 ## Install
 
@@ -275,42 +275,50 @@ The web surface is a single public availability page: it shows only the up/degra
 
 ## Comparison
 
-As of October 2026, ordered from least to most moving parts:
+As of December 2026, from least to most moving parts:
 
-| | Database | On the server | Config lives in | Deploys on | TLS |
-|---|---|---|---|---|---|
-| **Herald** | **None** | One daemon | YAML in a server repo | Webhook, git push | Caddy |
-| [doco-cd](https://github.com/kimdre/doco-cd) | None | One daemon | YAML in each repo | Webhook, polling | Bring your own |
-| [Kamal](https://kamal-deploy.org) | None | Proxy only | YAML in the app repo | CLI over SSH | kamal-proxy |
-| [Dokku](https://dokku.com) | None | Git hooks, plugins | CLI commands | git push | Plugin |
-| [Haloy](https://haloy.dev) | SQLite | Daemon + proxy | YAML in the app repo | CLI | Built in |
-| [Disco](https://disco.cloud) | SQL, via migrations | Daemon | Dashboard, CLI | Webhook | Built in |
-| [Uncloud](https://github.com/psviderski/uncloud) | Distributed SQLite | Daemon per machine | Compose + CLI | CLI over SSH | Caddy |
-| [Komodo](https://komo.do) | MongoDB or FerretDB | Core + agent | Web UI, TOML sync | Webhook, polling | Bring your own |
-| [Dokploy](https://dokploy.com) | PostgreSQL + Redis | Platform | Web UI | Webhook | Traefik |
-| [Coolify](https://coolify.io) | PostgreSQL + Redis | Platform | Web UI | Webhook | Traefik or Caddy |
+| | Runs | Database | Panel | Config lives in | Deploys on | TLS |
+|---|---|---|---|---|---|---|
+| **Herald** | **Compose, Podman, binaries** | **None** | **No** | A server repo | git push, webhook | Caddy |
+| [doco-cd](https://github.com/kimdre/doco-cd) | Compose, Swarm | None | No | YAML in each repo | Webhook, polling | Bring your own |
+| [Single Server](https://singleserver.com) | Docker | None | No | YAML on the server | GitHub push | Cloudflare |
+| [Materia](https://github.com/stryan/materia) | Podman Quadlet | None | No | A server repo | Timer | Bring your own |
+| [orches](https://github.com/orches-team/orches) | Podman Quadlet, systemd | None | No | A server repo | Polling | Bring your own |
+| [Kamal](https://kamal-deploy.org) | Docker | None | No | YAML in the app repo | CLI over SSH | kamal-proxy |
+| [Dokku](https://dokku.com) | Docker | None | No | CLI commands | git push | Plugin |
+| [Haloy](https://haloy.dev) | Docker | SQLite | No | YAML in the app repo | CLI | Built in |
+| [Uncloud](https://github.com/psviderski/uncloud) | Compose, many servers | Distributed SQLite | No | Compose files, CLI | CLI over SSH | Caddy |
+| [Komodo](https://komo.do) | Compose, many servers | MongoDB or FerretDB | Yes | Web UI, TOML sync | Webhook, polling | Bring your own |
+| [Levelrail](https://github.com/glincker/levelrail) | Docker or Podman | SQLite | Yes | Web UI, CLI | git push | Built in |
+| [Dokploy](https://dokploy.com) | Docker, Compose | PostgreSQL | Yes | Web UI | Webhook | Traefik |
+| [Coolify](https://coolify.io) | Docker, Compose | PostgreSQL + Redis | Yes | Web UI | Webhook | Traefik or Caddy |
+| [Openship](https://openship.io) | Docker, Compose | PostgreSQL + Redis | Yes | Web UI, JSON in the app repo | Webhook, CLI | OpenResty |
 
-Of the others, Coolify, Dokploy (apps only, not compose) and Disco also run preview environments.
+**Which one fits you?**
+
+- **You want a dashboard, one-click apps, managed databases or a team login:** Coolify, Dokploy, Openship or Levelrail. They do far more than Herald, and they run far more on your server.
+- **You have several servers:** Uncloud, Komodo or Kamal. Materia does it for Podman.
+- **You use GitLab or Gitea, or already run your own reverse proxy:** doco-cd.
+- **Every app is a Dockerfile, and Cloudflare and Tailscale are fine:** Single Server.
+- **Your one server mixes things:** Herald. A compose file you found, a third-party app you want to lock away, a Go binary of your own. They share one repo, one way to deploy and one answer, and you can move an app from Docker to Podman without touching the others.
+
+**What Herald does not do:** zero-downtime deploys, automatic rollback (`git revert` and push instead), backups, log viewing, more than one server, forges other than GitHub.
+
+**With an agent.** Coolify, Dokploy, Openship, Levelrail and doco-cd bring an MCP server, so an agent gets its own access and a set of tools. Herald has none. The agent pushes, and reads what the push answers. What it can reach is what the repo describes: on a server without Docker that is every stack you have not pinned, and never root. On a server with Docker a push to the server repo is as good as root, with or without an agent.
 
 ### Herald and doco-cd
 
-doco-cd is the closest neighbour: also one daemon, also no database, also compose files from git. It has more features, and that is fine. Herald is built for what its author needs, not to match a feature list.
-
-doco-cd does more: GitLab, Gitea and other forges, Docker Swarm, several hosts, polling and sync windows, notifications, Prometheus metrics, a REST API, and secrets from external providers or SOPS.
+doco-cd is the closest neighbour: also one daemon, also no database, also compose files from git, also an answer when a deploy ends. It does more: GitLab, Gitea and other forges, Docker Swarm, several hosts, polling and sync windows, notifications, Prometheus metrics, a REST API, and secrets from external providers or SOPS.
 
 Herald covers the whole path from push to a live HTTPS URL, from one `config.yml`:
 
 - **Routing and TLS.** A domain is one line; Caddy gets the certificate. doco-cd leaves the reverse proxy to you.
-- **Docker or Podman.** A stack can run as Podman Quadlet units under systemd, ordered on host units such as a mount. A server without Docker runs Caddy as a rootless Quadlet unit too.
+- **Podman and native binaries.** A stack can run as Podman Quadlet units, ordered on host units such as a mount, or as a binary in a systemd sandbox, each as its own user.
 - **Generated secrets.** `generate:` creates a password on first deploy and keeps it age-encrypted on the server. Nobody types or sees it.
 - **Webhooks registered for you.** Herald creates and prunes them through the GitHub API.
 - **Guidance.** A bare `herald` says where setup stands and what to run next; `herald doctor` prints the fix.
 
 If you already run your own proxy and certificates and want more forges or hosts, doco-cd is the better fit.
-
-**Why Herald?** GitHub-native deploy automation for one server. One server repo drives wiring. One app repo can deploy N times. No PostgreSQL/Redis tax.
-
-**Trade-offs:** GitHub or a bare repo on the server, no other forge. One server only. No web UI for config. No app marketplace. New project.
 
 ## Architecture
 
