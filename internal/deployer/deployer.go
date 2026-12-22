@@ -14,7 +14,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/nogo/herald/internal/compose"
@@ -45,8 +44,8 @@ type Deployer struct {
 	// concurrently) leave it nil and DeployAsync runs unbounded.
 	Limiter *Limiter
 
-	stackLocks sync.Map // string → *stackLock
-	wg         sync.WaitGroup
+	queues sync.Map // string → *stackQueue
+	wg     sync.WaitGroup
 }
 
 func (d *Deployer) ui() ui.UI {
@@ -56,32 +55,64 @@ func (d *Deployer) ui() ui.UI {
 	return ui.Nop()
 }
 
-type stackLock struct {
-	mu    sync.Mutex
-	count atomic.Int32 // goroutines running or waiting, max 2
+// stackQueue serialises the async deploys of one stack: one runs, at most one
+// waits.
+type stackQueue struct {
+	run sync.Mutex // held by the running deploy
+
+	mu      sync.Mutex // guards waiting
+	waiting *asyncDeploy
 }
 
-func (d *Deployer) getStackLock(stackName string) *stackLock {
-	v, _ := d.stackLocks.LoadOrStore(stackName, &stackLock{})
-	return v.(*stackLock)
+// asyncDeploy is one submitted deploy. ref is guarded by its queue's mu until
+// the deploy starts; err may be read once done is closed.
+type asyncDeploy struct {
+	ref  string
+	done chan struct{}
+	err  error
 }
 
-// DeployAsync dispatches a deploy in a goroutine with per-stack serialization
-// and reports whether it was queued. At most one deploy may be queued per
-// stack; additional calls are dropped and report false. Callers must not treat
-// a true return as success — the deploy has only been submitted.
-func (d *Deployer) DeployAsync(stackName, ref string) bool {
-	lock := d.getStackLock(stackName)
-	if lock.count.Add(1) > 2 {
-		lock.count.Add(-1)
-		d.Logger.Info("deploy already queued, dropping", "stack", stackName)
-		return false
+// wait returns the deploy's result, or ctx's error if that ends first.
+func (a *asyncDeploy) wait(ctx context.Context) error {
+	select {
+	case <-a.done:
+		return a.err
+	case <-ctx.Done():
+		return ctx.Err()
 	}
+}
+
+// start takes the waiting deploy off the queue and returns the ref to deploy.
+func (q *stackQueue) start() string {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	ref := q.waiting.ref
+	q.waiting = nil
+	return ref
+}
+
+// DeployAsync submits a deploy and returns at once; wait blocks for its result.
+// Deploys of one stack run one at a time. A deploy that is still waiting for
+// its turn takes a further request in: it then deploys the newest ref, and both
+// callers get its result.
+func (d *Deployer) DeployAsync(stackName, ref string) (wait func(context.Context) error) {
+	v, _ := d.queues.LoadOrStore(stackName, &stackQueue{})
+	q := v.(*stackQueue)
+
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.waiting != nil {
+		d.Logger.Info("deploy already waiting, joining it", "stack", stackName)
+		q.waiting.ref = ref
+		return q.waiting.wait
+	}
+	a := &asyncDeploy{ref: ref, done: make(chan struct{})}
+	q.waiting = a
 
 	d.wg.Go(func() {
-		lock.mu.Lock()
-		defer lock.mu.Unlock()
-		defer lock.count.Add(-1)
+		defer close(a.done)
+		q.run.Lock()
+		defer q.run.Unlock()
 
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 		defer cancel()
@@ -89,17 +120,19 @@ func (d *Deployer) DeployAsync(stackName, ref string) bool {
 		if d.Limiter != nil {
 			release, err := d.Limiter.Acquire(ctx)
 			if err != nil {
+				q.start()
+				a.err = fmt.Errorf("deploy not started: %w", err)
 				d.Logger.Info("deploy not started", "stack", stackName, "error", err)
 				return
 			}
 			defer release()
 		}
 
-		if err := d.Deploy(ctx, stackName, ref); err != nil {
-			d.Logger.Error("deploy failed", "stack", stackName, "error", err)
+		if a.err = d.Deploy(ctx, stackName, q.start()); a.err != nil {
+			d.Logger.Error("deploy failed", "stack", stackName, "error", a.err)
 		}
 	})
-	return true
+	return a.wait
 }
 
 // Wait blocks until all in-progress deploys finish.
@@ -135,16 +168,6 @@ func (d *Deployer) Deploy(ctx context.Context, stackName, ref string) error {
 	}()
 
 	step := func(name string, fn func() error) error { return runStep(u, name, fn) }
-	stepDetail := func(name string, fn func() (string, error)) error {
-		u.Step(name)
-		detail, err := fn()
-		if err != nil {
-			u.StepFail(err)
-			return err
-		}
-		u.StepDone(detail)
-		return nil
-	}
 
 	// Pre-flight: check for missing required secrets.
 	deployErr = step("Preflight", func() error {
@@ -215,7 +238,7 @@ func (d *Deployer) Deploy(ctx context.Context, stackName, ref string) error {
 
 	// Resolve secrets + write env + write docker secrets.
 	var dockerSecrets map[string]string
-	deployErr = stepDetail("Secrets", func() (string, error) {
+	deployErr = runStepDetail(u, "Secrets", func() (string, error) {
 		envVars, ds, err := d.Secrets.Resolve(stack.Secrets)
 		if err != nil {
 			return "", fmt.Errorf("resolving secrets: %w", err)

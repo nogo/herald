@@ -44,7 +44,7 @@ type Options struct {
 	Pull            bool      // pull the IaC repo before reloading config
 	Webhooks        Reconcile // webhook reconciliation mode
 	RedeployChanged bool      // redeploy changed auto_deploy path stacks
-	BlockOnDeploys  bool      // run deploys synchronously (CLI) instead of async (daemon)
+	BlockOnDeploys  bool      // deploy one stack after the other (CLI) instead of side by side (daemon)
 }
 
 // stackDeployer is the subset of *deployer.Deployer a maintenance pass drives.
@@ -53,12 +53,13 @@ type Options struct {
 // real Docker host.
 type stackDeployer interface {
 	Deploy(ctx context.Context, stackName, ref string) error
-	DeployAsync(stackName, ref string) bool
+	DeployAsync(stackName, ref string) (wait func(context.Context) error)
 }
 
-// Runner performs a maintenance pass. Run is single-flight: overlapping triggers
-// (e.g. back-to-back IaC pushes) coalesce so the config swap and deploy dispatch
-// never race.
+// Runner performs a maintenance pass. Run is single-flight and ends only when
+// its deploys have ended: an overlapping trigger (back-to-back IaC pushes) waits,
+// so it cannot pull a new commit under a running deploy, and each push gets the
+// result of the commit it brought.
 type Runner struct {
 	DataDir    string
 	Logger     *slog.Logger
@@ -71,7 +72,8 @@ type Runner struct {
 
 	// PostCommitStatus reports the outcome of a pass that moved the server repo
 	// to a new commit back to that commit (a GitHub commit status), so the
-	// pusher sees it. Nil when the server repo is not on GitHub.
+	// pusher sees it: once as pending when deploys start, once with their
+	// result. Nil when the server repo is not on GitHub.
 	PostCommitStatus func(ctx context.Context, sha, state, description string) error
 
 	mu sync.Mutex
@@ -146,10 +148,16 @@ func (r *Runner) Run(ctx context.Context, opts Options) *Report {
 	r.reconcileWebhooks(ctx, cfg, opts, rep)
 
 	// Phase C: survey and act per stack.
-	r.surveyStacks(ctx, cfg, opts, configOK, rep)
+	deploys := r.surveyStacks(ctx, cfg, opts, configOK, rep)
 
 	// Phase D: orphan detection (report-only).
 	rep.Orphans = DetectOrphans(ctx, cfg)
+
+	// Phase E: collect the results of the deploys running side by side.
+	if len(deploys) > 0 {
+		r.postCommitStatus(ctx, rep, repoDir)
+		r.awaitDeploys(ctx, cfg, deploys, rep)
+	}
 
 	return rep
 }
@@ -161,8 +169,8 @@ func (r *Runner) postCommitStatus(ctx context.Context, rep *Report, repoDir stri
 	if r.PostCommitStatus == nil || rep.IaC.NewHEAD == "" || rep.IaC.NewHEAD == rep.IaC.OldHEAD {
 		return
 	}
-	state, description := rep.CommitOutcome(repoDir)
-	if err := r.PostCommitStatus(ctx, rep.IaC.NewHEAD, state, description); err != nil {
+	rc := rep.Receipt(repoDir)
+	if err := r.PostCommitStatus(ctx, rc.Commit, rc.Outcome, rc.StatusDescription()); err != nil {
 		r.Logger.Warn("posting commit status", "commit", rep.IaC.NewHEAD, "error", err)
 	}
 }
@@ -333,7 +341,10 @@ func (r *Runner) reconcileWebhooks(ctx context.Context, cfg *config.Config, opts
 	}
 }
 
-func (r *Runner) surveyStacks(ctx context.Context, cfg *config.Config, opts Options, configOK bool, rep *Report) {
+// surveyStacks reports every stack and deploys the changed ones. It returns the
+// deploys it submitted without waiting, keyed by their index in rep.Stacks.
+func (r *Runner) surveyStacks(ctx context.Context, cfg *config.Config, opts Options, configOK bool, rep *Report) map[int]func(context.Context) error {
+	deploys := map[int]func(context.Context) error{}
 	repoDir := config.DataDir(r.DataDir).Repo()
 	missingByStack := map[string][]string{}
 
@@ -369,42 +380,26 @@ func (r *Runner) surveyStacks(ctx context.Context, cfg *config.Config, opts Opti
 		// its old caddy label and the new domain never gets a certificate.
 		sr.ConfigDrift = inst.ConfigDrifted(stack)
 
+		sr.Changed = sr.ConfigDrift || r.sourceChanged(ctx, repoDir, name, stack, inst)
+
 		// The only automated deploy: a changed auto_deploy path or native stack
 		// with secrets satisfied and a valid config. Everything else is
 		// report-only. A native stack lives in config.yml alone, so its change
 		// is config drift: a new release pin.
-		if configOK && opts.RedeployChanged && (stack.Path != "" || stack.IsNative()) && stack.AutoDeploy {
-			if len(missing) > 0 {
-				sr.Action = "blocked"
-			} else {
-				changed := false
-				if stack.Path != "" {
-					var cerr error
-					changed, cerr = pathStackChanged(ctx, repoDir, inst.DeployedIaCCommit(), stack.Path)
-					if cerr != nil {
-						r.Logger.Warn("path change detection failed; redeploying to be safe",
-							"stack", name, "error", cerr)
-						changed = true
-					}
-				}
-				if changed || sr.ConfigDrift {
-					r.Logger.Info("maintenance: redeploying changed path stack",
-						"stack", name, "config_drift", sr.ConfigDrift)
-					sr.Action, sr.Detail = r.deploy(ctx, name, opts.BlockOnDeploys)
-					// Only a confirmed synchronous success clears drift: a failed
-					// attempt changed nothing, and an async submission's result
-					// isn't known yet — the next pass re-reads the real state.
-					if sr.Action == "redeployed" {
-						sr.ConfigDrift = false
-					}
-				}
-			}
-		} else if len(missing) > 0 {
+		switch {
+		case len(missing) > 0:
 			sr.Action = "blocked"
-		} else if sr.ConfigDrift {
-			// Repo stacks and manual path stacks are never auto-deployed, so drift is
-			// reported rather than acted on — same policy as before, minus the silence.
-			sr.Action = "config drift"
+		case !sr.Changed:
+		case configOK && opts.RedeployChanged && (stack.Path != "" || stack.IsNative()) && stack.AutoDeploy:
+			r.Logger.Info("maintenance: redeploying changed stack", "stack", name, "config_drift", sr.ConfigDrift)
+			if opts.BlockOnDeploys {
+				r.recordDeploy(ctx, stack, inst, &sr, r.Deployer.Deploy(ctx, name, ""))
+			} else {
+				sr.Action = "deploy queued"
+				deploys[len(rep.Stacks)] = r.Deployer.DeployAsync(name, "")
+			}
+		default:
+			sr.Action = "needs deploy"
 		}
 
 		rep.Stacks = append(rep.Stacks, sr)
@@ -413,29 +408,57 @@ func (r *Runner) surveyStacks(ctx context.Context, cfg *config.Config, opts Opti
 	if len(missingByStack) > 0 {
 		rep.MissingSecrets = missingByStack
 	}
+	return deploys
 }
 
-// deploy dispatches a stack deploy and reports what actually happened, so the
-// caller can record a StackReport that never claims success it hasn't seen.
-// Synchronous deploys (block=true) return a definitive outcome; asynchronous
-// ones only confirm the deploy was submitted, never that it completed.
-func (r *Runner) deploy(ctx context.Context, name string, block bool) (action, detail string) {
-	if block {
-		if err := r.Deployer.Deploy(ctx, name, ""); err != nil {
-			r.Logger.Error("deploy failed", "stack", name, "error", err)
-			return "deploy failed", err.Error()
+// sourceChanged reports whether a path stack's directory changed since its last
+// deploy. A stack from elsewhere has no source in the server repo.
+func (r *Runner) sourceChanged(ctx context.Context, repoDir, name string, stack config.Stack, inst deployer.Instance) bool {
+	if stack.Path == "" {
+		return false
+	}
+	changed, err := pathStackChanged(ctx, repoDir, inst.DeployedIaCCommit(), stack.Path)
+	if err != nil {
+		r.Logger.Warn("path change detection failed; treating the stack as changed", "stack", name, "error", err)
+		return true
+	}
+	return changed
+}
+
+// awaitDeploys waits for the submitted deploys and records their results. A
+// deploy still running when ctx ends stays "deploy queued".
+func (r *Runner) awaitDeploys(ctx context.Context, cfg *config.Config, deploys map[int]func(context.Context) error, rep *Report) {
+	for i, wait := range deploys {
+		sr := &rep.Stacks[i]
+		err := wait(ctx)
+		if err != nil && ctx.Err() != nil {
+			continue
 		}
-		return "redeployed", ""
+		r.recordDeploy(ctx, cfg.Stacks[sr.Name], deployer.StackInstance(cfg, sr.Name), sr, err)
 	}
-	if r.Deployer.DeployAsync(name, "") {
-		return "deploy queued", ""
-	}
-	return "deploy dropped", "a deploy for this stack is already queued or running"
 }
 
-// gitHEAD returns the short HEAD commit of repoDir, or "" if unavailable.
+// recordDeploy puts a finished deploy's result into sr, with the state it left
+// the stack in: a deploy can succeed and its container still crash at once.
+func (r *Runner) recordDeploy(ctx context.Context, stack config.Stack, inst deployer.Instance, sr *StackReport, err error) {
+	_, _, sr.State, _ = status.StackState(ctx, stack, inst, sr.Name)
+	if err == nil {
+		sr.Action = "redeployed"
+		sr.ConfigDrift = false
+		return
+	}
+	r.Logger.Error("deploy failed", "stack", sr.Name, "error", err)
+	sr.Action, sr.Detail = "deploy failed", err.Error()
+	var stage *deployer.StageError
+	if errors.As(err, &stage) {
+		sr.Stage = stage.Stage
+	}
+}
+
+// gitHEAD returns the HEAD commit of repoDir, or "" if unavailable. The full
+// hash, because it names the commit to GitHub and in a push's receipt.
 func gitHEAD(ctx context.Context, repoDir string) string {
-	out, err := githelper.CmdWithAuth(ctx, "", repoDir, "rev-parse", "--short", "HEAD").Output()
+	out, err := githelper.CmdWithAuth(ctx, "", repoDir, "rev-parse", "HEAD").Output()
 	if err != nil {
 		return ""
 	}

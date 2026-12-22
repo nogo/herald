@@ -2,12 +2,14 @@ package deployer
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nogo/herald/internal/config"
 	"github.com/nogo/herald/internal/secrets"
@@ -321,7 +323,7 @@ func TestDeploy_UnknownStack(t *testing.T) {
 	}
 }
 
-func TestDeployAsync_QueuesOneAndDropsTheRest(t *testing.T) {
+func TestDeployAsync_WaitingDeployTakesTheNewestRef(t *testing.T) {
 	e := newPipelineEnv(t)
 	gate := filepath.Join(t.TempDir(), "gate")
 	t.Setenv("HERALD_TEST_DOCKER_GATE", gate)
@@ -330,20 +332,73 @@ func TestDeployAsync_QueuesOneAndDropsTheRest(t *testing.T) {
 	d := e.deployer(map[string]config.Stack{"app": stack})
 
 	// The first deploy holds at compose up until the gate opens, so the second
-	// waits behind it and the third finds the queue full.
-	first := d.DeployAsync("app", "")
-	second := d.DeployAsync("app", "")
-	third := d.DeployAsync("app", "")
+	// waits behind it and the third joins the second.
+	first := d.DeployAsync("app", "refs/tags/v1")
+	for deadline := time.Now().Add(5 * time.Second); len(e.composeUpCalls(t)) == 0; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the first deploy never reached compose up")
+		}
+	}
+	second := d.DeployAsync("app", "refs/tags/v2")
+	third := d.DeployAsync("app", "refs/tags/v3")
 	if err := os.WriteFile(gate, nil, 0644); err != nil {
 		t.Fatal(err)
 	}
-	d.Wait()
 
-	if !first || !second || third {
-		t.Errorf("DeployAsync results = %v, %v, %v; want true, true, false", first, second, third)
+	for name, wait := range map[string]func(context.Context) error{"first": first, "second": second, "third": third} {
+		if err := wait(t.Context()); err != nil {
+			t.Errorf("%s deploy: %v", name, err)
+		}
 	}
 	if ups := e.composeUpCalls(t); len(ups) != 2 {
 		t.Errorf("compose up ran %d times, want 2", len(ups))
+	}
+	stamp := readFile(t, filepath.Join(e.servicesDir, "app", "deployed_ref"))
+	if !strings.HasPrefix(stamp, "refs/tags/v3@") {
+		t.Errorf("deployed_ref = %q, want the newest ref v3", stamp)
+	}
+}
+
+// Whoever waits for a deploy is far from the log: the error must say where it
+// stopped and why.
+func TestDeployAsync_FailureNamesStageAndCause(t *testing.T) {
+	e := newPipelineEnv(t)
+	t.Setenv("HERALD_TEST_DOCKER_FAIL_UP", "1")
+	stack := repoStack()
+	stack.Secrets = nil
+	d := e.deployer(map[string]config.Stack{"app": stack})
+
+	err := d.DeployAsync("app", "")(t.Context())
+
+	var stage *StageError
+	if !errors.As(err, &stage) || stage.Stage != "Compose up" {
+		t.Fatalf("error = %#v, want a StageError for Compose up", err)
+	}
+	if !strings.Contains(err.Error(), "fake compose up failure") {
+		t.Errorf("error = %q, want compose's own message in it", err)
+	}
+}
+
+func TestDeployAsync_WaitEndsWithItsContext(t *testing.T) {
+	e := newPipelineEnv(t)
+	gate := filepath.Join(t.TempDir(), "gate")
+	t.Setenv("HERALD_TEST_DOCKER_GATE", gate)
+	stack := repoStack()
+	stack.Secrets = nil
+	d := e.deployer(map[string]config.Stack{"app": stack})
+	wait := d.DeployAsync("app", "")
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := wait(ctx); !errors.Is(err, context.Canceled) {
+		t.Errorf("wait = %v, want context.Canceled while the deploy still runs", err)
+	}
+
+	if err := os.WriteFile(gate, nil, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := wait(t.Context()); err != nil {
+		t.Errorf("the deploy itself = %v, want it unharmed by the caller leaving", err)
 	}
 }
 
@@ -355,10 +410,9 @@ func TestDeployAsync_WaitsForLimiterCapacity(t *testing.T) {
 	d.Limiter = NewLimiter(1)
 	d.Limiter.Close()
 
-	if !d.DeployAsync("app", "") {
-		t.Fatal("DeployAsync = false, want the deploy submitted")
+	if err := d.DeployAsync("app", "")(t.Context()); !errors.Is(err, ErrLimiterClosed) {
+		t.Errorf("wait = %v, want ErrLimiterClosed", err)
 	}
-	d.Wait()
 
 	if calls := e.dockerCalls(t); len(calls) != 0 {
 		t.Errorf("deploy ran although the limiter admitted nothing: %q", calls)

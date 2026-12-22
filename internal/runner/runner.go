@@ -104,9 +104,26 @@ func RunExecCmd(ctx context.Context, logger *slog.Logger, cmd *exec.Cmd) error {
 	}
 
 	if runErr != nil {
-		return fmt.Errorf("%s: %w (duration: %s)", name, runErr, dur)
+		err := fmt.Errorf("%s: %w (duration: %s)", name, runErr, dur)
+		// Whoever gets this error (a git push, a commit status) cannot read
+		// the log, and "exit status 1" alone explains nothing.
+		if tail := lastLines(stderr.String(), 5); tail != "" {
+			err = fmt.Errorf("%w\n%s", err, tail)
+		}
+		return err
 	}
 
 	logger.Info("command completed", "cmd", name, "duration", dur)
 	return nil
+}
+
+// lastLines returns the last n non-blank lines of s.
+func lastLines(s string, n int) string {
+	var lines []string
+	for line := range strings.Lines(s) {
+		if line = strings.TrimSpace(line); line != "" {
+			lines = append(lines, line)
+		}
+	}
+	return strings.Join(lines[max(0, len(lines)-n):], "\n")
 }

@@ -1,15 +1,14 @@
 package cmd
 
 import (
-	"context"
 	"net/http"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/nogo/herald/internal/config"
+	"github.com/nogo/herald/internal/maintenance"
 	"github.com/nogo/herald/internal/webhook"
 )
 
@@ -26,31 +25,38 @@ func serveControl(t *testing.T, dataDir string, h http.Handler) {
 }
 
 func TestSignalSync(t *testing.T) {
-	for _, code := range []int{http.StatusAccepted, http.StatusServiceUnavailable} {
-		t.Run(strconv.Itoa(code), func(t *testing.T) {
-			dir := t.TempDir()
-			serveControl(t, dir, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Method != http.MethodPost || r.URL.Path != "/sync" {
-					t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
-				}
-				w.WriteHeader(code)
-				w.Write([]byte("test diagnostic"))
-			}))
-			// A proxy must never be used for the socket.
-			t.Setenv("HTTP_PROXY", "http://192.0.2.1:1")
-			err := signalSync(context.Background(), config.DataDir(dir).ControlSocket())
-			if code == http.StatusAccepted && err != nil {
-				t.Fatal(err)
+	reply := func(code int, body string) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodPost || r.URL.Path != "/sync" {
+				t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
 			}
-			if code != http.StatusAccepted && (err == nil || !strings.Contains(err.Error(), "test diagnostic")) {
-				t.Fatalf("error = %v, want rejection diagnostic", err)
-			}
-		})
+			w.WriteHeader(code)
+			w.Write([]byte(body))
+		}
 	}
+	// A proxy must never be used for the socket.
+	t.Setenv("HTTP_PROXY", "http://192.0.2.1:1")
+
+	t.Run("returns the receipt", func(t *testing.T) {
+		dir := t.TempDir()
+		serveControl(t, dir, reply(http.StatusOK, `{"commit":"abc","outcome":"success"}`))
+		rc, err := signalSync(t.Context(), config.DataDir(dir).ControlSocket())
+		if err != nil || rc.Commit != "abc" || rc.Outcome != maintenance.OutcomeSuccess {
+			t.Fatalf("receipt = %+v, %v", rc, err)
+		}
+	})
+	t.Run("a refusal carries the daemon's reason", func(t *testing.T) {
+		dir := t.TempDir()
+		serveControl(t, dir, reply(http.StatusServiceUnavailable, `{"error":"test diagnostic"}`))
+		_, err := signalSync(t.Context(), config.DataDir(dir).ControlSocket())
+		if err == nil || !strings.Contains(err.Error(), "test diagnostic") {
+			t.Fatalf("error = %v, want the daemon's diagnostic", err)
+		}
+	})
 }
 
 func TestSignalSync_DaemonNotRunning(t *testing.T) {
-	err := signalSync(context.Background(), filepath.Join(t.TempDir(), "herald.sock"))
+	_, err := signalSync(t.Context(), filepath.Join(t.TempDir(), "herald.sock"))
 	if err == nil || !strings.Contains(err.Error(), "herald serve") {
 		t.Fatalf("error = %v, want actionable connection failure", err)
 	}
@@ -61,7 +67,7 @@ func TestSignal_UsesDataDirSocket(t *testing.T) {
 	dataDir := t.TempDir()
 	serveControl(t, dataDir, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		signalled <- struct{}{}
-		w.WriteHeader(http.StatusAccepted)
+		w.Write([]byte(`{"outcome":"success"}`))
 	}))
 	if err := os.MkdirAll(filepath.Join(dataDir, "repo"), 0o755); err != nil {
 		t.Fatal(err)

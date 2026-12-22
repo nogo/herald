@@ -111,13 +111,27 @@ var serveCmd = &cobra.Command{
 		}
 		if runner.IaCRepo != "" {
 			runner.PostCommitStatus = func(ctx context.Context, sha, state, description string) error {
-				cfg := live.Load()
-				if cfg.Server.GithubToken == "" {
-					return nil
-				}
-				client := github.NewGitHubClient(cfg.Server.GithubToken, slog.Default())
-				return client.SetCommitStatus(ctx, runner.IaCRepo, sha, github.CommitStatus{State: state, Description: description, Context: "herald/" + cfg.Server.Name})
+				return setCommitStatus(ctx, live.Load(), runner.IaCRepo, sha, "", state, description)
 			}
+		}
+
+		// serverPush applies a push to the server repo, whichever way it arrived.
+		serverPush := func() maintenance.Receipt {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+			defer cancel()
+			rep := runner.Run(ctx, maintenance.Options{
+				Pull:            true,
+				Webhooks:        maintenance.ReconcileDelta,
+				RedeployChanged: true,
+			})
+			receipt := rep.Receipt(config.DataDir(dataDir).Repo())
+			slog.Info("IaC push: maintenance pass complete",
+				"outcome", receipt.Outcome,
+				"message", receipt.Message,
+				"webhooks_created", rep.Webhooks.Created,
+				"webhooks_pruned", rep.Webhooks.Pruned,
+				"orphans", len(rep.Orphans))
+			return receipt
 		}
 
 		srv := &webhook.Server{
@@ -126,22 +140,18 @@ var serveCmd = &cobra.Command{
 			Verbose: verbose,
 			Web:     webHandler,
 			OnDeploy: func(req webhook.DeployRequest) {
-				d.DeployAsync(req.StackName, req.Ref)
-			},
-			IaCRepo: getIaCRepo(dataDir),
-			OnIaCPush: func() {
 				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 				defer cancel()
-				rep := runner.Run(ctx, maintenance.Options{
-					Pull:            true,
-					Webhooks:        maintenance.ReconcileDelta,
-					RedeployChanged: true,
+				reportAppDeploy(ctx, d.DeployAsync(req.StackName, req.Ref), func(state, description string) {
+					// Best-effort: a GitHub outage must not hide a deploy that worked.
+					if err := setCommitStatus(ctx, live.Load(), req.Repo, req.Commit, req.StackName, state, description); err != nil {
+						slog.Warn("posting commit status", "stack", req.StackName, "commit", req.Commit, "error", err)
+					}
 				})
-				slog.Info("IaC push: maintenance pass complete",
-					"webhooks_created", rep.Webhooks.Created,
-					"webhooks_pruned", rep.Webhooks.Pruned,
-					"orphans", len(rep.Orphans))
 			},
+			IaCRepo:   getIaCRepo(dataDir),
+			OnIaCPush: func() { serverPush() },
+			OnSync:    func() any { return serverPush() },
 		}
 
 		addr := fmt.Sprintf("%s:%d", Cfg.Server.Bind, listenPort)
@@ -155,9 +165,15 @@ var serveCmd = &cobra.Command{
 			WriteTimeout:      30 * time.Second,
 			IdleTimeout:       2 * time.Minute,
 		}
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+
+		// No write deadline: /sync answers when the deploys have ended. Its
+		// requests end with ctx, so a push in progress cannot hold up shutdown.
 		controlSrv := &http.Server{
 			Handler:           srv.ControlHandler(),
 			ReadHeaderTimeout: 10 * time.Second,
+			BaseContext:       func(net.Listener) context.Context { return ctx },
 		}
 
 		var ln net.Listener
@@ -179,9 +195,6 @@ var serveCmd = &cobra.Command{
 			return err
 		}
 		slog.Info("herald ready, listening on", "addr", addr, "control", controlPath)
-
-		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-		defer stop()
 
 		// Record each public stack's state for the 90-day history on the page.
 		go availability.NewLog(dataDir).Run(ctx, time.Minute, live, collector.Collect, slog.Default())
@@ -244,6 +257,37 @@ var serveCmd = &cobra.Command{
 		slog.Info("herald server stopped")
 		return nil
 	},
+}
+
+// setCommitStatus shows an outcome next to a commit on GitHub, as
+// herald/<server> for the server repo and herald/<server>/<stack> for an app.
+// Without a GitHub token it does nothing.
+func setCommitStatus(ctx context.Context, cfg *config.Config, repo, sha, stack, state, description string) error {
+	if cfg.Server.GithubToken == "" {
+		return nil
+	}
+	name := "herald/" + cfg.Server.Name
+	if stack != "" {
+		name += "/" + stack
+	}
+	client := github.NewGitHubClient(cfg.Server.GithubToken, slog.Default())
+	return client.SetCommitStatus(ctx, repo, sha, github.CommitStatus{State: state, Description: description, Context: name})
+}
+
+// reportAppDeploy waits for a deploy an app push started and posts its progress
+// and result. The error itself stays in the log: an app repo can be public.
+func reportAppDeploy(ctx context.Context, wait func(context.Context) error, post func(state, description string)) {
+	post(maintenance.OutcomePending, "deploying")
+	err := wait(ctx)
+	if err == nil {
+		post(maintenance.OutcomeSuccess, "deployed")
+		return
+	}
+	message := "deploy failed"
+	if stage := (*deployer.StageError)(nil); errors.As(err, &stage) {
+		message += " at " + stage.Stage
+	}
+	post(maintenance.OutcomeFailure, message+"; the error is in the server's journal")
 }
 
 // getIaCRepo reads the git remote URL from the IaC repo clone and returns the

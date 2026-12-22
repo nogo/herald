@@ -45,7 +45,7 @@ Tools run through `go run` at a pinned version, so nothing needs installing.
 
 ### Concurrency and state
 - A long-running component takes its config as a `*config.Live` and calls `Load()` on every use. Never keep a `*config.Config` that outlives one request or deploy: a reload must reach every component without a restart.
-- Per-key serialisation uses one `sync.Map` of `*sync.Mutex` and `LoadOrStore` (`Deployer.getStackLock`). A mutex field carries a comment saying what it guards.
+- Per-key serialisation uses one `sync.Map` of `*sync.Mutex` and `LoadOrStore` (`Deployer.DeployAsync`). A mutex field carries a comment saying what it guards.
 - State files are written to a temp file in the same directory, then `os.Rename`d. Never write the target in place.
 - Every external command gets a context: `exec.CommandContext`. Use `runner.RunCmd` / `RunCmdStream` when output goes to logs or the UI.
 - An `io.Writer` from `ui.UI` may be nil (`ui.Nop`). Code that writes to one checks for nil first.

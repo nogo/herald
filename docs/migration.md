@@ -28,6 +28,8 @@ When Docker is no longer needed, uninstall it and run the installer again: the u
 
 **Preview environments are gone.** Delete `preview:` from `config.yml`; until then Herald ignores it and logs a warning. If previews are running, remove them **before** the upgrade with `herald preview remove <id>`. After it, `herald sync` reports a leftover one as the orphan `herald-preview-<id>`; remove that with `docker compose -p herald-preview-<id> down --volumes` and delete `<services_dir>/previews/`.
 
+**A push waits for its deploys.** `git push` to a bare server repo now takes as long as the deploy and prints the [result](../README.md#what-a-push-answers); it used to end at once with `sync submitted`. Existing hooks need no change. On GitHub the commit status stays pending until the deploys end. A script that calls `herald signal` gets exit code 1 when a deploy failed.
+
 ## 5.0 to 5.1
 
 **Quadlet stacks run under rootful Podman.** 5.0 ran them rootless in each stack user's own systemd manager, which needs unprivileged user namespaces; hardened servers turn those off. Now root's Podman runs them as the stack user's uid and gid, with no capabilities and no user namespace. The helper accepts only checked keys: see [runtime: quadlet](config.md#runtime-quadlet--stacks-as-podman-units). For a stack deployed under 5.0:
@@ -84,7 +86,7 @@ git remote set-url <remote> ssh://herald@<host>/etc/herald/server.git
 git push <remote> HEAD:main
 ```
 
-The push prints the `pre-receive` check and ends with `sync submitted`. If SSH refuses the login, check that sshd allows the herald user (`AllowUsers`, `AllowGroups`) and that `~herald/.ssh/authorized_keys` holds your key.
+The push prints the `pre-receive` check and ends with the result of the deploys. If SSH refuses the login, check that sshd allows the herald user (`AllowUsers`, `AllowGroups`) and that `~herald/.ssh/authorized_keys` holds your key.
 
 ### After the upgrade, with repo stacks
 

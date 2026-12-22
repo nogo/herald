@@ -2,64 +2,59 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"io"
-	"net"
-	"net/http"
-	"strings"
 	"time"
 
 	"github.com/nogo/herald/internal/config"
+	"github.com/nogo/herald/internal/maintenance"
+	"github.com/nogo/herald/internal/sockhttp"
 	"github.com/spf13/cobra"
 )
 
+// signalTimeout outlasts a maintenance pass with its deploys (30 minutes) that
+// first had to wait for another one.
+const signalTimeout = time.Hour
+
 var signalCmd = &cobra.Command{
 	Use:   "signal",
-	Short: "Ask the local daemon to sync the server repo",
+	Short: "Ask the local daemon to sync the server repo, and show the result",
 	Args:  cobra.NoArgs,
+	Long: `Ask the local daemon to pull the server repo and deploy what changed, wait for
+it, and print a receipt: which stacks deployed, failed, or need a deploy by hand.
+The last line, after "herald-receipt: ", is the same as JSON.
+
+The bare server repo's post-receive hook runs this, so git push shows it. The
+exit code is 1 when the push failed; git push itself cannot pass that on, the
+commits have already landed. Interrupting it does not stop the deploys.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		cmd.SilenceUsage = true
-		if err := signalSync(cmd.Context(), config.DataDir(dataDir).ControlSocket()); err != nil {
+		fmt.Fprintln(cmd.OutOrStdout(), "herald: deploying, waiting for the result (Ctrl-C does not stop it)")
+		receipt, err := signalSync(cmd.Context(), config.DataDir(dataDir).ControlSocket())
+		if err != nil {
 			return err
 		}
-		fmt.Fprintln(cmd.OutOrStdout(), "sync submitted")
+		if err := receipt.Render(cmd.OutOrStdout()); err != nil {
+			return err
+		}
+		if receipt.Outcome == maintenance.OutcomeFailure {
+			cmd.SilenceErrors = true // the receipt has said it
+			return errors.New("the push failed")
+		}
 		return nil
 	},
 }
 
-// signalSync posts /sync to the daemon's control socket. It dials the socket
-// directly, so the operator's proxy environment never applies.
-func signalSync(ctx context.Context, socket string) error {
-	client := &http.Client{
-		Transport: &http.Transport{
-			Proxy: nil,
-			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-				var d net.Dialer
-				return d.DialContext(ctx, "unix", socket)
-			},
-		},
-		Timeout:       5 * time.Second,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error { return http.ErrUseLastResponse },
-	}
+// signalSync posts /sync to the daemon's control socket and returns what became
+// of the push.
+func signalSync(ctx context.Context, socket string) (maintenance.Receipt, error) {
+	client := sockhttp.Client(socket, signalTimeout)
 	defer client.CloseIdleConnections()
-	// The host part is ignored: DialContext always connects to the socket.
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://herald/sync", nil)
+	receipt, err := sockhttp.Post[struct{}, maintenance.Receipt](ctx, client, "/sync", struct{}{})
 	if err != nil {
-		return fmt.Errorf("creating sync signal: %w", err)
+		return receipt, fmt.Errorf("signalling the local daemon at %s: %w; check herald serve is running with the same --data-dir and that you run this as the herald user", socket, err)
 	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return fmt.Errorf("signalling local daemon at %s: %w; check herald serve is running with the same --data-dir and that you run this as the herald user", socket, err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusAccepted {
-		body, err := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		if err != nil {
-			return fmt.Errorf("reading sync signal response: %w", err)
-		}
-		return fmt.Errorf("sync signal rejected: %s: %s", resp.Status, strings.TrimSpace(string(body)))
-	}
-	return nil
+	return receipt, nil
 }
 
 func init() {

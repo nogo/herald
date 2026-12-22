@@ -123,7 +123,7 @@ Exclude `services_dir` and `/var/lib/herald-stacks` from backups, or encrypt tho
 ### Control socket
 
 - `POST /sync`, which starts a maintenance pass, exists only on the Unix socket `<data_dir>/herald.sock` (mode 0600, owner herald). The HTTP listener has no `/sync`, so nothing Caddy forwards can reach it, also when Caddy runs on the host network and connects from loopback.
-- `herald signal` posts to that socket; the bare repo's `post-receive` hook runs it.
+- `herald signal` posts to that socket; the bare repo's `post-receive` hook runs it. The reply, and so the output of `git push`, carries the error of a failed deploy: whoever may push may read it. On an app repo, which can be public, the commit status names only the failed stage.
 
 ### Bare repo pushes
 

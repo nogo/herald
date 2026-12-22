@@ -18,6 +18,10 @@ Herald is a single Go binary that runs as a systemd service. It has no database 
 - The same repo can be deployed several times under different stack names, branches, tags, or domains.
 - Compose projects are named `herald-<stack>`. Use plain `docker compose` / `docker logs`, `sudo systemctl --user -M herald-<stack>@ status <stack>.service` for Quadlet stacks, `journalctl -u herald-<stack>` for native stacks; Herald does not wrap them.
 
+## What a push answers
+
+`git push` to a bare server repo waits for the deploys and prints the result as `remote:` lines. The last one is `herald-receipt: ` and one line of JSON: `commit`, `outcome` (`success`, `failure`, `pending`), `message`, and per stack `stack`, `outcome` (`deployed`, `failed`, `blocked`, `needs deploy`, `deploying`), `stage`, `state`, `message`. `git push` exits 0 even when a deploy failed: read `outcome`. On GitHub, read the commit status `herald/<server name>` on the server-repo commit, or `herald/<server name>/<stack>` on the app-repo commit.
+
 ## Minimal config
 
 ```yaml
@@ -69,6 +73,7 @@ herald init [owner/repo]    Bootstrap from a server repo (no argument: bare repo
 herald deploy <stack>|--all Deploy stacks
 herald down <stack>         Stop a stack (compose: remove containers; Quadlet: uninstall units)
 herald sync                 Pull server repo, reconcile config and webhooks
+herald signal               The same through the daemon; prints the receipt, exits 1 on failure
 herald status               Stacks, domains, health
 herald doctor               Diagnose problems, print fix commands
 herald secret set|list      Manage secrets (set with sudo)

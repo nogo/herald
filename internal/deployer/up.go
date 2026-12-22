@@ -51,14 +51,30 @@ func up(ctx context.Context, inst Instance, spec upSpec, logger *slog.Logger, u 
 	return runStep(u, "Compose up", func() error { return composeUp(ctx, inst, spec.ComposeFile, logger, u) })
 }
 
-// runStep reports fn to u as one named step.
+// StageError is a deploy that failed in a named step, so a caller far from the
+// log can say where it stopped. The message is the cause's alone.
+type StageError struct {
+	Stage string
+	Err   error
+}
+
+func (e *StageError) Error() string { return e.Err.Error() }
+func (e *StageError) Unwrap() error { return e.Err }
+
+// runStep reports fn to u as one named step. A failure is a *StageError.
 func runStep(u ui.UI, name string, fn func() error) error {
+	return runStepDetail(u, name, func() (string, error) { return "", fn() })
+}
+
+// runStepDetail is runStep for a step that has something to say on success.
+func runStepDetail(u ui.UI, name string, fn func() (string, error)) error {
 	u.Step(name)
-	if err := fn(); err != nil {
+	detail, err := fn()
+	if err != nil {
 		u.StepFail(err)
-		return err
+		return &StageError{Stage: name, Err: err}
 	}
-	u.StepDone("")
+	u.StepDone(detail)
 	return nil
 }
 

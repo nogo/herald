@@ -134,6 +134,10 @@ type Server struct {
 	IaCRepo   string              // GitHub full name of the server IaC repo, e.g. "nogo/srv2"
 	OnIaCPush func()              // called when a push to IaCRepo is received; may be nil
 
+	// OnSync runs a maintenance pass for POST /sync and returns the reply's
+	// JSON body: what became of the push. Nil refuses the route.
+	OnSync func() any
+
 	seen seenBodies // signed bodies already handled; a repeat is a replay
 }
 
@@ -172,13 +176,23 @@ func (s *Server) ControlHandler() http.Handler {
 	return mux
 }
 
+// handleSync answers once the pass has ended, deploys included, so `git push` can
+// show their result. The pass outlives the request: a pusher who gives up
+// waiting does not stop a deploy halfway.
 func (s *Server) handleSync(w http.ResponseWriter, r *http.Request) {
-	if s.OnIaCPush == nil {
+	if s.OnSync == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "sync is not configured"})
 		return
 	}
-	s.dispatch(s.OnIaCPush)
-	writeJSON(w, http.StatusAccepted, map[string]string{"message": "sync submitted"})
+	reply := make(chan any, 1)
+	s.dispatch(func() { reply <- s.OnSync() })
+	select {
+	case v := <-reply:
+		writeJSON(w, http.StatusOK, v)
+	case <-r.Context().Done():
+		// The pusher left, or the daemon is stopping (its base context ends).
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "herald is stopping; check the deploy with herald status"})
+	}
 }
 
 // ListenControl opens the control socket at path, readable and writable by

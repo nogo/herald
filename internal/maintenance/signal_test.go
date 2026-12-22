@@ -3,11 +3,13 @@ package maintenance
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -48,7 +50,7 @@ esac
 	write(filepath.Join(dir, "docker"), "#!/bin/sh\nexit 1\n", 0755)
 	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
 	live := config.NewLive(cfg)
-	fd := &fakeDeployer{asyncQueued: true}
+	fd := &fakeDeployer{}
 	r := &Runner{DataDir: dir, Logger: discardLogger(t), Secrets: secrets.NewStore(dir), Config: live, Deployer: fd,
 		Reload: func() (*config.Config, error) {
 			head, err := os.ReadFile(filepath.Join(repo, "head"))
@@ -66,14 +68,20 @@ esac
 		return nil
 	}
 	done := make(chan *Report, 1)
-	s := &webhook.Server{OnIaCPush: func() {
-		done <- r.Run(context.Background(), Options{Pull: true, Webhooks: ReconcileDelta, RedeployChanged: true})
+	s := &webhook.Server{OnSync: func() any {
+		rep := r.Run(context.Background(), Options{Pull: true, Webhooks: ReconcileDelta, RedeployChanged: true})
+		done <- rep
+		return rep.Receipt(repo)
 	}}
 	req := httptest.NewRequest(http.MethodPost, "/sync", nil)
 	response := httptest.NewRecorder()
 	s.ControlHandler().ServeHTTP(response, req)
-	if response.Code != http.StatusAccepted {
-		t.Fatalf("signal status = %d", response.Code)
+	var receipt Receipt
+	if err := json.Unmarshal(response.Body.Bytes(), &receipt); err != nil || response.Code != http.StatusOK {
+		t.Fatalf("signal reply = %d %s, %v", response.Code, response.Body, err)
+	}
+	if receipt.Commit != "new" || receipt.Outcome != OutcomeSuccess || len(receipt.Stacks) != 1 || receipt.Stacks[0].Outcome != "deployed" {
+		t.Fatalf("receipt = %+v, want one deployed stack at commit new", receipt)
 	}
 	select {
 	case rep := <-done:
@@ -86,8 +94,8 @@ esac
 		if len(fd.asyncCalls) != 1 || fd.asyncCalls[0] != name {
 			t.Fatalf("deploys = %v", fd.asyncCalls)
 		}
-		if want := "new success config applied, 1 stack(s) redeploying"; len(posted) != 1 || posted[0] != want {
-			t.Fatalf("commit statuses = %q, want [%q]", posted, want)
+		if want := []string{"new pending deploying app", "new success deployed app"}; !slices.Equal(posted, want) {
+			t.Fatalf("commit statuses = %q, want %q", posted, want)
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("signal did not complete maintenance")
@@ -117,7 +125,7 @@ func TestMissingConfigBlocksDeploysAndLogsPath(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "repo", "config.yml")
 	var logs bytes.Buffer
-	fd := &fakeDeployer{asyncQueued: true}
+	fd := &fakeDeployer{}
 	live := config.NewLive(cfg)
 	r := &Runner{DataDir: dir, Logger: slog.New(slog.NewTextHandler(&logs, nil)), Secrets: secrets.NewStore(dir), Config: live, Deployer: fd,
 		Reload: func() (*config.Config, error) { return config.Load(path) }}

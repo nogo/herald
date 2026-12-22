@@ -163,22 +163,35 @@ Everything Herald manages is a stack: a Docker Compose project, a set of Quadlet
 
 A config push that would leave a stack without a route (no `service:` among several services, no declared or explicit `port:`) is rejected as a whole: the daemon keeps the previous config and deploys nothing. On a GitHub server repo the commit gets a ✗ status naming the stack; `herald init` without a repo installs a `pre-receive` hook that rejects such a push before it lands, so `git push` prints the error.
 
-For a server repo with a local bare repo or non-GitHub `origin`, a git
-`post-receive` hook can send the daemon a sync signal with:
+### What a push answers
 
-```sh
-herald signal
+A push waits for its deploys and says what became of them. To a bare repo on the server, `git push` prints the receipt:
+
+```text
+remote: herald: failure 55ebcfe
+remote:   wiki: deployed, now running
+remote:   shop: failed at Compose up, now running: exit status 1
+remote:     no such image: registry.example.com/shop:v9
+remote: herald-receipt: {"commit":"55ebcfe…","outcome":"failure","message":"shop: failed at …","stacks":[…]}
 ```
 
-Run it as the herald user; the hook does, because pushes go over SSH as
-herald. It posts to the daemon's control socket, `<data-dir>/herald.sock`,
-which only the herald user can open. It exits non-zero with a diagnostic if the
-daemon is unreachable or rejects the signal. Success means maintenance was
-submitted: the daemon pulls its `<data-dir>/repo` clone, reloads config, and
-redeploys changed `auto_deploy` path stacks. After the pass finishes,
-`herald status` shows the server-repo commit. With only path stacks and a
-non-GitHub server repo, no GitHub token or webhook secret is needed and webhook
-reconciliation is skipped.
+The last line is the same receipt as JSON, for a script or an agent. `git push` itself exits 0 even when a deploy failed, because the commits have landed, so read `outcome`:
+
+| Field | Meaning |
+|---|---|
+| `commit` | the server-repo commit now applied |
+| `outcome` | `success`, `failure`, or `pending` when a deploy outlasted the 30-minute wait |
+| `message` | the first failure, or what was deployed |
+| `stacks[].outcome` | `deployed`, `failed`, `blocked` (a secret is missing), `needs deploy` (changed or new, but its deploy is manual), `deploying` |
+| `stacks[].stage` | the step a failed deploy stopped in, such as `Git sync` or `Compose up` |
+| `stacks[].state` | the containers or services right after the deploy: `running`, `degraded`, `stopped` |
+| `stacks[].message` | the error, or the command that helps |
+
+`deployed` means the deploy finished. `state` is a first look: an app that crashes a minute later still shows `running` here, so check it with a request.
+
+On GitHub the same outcome is the commit status `herald/<server name>` on the server-repo commit, and `herald/<server name>/<stack>` on the app-repo commit that started a deploy: pending, then ✓ or ✗. An app repo can be public, so its status names the failed stage and leaves the error in the server's journal.
+
+The bare repo's `post-receive` hook gets the receipt from `herald signal`, which you can also run by hand as the herald user. It asks the daemon over its control socket, `<data-dir>/herald.sock`, which only the herald user can open, and exits 1 when the push failed. Interrupting it does not stop the deploys. With only path stacks and a non-GitHub server repo, no GitHub token or webhook secret is needed.
 
 The sync route exists only on the control socket. The HTTP listener, which
 Caddy exposes to the internet, has no `/sync`.
@@ -191,7 +204,7 @@ Run `herald` on its own to see where setup stands and the command to run next.
 ```
 herald serve                Start webhook listener (runs as the systemd service)
 herald sync                 Pull IaC repo + reconcile config + sync webhooks
-herald signal               Ask the local daemon to sync the server repo
+herald signal               Ask the local daemon to sync the server repo, and show the result
 herald status               Show apps, services, domains, health (with CPU/mem)
 herald doctor               Diagnose deploy/wiring problems with fix commands
 ```

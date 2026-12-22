@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nogo/herald/internal/config"
 	"github.com/nogo/herald/internal/deployer"
@@ -88,8 +89,8 @@ func TestPathStackChanged(t *testing.T) {
 // and lets the test dictate the outcome, so surveyStacks' handling of deploy
 // results can be tested without a real Docker host.
 type fakeDeployer struct {
-	deployErr   error
-	asyncQueued bool
+	deployErr error         // the result of every deploy
+	hold      chan struct{} // when set, async deploys end only once it closes
 
 	deployCalls []string
 	asyncCalls  []string
@@ -100,9 +101,18 @@ func (f *fakeDeployer) Deploy(_ context.Context, stackName, _ string) error {
 	return f.deployErr
 }
 
-func (f *fakeDeployer) DeployAsync(stackName, _ string) bool {
+func (f *fakeDeployer) DeployAsync(stackName, _ string) func(context.Context) error {
 	f.asyncCalls = append(f.asyncCalls, stackName)
-	return f.asyncQueued
+	return func(ctx context.Context) error {
+		if f.hold != nil {
+			select {
+			case <-f.hold:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		return f.deployErr
+	}
 }
 
 // autoDeployConfig builds a config with a single auto-deploy path stack whose
@@ -189,55 +199,122 @@ func TestSurveyStacksSyncDeployFailure(t *testing.T) {
 	}
 }
 
-func TestSurveyStacksAsyncSubmission(t *testing.T) {
-	cfg, _, _ := autoDeployConfig(t, true)
-	fd := &fakeDeployer{asyncQueued: true}
-	r := &Runner{
-		DataDir:  t.TempDir(),
+// newTestRunner returns a runner whose server repo holds cfg and a routable
+// compose file for its stack "app".
+func newTestRunner(t *testing.T, cfg *config.Config, fd *fakeDeployer) *Runner {
+	t.Helper()
+	dataDir := t.TempDir()
+	app := filepath.Join(config.DataDir(dataDir).Repo(), "app")
+	if err := os.MkdirAll(app, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(app, "compose.yml"), []byte("services:\n  app:\n    expose: [\"80\"]\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	return &Runner{
+		DataDir:  dataDir,
 		Logger:   discardLogger(t),
 		Secrets:  secrets.NewStore(t.TempDir()),
 		Deployer: fd,
-	}
-	rep := &Report{}
-	// BlockOnDeploys is false: the daemon path, which dispatches and moves on.
-	r.surveyStacks(context.Background(), cfg, Options{RedeployChanged: true}, true, rep)
-
-	if len(fd.asyncCalls) != 1 || len(fd.deployCalls) != 0 {
-		t.Fatalf("expected one async submission, got sync=%v async=%v", fd.deployCalls, fd.asyncCalls)
-	}
-	sr := rep.Stacks[0]
-	if sr.Action == "redeployed" {
-		t.Error("an async submission must never be reported as completed")
-	}
-	if sr.Action != "deploy queued" {
-		t.Errorf("got Action %q, want %q", sr.Action, "deploy queued")
-	}
-	if !sr.ConfigDrift {
-		t.Error("ConfigDrift must stay set until the async result is known")
-	}
-	if rep.Failed() {
-		t.Error("a queued submission is not a failure")
+		Config:   config.NewLive(cfg),
+		Reload:   func() (*config.Config, error) { return cfg, nil },
 	}
 }
 
-func TestSurveyStacksAsyncDropped(t *testing.T) {
-	cfg, _, _ := autoDeployConfig(t, false)
-	fd := &fakeDeployer{asyncQueued: false}
-	r := &Runner{
-		DataDir:  t.TempDir(),
-		Logger:   discardLogger(t),
-		Secrets:  secrets.NewStore(t.TempDir()),
-		Deployer: fd,
-	}
-	rep := &Report{}
-	r.surveyStacks(context.Background(), cfg, Options{RedeployChanged: true}, true, rep)
+// The daemon runs deploys side by side, and its pass ends with their results.
+func TestRunReportsAsyncDeployResults(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		err        error
+		wantAction string
+		wantStage  string
+	}{
+		{"success", nil, "redeployed", ""},
+		{"failure", &deployer.StageError{Stage: "Compose up", Err: errors.New("boom")}, "deploy failed", "Compose up"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			installFakeComposePS(t, `{"Service":"web","State":"running"}`)
+			cfg, _, _ := autoDeployConfig(t, true)
+			fd := &fakeDeployer{deployErr: tc.err}
 
-	sr := rep.Stacks[0]
-	if sr.Action != "deploy dropped" {
-		t.Errorf("got Action %q, want %q", sr.Action, "deploy dropped")
+			rep := newTestRunner(t, cfg, fd).Run(t.Context(), Options{RedeployChanged: true})
+
+			if len(fd.asyncCalls) != 1 || len(fd.deployCalls) != 0 {
+				t.Fatalf("expected one async deploy, got sync=%v async=%v", fd.deployCalls, fd.asyncCalls)
+			}
+			sr := rep.Stacks[0]
+			if sr.Action != tc.wantAction || sr.Stage != tc.wantStage || sr.State != "running" {
+				t.Errorf("stack report = %+v, want action %q, stage %q, state running", sr, tc.wantAction, tc.wantStage)
+			}
+			if sr.ConfigDrift != (tc.err != nil) {
+				t.Errorf("ConfigDrift = %v after deploy error %v", sr.ConfigDrift, tc.err)
+			}
+			if rep.Failed() != (tc.err != nil) {
+				t.Errorf("Failed() = %v after deploy error %v", rep.Failed(), tc.err)
+			}
+		})
 	}
-	if sr.Detail == "" {
-		t.Error("a dropped submission should explain why in Detail")
+}
+
+// A pass that runs out of time must not turn an unknown result into a failure
+// or a success.
+func TestRunTimeoutLeavesDeployQueued(t *testing.T) {
+	cfg, _, _ := autoDeployConfig(t, true)
+	fd := &fakeDeployer{hold: make(chan struct{})}
+	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+
+	rep := newTestRunner(t, cfg, fd).Run(ctx, Options{RedeployChanged: true})
+
+	if got := rep.Stacks[0].Action; got != "deploy queued" {
+		t.Errorf("Action = %q, want %q", got, "deploy queued")
+	}
+	if got := rep.Receipt("").Outcome; got != OutcomePending {
+		t.Errorf("receipt outcome = %q, want %q", got, OutcomePending)
+	}
+}
+
+// A second push must not move the checkout while the first one's deploy reads
+// it, so its pass waits.
+func TestRunHoldsTheNextPassUntilDeploysEnd(t *testing.T) {
+	cfg, _, _ := autoDeployConfig(t, true)
+	fd := &fakeDeployer{hold: make(chan struct{})}
+	r := newTestRunner(t, cfg, fd)
+	posted := make(chan struct{}, 1)
+	reloads := make(chan struct{}, 2)
+	r.Reload = func() (*config.Config, error) { reloads <- struct{}{}; return cfg, nil }
+
+	first := make(chan struct{})
+	go func() { r.Run(t.Context(), Options{RedeployChanged: true}); close(first) }()
+	<-reloads
+	go func() { r.Run(t.Context(), Options{}); posted <- struct{}{} }()
+
+	select {
+	case <-reloads:
+		t.Fatal("the second pass reloaded the config while a deploy was running")
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(fd.hold)
+	<-first
+	<-posted
+}
+
+// A manual stack stays manual, but a push that changes it must not look done.
+func TestSurveyStacksManualStackNeedsDeploy(t *testing.T) {
+	cfg, stack, name := autoDeployConfig(t, false)
+	stack.AutoDeploy = false
+	cfg.Stacks[name] = stack
+	fd := &fakeDeployer{}
+	rep := &Report{}
+
+	// No git repo behind the runner: the change check fails, which counts as changed.
+	newTestRunner(t, cfg, fd).surveyStacks(t.Context(), cfg, Options{RedeployChanged: true}, true, rep)
+
+	if len(fd.asyncCalls)+len(fd.deployCalls) != 0 {
+		t.Fatalf("a stack without auto_deploy was deployed: %+v", fd)
+	}
+	if sr := rep.Stacks[0]; sr.Action != "needs deploy" || !sr.Changed {
+		t.Errorf("stack report = %+v, want a changed stack that needs a deploy", sr)
 	}
 }
 
@@ -341,40 +418,6 @@ func TestEnsureCaddy_ReappliesDNSSetupWhileRunning(t *testing.T) {
 				t.Errorf("compose up ran = %v, want %v", err == nil, tc.applied)
 			}
 		})
-	}
-}
-
-func TestCommitOutcome(t *testing.T) {
-	long := strings.Repeat("x", 300)
-	cases := []struct {
-		name      string
-		rep       Report
-		wantState string
-		wantDesc  string
-	}{
-		{"rejected config names paths relative to the repo",
-			Report{Config: ConfigResult{Error: "stack \"shop\": compose file /data/repo/shop/compose.yml has\nseveral services"}},
-			"failure", `config rejected, nothing deployed: stack "shop": compose file shop/compose.yml has several services`},
-		{"failed deploy",
-			Report{Config: ConfigResult{Loaded: true}, Stacks: []StackReport{{Name: "wiki", Action: "none"}, {Name: "shop", Action: "deploy failed", Detail: "image not found"}}},
-			"failure", `stack "shop": deploy failed: image not found`},
-		{"applied with queued deploys",
-			Report{Config: ConfigResult{Loaded: true}, Stacks: []StackReport{{Action: "deploy queued"}, {Action: "redeployed"}, {Action: "none"}}},
-			"success", "config applied, 2 stack(s) redeploying"},
-		{"applied without deploys", Report{Config: ConfigResult{Loaded: true}}, "success", "config applied"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			state, desc := tc.rep.CommitOutcome("/data/repo")
-			if state != tc.wantState || desc != tc.wantDesc {
-				t.Errorf("CommitOutcome = %q, %q; want %q, %q", state, desc, tc.wantState, tc.wantDesc)
-			}
-		})
-	}
-
-	_, desc := (&Report{Config: ConfigResult{Error: long}}).CommitOutcome("/data/repo")
-	if n := len([]rune(desc)); n != 140 || !strings.HasSuffix(desc, "…") {
-		t.Errorf("long description: %d runes, ends %q; want 140 ending in …", n, desc[len(desc)-5:])
 	}
 }
 

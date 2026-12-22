@@ -6,17 +6,20 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/nogo/herald/internal/config"
+	"github.com/nogo/herald/internal/deployer"
 	bootstrap "github.com/nogo/herald/internal/init"
 	"github.com/nogo/herald/internal/maintenance"
 	"github.com/nogo/herald/internal/status"
@@ -137,7 +140,7 @@ esac
 			write(filepath.Join(repo, "upstream-head"), "bbbbbbb\n", 0644)
 			write(filepath.Join(repo, "upstream-config"), strings.Replace(configText, "initial", "updated", 1), 0644)
 			output, err := heraldProcess(t, "signal", "--data-dir", dir).CombinedOutput()
-			if err != nil || !bytes.Contains(output, []byte("sync submitted")) {
+			if err != nil || !bytes.Contains(output, []byte("herald: success bbbbbbb")) {
 				t.Fatalf("signal: %s, %v", output, err)
 			}
 			waitFor(t, func() bool {
@@ -166,8 +169,8 @@ esac
 			if err := os.Remove(filepath.Join(repo, "upstream-config")); err != nil {
 				t.Fatal(err)
 			}
-			if output, err := heraldProcess(t, "signal", "--data-dir", dir).CombinedOutput(); err != nil {
-				t.Fatalf("signal: %s, %v", output, err)
+			if output, err := heraldProcess(t, "signal", "--data-dir", dir).CombinedOutput(); err == nil || !bytes.Contains(output, []byte("herald: failure ccccccc")) {
+				t.Fatalf("signal: %s, %v; want exit code 1 and a failure receipt", output, err)
 			}
 			waitFor(t, func() bool {
 				rep, err := maintenance.LoadReport(dir)
@@ -253,8 +256,8 @@ func TestServeEmptyBareRepo(t *testing.T) {
 			t.Fatalf("git %v: %s, %v", args, out, err)
 		}
 	}
-	if out, err := heraldProcess(t, "signal", "--data-dir", dir).CombinedOutput(); err != nil {
-		t.Fatalf("signal: %s, %v", out, err)
+	if out, err := heraldProcess(t, "signal", "--data-dir", dir).CombinedOutput(); err == nil || !bytes.Contains(out, []byte("config rejected")) {
+		t.Fatalf("signal: %s, %v; want a receipt that rejects the missing config", out, err)
 	}
 	waitFor(t, func() bool {
 		rep, err := maintenance.LoadReport(dir)
@@ -288,7 +291,119 @@ func TestServeNoHTTPKeepsLocalSync(t *testing.T) {
 	}
 	defer func() { daemon.Process.Kill(); daemon.Wait() }()
 	waitFor(t, func() bool { _, err := os.Stat(config.DataDir(dir).ControlSocket()); return err == nil })
-	if err := signalSync(t.Context(), config.DataDir(dir).ControlSocket()); err != nil {
+	if _, err := signalSync(t.Context(), config.DataDir(dir).ControlSocket()); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// The promise of a bare-repo server: `git push` itself says whether the deploy
+// worked. Real git, real hooks and the real daemon; only docker is fake.
+func TestPushPrintsDeployResult(t *testing.T) {
+	dir := t.TempDir()
+	bin := t.TempDir()
+	services := filepath.Join(dir, "services")
+	// The hooks run this script as herald: the test binary's own CLI.
+	herald := filepath.Join(bin, "herald")
+	writeExecutable := func(path, script string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(script), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeExecutable(herald, fmt.Sprintf("#!/bin/sh\nHERALD_TEST_PROCESS=1 exec '%s' -test.run='^TestHeraldProcess$' -- \"$@\"\n", os.Args[0]))
+	writeExecutable(filepath.Join(bin, "docker"), `#!/bin/sh
+case " $* " in
+*" ps "*) echo '{"Service":"web","State":"running"}' ;;
+*" up "*) if grep -q broken compose.yml; then echo "no such image: broken" >&2; exit 1; fi ;;
+esac
+`)
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	if err := bootstrap.InitBare(t.Context(), io.Discard, bootstrap.BareOptions{DataDir: dir, HeraldBin: herald}); err != nil {
+		t.Fatal(err)
+	}
+	daemon := heraldProcess(t, "serve", "--data-dir", dir, "--no-http")
+	if err := daemon.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { daemon.Process.Kill(); daemon.Wait() }()
+	waitFor(t, func() bool { _, err := os.Stat(config.DataDir(dir).ControlSocket()); return err == nil })
+	// The stack exists on the server: a first deploy is manual.
+	if err := os.MkdirAll(filepath.Join(services, "web"), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	work := t.TempDir()
+	git := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-c", "user.name=operator", "-c", "user.email=ops@example.com"}, args...)...)
+		cmd.Dir = work
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %s, %v", args, out, err)
+		}
+		return string(out)
+	}
+	push := func(image string) (string, maintenance.Receipt) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Join(work, "web"), 0755); err != nil {
+			t.Fatal(err)
+		}
+		for name, text := range map[string]string{
+			"config.yml":      "server:\n  name: test\n  acme_email: ops@example.com\n  services_dir: " + services + "\nstacks:\n  web:\n    path: web\n    domain: web.example.com\n    auto_deploy: true\n",
+			"web/compose.yml": "services:\n  web:\n    image: " + image + "\n    expose: [\"80\"]\n",
+		} {
+			if err := os.WriteFile(filepath.Join(work, name), []byte(text), 0644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		git("add", "-A")
+		git("commit", "-m", "web: "+image)
+		out := git("push", filepath.Join(dir, "server.git"), "main")
+		_, line, found := strings.Cut(out, "herald-receipt: ")
+		if !found {
+			t.Fatalf("push printed no receipt: %s", out)
+		}
+		line, _, _ = strings.Cut(line, "\n")
+		var rc maintenance.Receipt
+		if err := json.Unmarshal([]byte(strings.TrimSpace(line)), &rc); err != nil {
+			t.Fatalf("receipt %q: %v", line, err)
+		}
+		if head := strings.TrimSpace(git("rev-parse", "HEAD")); rc.Commit != head {
+			t.Errorf("receipt is for commit %s, pushed %s", rc.Commit, head)
+		}
+		return out, rc
+	}
+
+	git("init", "-b", "main")
+	out, rc := push("good")
+	if rc.Outcome != maintenance.OutcomeSuccess || len(rc.Stacks) != 1 || rc.Stacks[0].State != "running" || !strings.Contains(out, "web: deployed, now running") {
+		t.Errorf("good push: %+v\n%s", rc, out)
+	}
+	out, rc = push("broken")
+	if rc.Outcome != maintenance.OutcomeFailure || rc.Stacks[0].Stage != "Compose up" || !strings.Contains(rc.Stacks[0].Message, "no such image: broken") {
+		t.Errorf("broken push: %+v\n%s", rc, out)
+	}
+	t.Logf("a failed push looks like this:\n%s", out)
+}
+
+func TestReportAppDeploy(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want []string
+	}{
+		{"success", nil, []string{"pending deploying", "success deployed"}},
+		{"failure keeps the error private", &deployer.StageError{Stage: "Compose up", Err: errors.New("password=hunter2")},
+			[]string{"pending deploying", "failure deploy failed at Compose up; the error is in the server's journal"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var posted []string
+			reportAppDeploy(t.Context(), func(context.Context) error { return tc.err }, func(state, description string) {
+				posted = append(posted, state+" "+description)
+			})
+			if !slices.Equal(posted, tc.want) {
+				t.Errorf("posted %q, want %q", posted, tc.want)
+			}
+		})
 	}
 }

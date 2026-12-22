@@ -1,6 +1,7 @@
 package webhook_test
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -20,7 +21,7 @@ import (
 // Quadlet mode: /sync must not exist there at all, whatever the peer.
 func TestHandler_NoSyncRoute(t *testing.T) {
 	called := make(chan struct{}, 1)
-	s := &webhook.Server{OnIaCPush: func() { called <- struct{}{} }}
+	s := &webhook.Server{OnSync: func() any { called <- struct{}{}; return nil }}
 	req := httptest.NewRequest(http.MethodPost, "/sync", nil)
 	req.RemoteAddr = "127.0.0.1:1234"
 	w := httptest.NewRecorder()
@@ -35,19 +36,32 @@ func TestHandler_NoSyncRoute(t *testing.T) {
 	}
 }
 
-func TestControlHandler_Sync(t *testing.T) {
-	called := make(chan struct{}, 1)
-	s := &webhook.Server{OnIaCPush: func() { called <- struct{}{} }}
-	req := httptest.NewRequest(http.MethodPost, "/sync", nil)
+func TestControlHandler_SyncAnswersWithTheResult(t *testing.T) {
+	s := &webhook.Server{OnSync: func() any { return map[string]string{"outcome": "failure"} }}
 	w := httptest.NewRecorder()
-	s.ControlHandler().ServeHTTP(w, req)
-	if w.Code != http.StatusAccepted {
-		t.Fatalf("status = %d: %s", w.Code, w.Body.String())
+	s.ControlHandler().ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/sync", nil))
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"outcome":"failure"`) {
+		t.Fatalf("reply = %d %s, want 200 with the pass's result", w.Code, w.Body)
 	}
+}
+
+// A pusher who gives up, or a daemon that stops, ends the request and not the
+// pass.
+func TestControlHandler_SyncOutlivesItsRequest(t *testing.T) {
+	release, finished := make(chan struct{}), make(chan struct{})
+	s := &webhook.Server{OnSync: func() any { <-release; close(finished); return nil }}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	w := httptest.NewRecorder()
+	s.ControlHandler().ServeHTTP(w, httptest.NewRequestWithContext(ctx, http.MethodPost, "/sync", nil))
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503", w.Code)
+	}
+	close(release)
 	select {
-	case <-called:
+	case <-finished:
 	case <-time.After(time.Second):
-		t.Fatal("maintenance callback not called")
+		t.Fatal("the pass stopped with its request")
 	}
 }
 
