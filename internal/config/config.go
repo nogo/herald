@@ -160,9 +160,12 @@ type Stack struct {
 	// leftover is named in a warning instead of being ignored in silence.
 	Preview any `yaml:"preview,omitempty" json:"-"`
 
-	// Path-stack specific
-	AutoDeploy   bool   `yaml:"auto_deploy,omitempty" json:"auto_deploy,omitzero"`
-	UpdateScript string `yaml:"update,omitempty"      json:"update,omitzero"`
+	// AutoDeploy deploys the stack when a push to the server repo changes it: its
+	// config.yml entry, or a path stack's directory. It does not gate the
+	// webhook deploys of a repo stack that tracks a branch.
+	AutoDeploy bool `yaml:"auto_deploy,omitempty" json:"auto_deploy,omitzero"`
+
+	UpdateScript string `yaml:"update,omitempty" json:"update,omitzero"` // path stacks only
 
 	// Public status page opt-in. A stack appears on the public availability page
 	// by name only when Availability.Public is true; everything else stays private.
@@ -208,6 +211,15 @@ const (
 	RuntimeQuadlet = "quadlet"
 	RuntimeNative  = "native"
 )
+
+// Ref returns the git ref a repo stack deploys by default: its pinned tag as
+// refs/tags/<tag>, or the branch it tracks.
+func (s Stack) Ref() string {
+	if s.Tag != "" {
+		return "refs/tags/" + s.Tag
+	}
+	return s.Branch
+}
 
 // IsQuadlet reports whether the stack runs as rootless Podman Quadlet units
 // under its own user instead of a compose project.

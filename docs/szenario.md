@@ -40,7 +40,7 @@ Every stack has exactly one source. The two are mutually exclusive
 ### path stack (`path:`)
 - Source: a directory inside the IaC repo, **symlinked** into
   `<services_dir>/<name>/repo` (`deployer.go:348`).
-- `auto_deploy:` — deploy automatically on IaC push.
+- `auto_deploy:` — deploy automatically on IaC push. Works for every stack; a repo stack changes with its `config.yml` entry.
 - `update:` — script run as a **post-deploy hook** after `compose up`
   (`deployer.go:306`). This is the migration hook (e.g. Nextcloud upgrade steps).
 - `override:`, `env_file`, `config`, `secrets`, `domain`.
@@ -74,7 +74,7 @@ What can cause Herald to act on a stack:
 | R1 | First deploy (not yet on disk) | T1/T5 → clone + compose up | ✅ |
 | R2 | New commit on tracked branch | T1 → fetch+reset, compose up, write `deployed_ref` | ✅ |
 | R3 | Tag release matching `tag_pattern` | T2 → deploy that tag | ✅ |
-| R4 | Fixed `tag:` stack, new tag pushed | `handleTagPush` requires `tag_pattern`; fixed-tag stacks do **not** auto-deploy on tag push — manual only | ⚠️ by design, easy to misread |
+| R4 | Fixed `tag:` stack, new tag pushed | `handleTagPush` requires `tag_pattern`; pushing a tag deploys nothing. Changing the pin in `config.yml` does, with `auto_deploy: true` | ✅ by design |
 | R5 | Pending commits exist (remote ahead) | T6 reports "has new commits"; daemon does not | ⚠️ sync-only |
 | R6 | Branch / ref changed in config | Redeploy fetch+resets to new ref; but webhook only fires on push to the **new** branch | ⚠️ needs redeploy |
 | R7 | Override/compose content changed | Regenerated on next redeploy | ✅ on redeploy |
@@ -86,7 +86,7 @@ What can cause Herald to act on a stack:
 
 | # | Scenario | Today | Status |
 |---|----------|-------|--------|
-| P1 | First deploy | T4 (if `auto_deploy`) or T5 → symlink + compose up | ✅ |
+| P1 | First deploy | T5 only → symlink + compose up. A push reports the new stack as `needs deploy` | ✅ by design |
 | P2 | Version/config bump (edit files in subtree) — **the Nextcloud case** | Pass redeploys an `auto_deploy` stack only when its `path:` subtree changed since `deployed_ref` (`git diff <recorded>..HEAD -- <path>`) | 🔧 |
 | P3 | `auto_deploy: false` stack, IaC push | Reported as updated, never auto-deploys | ✅ by design |
 | P4 | `update:` migration hook | Runs after `compose up` | ✅ |
@@ -148,7 +148,7 @@ single-flight `internal/maintenance` pass (validate-before-apply, per-context
    creates for new repos and **prunes** stale hooks when a stack is removed or its
    `repo:` changes.
 2. **🔧 Path-stack over-deploy** (P2) — subtree change detection keyed off the
-   per-stack `deployed_ref`; only changed `auto_deploy` path stacks redeploy.
+   per-stack `deployed_ref`; only changed `auto_deploy` stacks redeploy.
 3. **🔧 Path-stack deploy record** (P5) — `deployed_ref` now records `path@<commit>`.
 4. **🔧 Startup maintenance pass** (F2) — restarts recover missed pushes.
 5. **🔧 Failed deploys retried** (P6) — detection is "since last *successful*
@@ -164,8 +164,7 @@ single-flight `internal/maintenance` pass (validate-before-apply, per-context
    `last-sync.json`, but the web UI does not yet read it.
 9. **Repo-stack `auto_deploy` gate** — decided not to build; tags + preflight cover
    the cases. Revisit only if a deploy-*freeze* need appears (likely as `herald
-   freeze`, not a config field). `auto_deploy` on a repo stack is currently a silent
-   no-op.
+   freeze`, not a config field). `auto_deploy` covers server-repo changes only.
 
 Next up per `next.md`: read-side fixes (status reads `last-sync.json`, renders path
 stacks), the public availability badge, and `herald doctor` built on the report.

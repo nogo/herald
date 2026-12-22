@@ -30,6 +30,8 @@ When Docker is no longer needed, uninstall it and run the installer again: the u
 
 **A push waits for its deploys.** `git push` to a bare server repo now takes as long as the deploy and prints the [result](../README.md#what-a-push-answers); it used to end at once with `sync submitted`. Existing hooks need no change. On GitHub the commit status stays pending until the deploys end. A script that calls `herald signal` gets exit code 1 when a deploy failed.
 
+**`auto_deploy: true` works on repo stacks.** It used to be accepted and ignored. Now a push that changes such a stack's entry in `config.yml`, a new `tag:` above all, deploys it.
+
 ## 5.0 to 5.1
 
 **Quadlet stacks run under rootful Podman.** 5.0 ran them rootless in each stack user's own systemd manager, which needs unprivileged user namespaces; hardened servers turn those off. Now root's Podman runs them as the stack user's uid and gid, with no capabilities and no user namespace. The helper accepts only checked keys: see [runtime: quadlet](config.md#runtime-quadlet--stacks-as-podman-units). For a stack deployed under 5.0:

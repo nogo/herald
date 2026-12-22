@@ -109,7 +109,7 @@ Each key under `stacks:` is the stack name used in CLI commands (`herald deploy 
 | `config` | both | no | — | Path to a non-secret env file, relative to the IaC repo root. Values are loaded as a base layer; secrets overlay on top. |
 | `env_file` | both | no | — | Additional env file to include in the compose override, relative to the stack deploy directory. |
 | `override` | both | no | — | Inline YAML merged into the compose override. Use to add labels, extra env_file entries, or any compose key for services that herald doesn't manage directly. |
-| `auto_deploy` | path stacks | no | `false` | Whether to redeploy automatically when the IaC repo is updated via `herald sync`. |
+| `auto_deploy` | all | no | `false` | Deploy the stack when a push to the server repo changes it: its entry in `config.yml`, such as a new `tag:` or `sha256`, or the directory of a path stack. Without it the push reports `needs deploy`. The first deploy is always manual. It has no effect on webhooks: a repo stack that tracks a branch deploys on every push to it either way. |
 | `update` | path stacks | no | — | Path to a shell script run as a post-deploy hook, relative to the IaC repo root. Receives `STACK_NAME` and `STACK_DIR` as environment variables. |
 | `secrets` | both | no | — | List of secrets to inject. See [Secrets](#secrets). |
 | `runtime` | all | no | `compose` | `compose`, `quadlet` or `native`. |

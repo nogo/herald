@@ -14,7 +14,7 @@ Herald is a single Go binary that runs as a systemd service. It has no database 
 - Stack names `caddy`, `helper`, `herald` and `herald-*` are reserved.
 - The source is either `repo:` (a GitHub repo, `owner/name`) or `path:` (a directory in the server repo that contains a `compose.yml`, or Quadlet files). Never both.
 - Repo stacks track `branch:` (default `main`) or a fixed `tag:`, never both. `tag_pattern:` auto-deploys matching tag pushes and needs `branch:`.
-- Path stacks redeploy on a server repo push only with `auto_deploy: true`, and only when their directory changed. `update:` runs a script after `compose up`.
+- A server repo push deploys a stack only with `auto_deploy: true`, and only when it changed: its `config.yml` entry (a new `tag:` or `sha256`) or, for a path stack, its directory. The first deploy of a stack is manual: `herald deploy <stack>` on the server. `update:` runs a script after `compose up`.
 - The same repo can be deployed several times under different stack names, branches, tags, or domains.
 - Compose projects are named `herald-<stack>`. Use plain `docker compose` / `docker logs`, `sudo systemctl --user -M herald-<stack>@ status <stack>.service` for Quadlet stacks, `journalctl -u herald-<stack>` for native stacks; Herald does not wrap them.
 

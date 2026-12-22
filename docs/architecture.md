@@ -67,7 +67,7 @@ Post-deploy hooks (`update:`) run after compose up for stacks that need custom m
 
 **`webhook`** — Translates GitHub events into deploy intents. Matches repo+branch+tag to stacks, verifies HMAC signatures. Herald-specific matching logic that no external tool provides.
 
-**`maintenance`** — The one maintenance pass behind `herald sync`, daemon startup and IaC pushes: pull, reload and validate config, ensure Caddy, reconcile webhooks, survey stacks. Reports everything; the only thing it acts on is a changed `auto_deploy` path stack.
+**`maintenance`** — The one maintenance pass behind `herald sync`, daemon startup and IaC pushes: pull, reload and validate config, ensure Caddy, reconcile webhooks, survey stacks. Reports everything; the only thing it deploys is a changed `auto_deploy` stack.
 
 ### Supporting — enables core, swappable
 

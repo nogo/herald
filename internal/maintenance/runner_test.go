@@ -482,6 +482,42 @@ func TestEnsureCaddy_NotNeededWithoutDomains(t *testing.T) {
 	}
 }
 
+// A repo stack pinned to a tag is released by a server-repo commit that changes
+// the pin. auto_deploy decides whether that deploys it, as for every stack.
+func TestSurveyStacksRepoStackRedeploysOnNewTag(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		autoDeploy bool
+		wantAction string
+	}{
+		{"auto_deploy", true, "deploy queued"},
+		{"manual", false, "needs deploy"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, _, name := autoDeployConfig(t, false)
+			stack := config.Stack{Repo: "acme/app", Tag: "v1", AutoDeploy: tc.autoDeploy}
+			stamp := filepath.Join(deployer.StackInstance(cfg, name).Dir, "deployed_config")
+			if err := os.WriteFile(stamp, []byte(stack.Hash()), 0644); err != nil {
+				t.Fatal(err)
+			}
+			survey := func() StackReport {
+				cfg.Stacks[name] = stack
+				rep := &Report{}
+				newTestRunner(t, cfg, &fakeDeployer{}).surveyStacks(t.Context(), cfg, Options{RedeployChanged: true}, true, rep)
+				return rep.Stacks[0]
+			}
+
+			if got := survey().Action; got != "none" {
+				t.Errorf("unchanged pin: Action = %q, want none", got)
+			}
+			stack.Tag = "v2"
+			if got := survey().Action; got != tc.wantAction {
+				t.Errorf("new pin: Action = %q, want %q", got, tc.wantAction)
+			}
+		})
+	}
+}
+
 // A native stack lives in config.yml alone: a new release pin is config
 // drift, and an auto_deploy native stack redeploys on it; without drift it
 // stays as it is.

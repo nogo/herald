@@ -9,7 +9,6 @@ The maintenance pass behind `herald sync`, daemon startup and server-repo pushes
 ## Open
 
 - **Availability badges.** An SVG badge per server and per public stack (`/badge.svg`, `/badge/<stack>.svg`) on top of the existing availability page and its JSONL history. Same public data rules as the page: aggregate or opted-in stack state and the check time, nothing else.
-- **`auto_deploy` on a repo stack** is accepted and silently ignored. Either reject it in config validation, naming the stack, or honor it (see the decided-against gate below before honoring it).
 - **`last-sync.json` is a pass record, not a state cache.** It still carries live state (stack state, orphans). Those fields are advisory "as seen during the last pass"; consumers that need "is it up now" query Docker. Shrink the file to pass history when it is next touched.
 - **`herald doctor --fix`.** Safe, Herald-owned repairs only: start Caddy, create the Caddy network, sync webhooks, generate declared `generate:` secrets. Never deploy, remove stacks, delete volumes or edit config.
 - **Custom `services_dir`** needs a hand edit of `ReadWritePaths` in the systemd unit. The installer could take the directory as an option.
@@ -36,7 +35,7 @@ Automation may do Herald-owned wiring:
 - ensure Caddy runs when something has a domain: the Docker container and network, or the Quadlet unit
 - reconcile GitHub webhooks: create missing, prune stale
 - write the report files
-- redeploy an `auto_deploy` path stack whose directory changed since its last successful deploy
+- redeploy an `auto_deploy` stack whose directory or `config.yml` entry changed since its last successful deploy
 
 Automation must not:
 
@@ -49,7 +48,7 @@ Automation must not:
 ## Decided against
 
 - **Preview environments.** Herald 1 to 5 had them. In nine months no server used them, and every change to deploys, webhooks and status carried them.
-- **An `auto_deploy` gate for repo stacks.** Release gating is `tag_pattern:`; "deploy when ready" is already covered because preflight fails a deploy with a missing secret and changes nothing. Revisit only for a real need to freeze a branch-tracked stack, and then as a command (`herald freeze <stack>`), not a config field.
+- **`auto_deploy: false` as a gate for app pushes.** `auto_deploy` is about server-repo pushes only. Release gating is `tag_pattern:`; "deploy when ready" is already covered because preflight fails a deploy with a missing secret and changes nothing. Revisit only for a real need to freeze a branch-tracked stack, and then as a command (`herald freeze <stack>`), not a config field.
 - **Polling as the automation model.** GitHub webhooks drive the GitHub mode; `herald signal` from a post-receive hook drives the bare-repo mode. Polling stays out unless webhook delivery proves unreliable.
 - **`herald init --install` and `--deploy`.** systemd belongs to `install.sh`, which already runs as root; first deploy stays a manual `herald deploy`.
 - **Terraform vocabulary and shape.** No `plan`/`apply`/`state`/`drift`, providers, plugins or dependency graph. Herald operates one provisioned server; it does not provision it.

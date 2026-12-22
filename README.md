@@ -96,7 +96,7 @@ After setup, the intended workflow is git-driven:
 
 ```text
 push app repo      -> Herald deploys matching stack
-push server repo   -> Herald reloads config and auto-deploys opted-in path stacks
+push server repo   -> Herald reloads config and deploys the opted-in stacks it changed
 ```
 
 ## Config
@@ -126,7 +126,8 @@ stacks:
 
   myapp-pinned:
     repo: myorg/myapp
-    tag: v2.1.0                      # deploy exact tag, no auto-deploy
+    tag: v2.1.0                      # deploy exact tag; pushing a new one here releases it
+    auto_deploy: true
     domain: stable.example.com
 
   nextcloud:
@@ -152,12 +153,12 @@ See [docs/config.md](docs/config.md) for the full configuration reference.
 
 ```
 GitHub app push    → webhook → herald → git pull/build → docker compose up → live
-GitHub config push → webhook → herald → reload config → path stacks update
+GitHub config push → webhook → herald → reload config → changed stacks deploy
 Quadlet stack      → herald deploy → root helper → stack user, podman secrets, units → restart
 Native stack       → herald deploy → download, check SHA-256 → root helper → sandboxed service
 ```
 
-Herald registers webhooks on your app repos and on the server repo via the GitHub API. When you push app code, Herald pulls, builds, and deploys the matching stack. When you push server config, Herald pulls the server repo, reloads config, and auto-deploys path-sourced stacks with `auto_deploy: true`. Caddy provisions TLS certificates automatically.
+Herald registers webhooks on your app repos and on the server repo via the GitHub API. When you push app code, Herald pulls, builds, and deploys the matching stack. When you push server config, Herald pulls the server repo, reloads config, and deploys the stacks with `auto_deploy: true` that the push changed: a new image in a compose file, or a new `tag:` in `config.yml`. Caddy provisions TLS certificates automatically.
 
 Everything Herald manages is a stack: a Docker Compose project, a set of Quadlet units or a native service, with secrets, a source and usually a domain.
 

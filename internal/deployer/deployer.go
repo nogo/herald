@@ -140,16 +140,13 @@ func (d *Deployer) Wait() {
 	d.wg.Wait()
 }
 
-// effectiveRef returns the git ref to use for a deploy.
-// override takes precedence; otherwise stack.Tag (as refs/tags/<tag>) or stack.Branch.
+// effectiveRef returns the git ref to use for a deploy: override if set,
+// otherwise the stack's own.
 func effectiveRef(stack config.Stack, override string) string {
 	if override != "" {
 		return override
 	}
-	if stack.Tag != "" {
-		return "refs/tags/" + stack.Tag
-	}
-	return stack.Branch
+	return stack.Ref()
 }
 
 // Deploy executes a full deploy for the named stack.

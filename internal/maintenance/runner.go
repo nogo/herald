@@ -1,6 +1,6 @@
 // Package maintenance runs Herald's reconcile pass: pull the IaC repo, reload and
 // validate config, ensure Caddy, reconcile webhooks (create/repair/prune), survey
-// stacks, redeploy changed auto_deploy path stacks, and report drift. The same
+// stacks, redeploy changed auto_deploy stacks, and report drift. The same
 // pass backs `herald sync`, daemon startup, and the IaC push handler, so behavior
 // cannot drift between them. It does not depend on Cobra or stdout; callers render
 // the returned Report.
@@ -43,7 +43,7 @@ const (
 type Options struct {
 	Pull            bool      // pull the IaC repo before reloading config
 	Webhooks        Reconcile // webhook reconciliation mode
-	RedeployChanged bool      // redeploy changed auto_deploy path stacks
+	RedeployChanged bool      // redeploy changed auto_deploy stacks
 	BlockOnDeploys  bool      // deploy one stack after the other (CLI) instead of side by side (daemon)
 }
 
@@ -382,15 +382,16 @@ func (r *Runner) surveyStacks(ctx context.Context, cfg *config.Config, opts Opti
 
 		sr.Changed = sr.ConfigDrift || r.sourceChanged(ctx, repoDir, name, stack, inst)
 
-		// The only automated deploy: a changed auto_deploy path or native stack
-		// with secrets satisfied and a valid config. Everything else is
-		// report-only. A native stack lives in config.yml alone, so its change
-		// is config drift: a new release pin.
+		// The only automated deploy: a changed auto_deploy stack with secrets
+		// satisfied and a valid config. Everything else is report-only. A path
+		// stack changes with its directory; every stack changes with its
+		// config.yml entry, which is where a repo or native stack pins its
+		// release.
 		switch {
 		case len(missing) > 0:
 			sr.Action = "blocked"
 		case !sr.Changed:
-		case configOK && opts.RedeployChanged && (stack.Path != "" || stack.IsNative()) && stack.AutoDeploy:
+		case configOK && opts.RedeployChanged && stack.AutoDeploy:
 			r.Logger.Info("maintenance: redeploying changed stack", "stack", name, "config_drift", sr.ConfigDrift)
 			if opts.BlockOnDeploys {
 				r.recordDeploy(ctx, stack, inst, &sr, r.Deployer.Deploy(ctx, name, ""))

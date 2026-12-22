@@ -18,7 +18,7 @@ var syncCmd = &cobra.Command{
 	Args:  cobra.NoArgs,
 	Long: `Run a maintenance pass: pull the IaC repo, reload and validate config,
 ensure Caddy is running, reconcile GitHub webhooks (create, repair, and prune
-stale hooks), survey stacks, redeploy changed auto_deploy path stacks, and report
+stale hooks), survey stacks, redeploy changed auto_deploy stacks, and report
 drift. This is the same pass the daemon runs on startup and on IaC pushes.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		cmd.SilenceUsage = true
