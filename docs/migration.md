@@ -7,28 +7,46 @@ A server can move to Podman one stack at a time. [examples/compose-to-podman](..
 ### Prepare the server
 
 1. Install Podman (5 or later) and nftables, then run the installer again. With Podman present it adds subuid/subgid ranges for the `herald` user (for the Quadlet Caddy), enables linger, and lowers `net.ipv4.ip_unprivileged_port_start` to 80 when it is higher. Each Quadlet stack gets its own system user on its first deploy. Quadlet stacks run under rootful Podman and need no user namespaces; only the Quadlet Caddy does.
-2. `sudo -iu herald herald doctor` checks Podman and linger.
+2. `sudo -iu herald herald status` checks Podman and linger.
 
 ### Move a stack
 
 1. Write the stack's Quadlet files into its `path:` directory: `<stack>.container`, `<stack>-*.volume`, and so on, each `.container` with `[Install] WantedBy=default.target`. See [runtime: quadlet](config.md#runtime-quadlet--stacks-as-podman-units).
 2. Deploy the stack once with no data to create its user `herald-<stack>`, then copy the data from its Docker volumes or bind mounts to where the Quadlet units expect it, and give it to that user: `sudo chown -R herald-<stack>: /srv/<stack>/data`. Every container runs with that user's uid, whatever user the image names. The directories above a bind mount must belong to root and not be group- or world-writable. Test on a copy and keep a backup.
-3. Run `herald down <stack>` while `config.yml` still describes the compose stack. After the next step, `herald down` acts on the Quadlet units instead.
+3. Run `herald down <stack>`. It stops the compose stack, and no push starts it again until you deploy it in the next step.
 4. In `config.yml`, add `runtime: quadlet`, drop `type:` from the stack's secrets (the `.container` file's `Secret=` lines pick env or mount), make sure every secret key starts with `<stack>/`, drop compose-only keys, give a stack with a domain an `upstream:`, and list in `allow_private` any LAN or VPN address it must reach. Push, then `herald deploy <stack>`.
 
 ### Move Caddy
 
-Once no compose stack remains, set `server.proxy: quadlet` and push. The next maintenance pass, or `herald sync`, stops the Docker Caddy with its restart policy turned off and keeps its container and volumes, then starts Caddy as the rootless Quadlet unit `herald-caddy`.
+Once no compose stack remains, set `server.proxy: quadlet` and push. The next sync stops the Docker Caddy with its restart policy turned off and keeps its container and volumes, then starts Caddy as the rootless Quadlet unit `herald-caddy`.
 
-The Quadlet Caddy starts with an empty certificate store. The maintenance pass restores the ACME account from its backup in the secrets store, so the account stays the same, but Caddy issues every certificate again. On a server with many domains, mind the Let's Encrypt rate limits. Setting `server.proxy` back to `docker` starts the old container with its certificates.
+The Quadlet Caddy starts with an empty certificate store. The sync restores the ACME account from its backup in the secrets store, so the account stays the same, but Caddy issues every certificate again. On a server with many domains, mind the Let's Encrypt rate limits. Setting `server.proxy` back to `docker` starts the old container with its certificates.
 
 When Docker is no longer needed, uninstall it and run the installer again: the unit then drops `docker.service` and the Docker socket.
 
 ## 5.1 to 6.0
 
-**Preview environments are gone.** Delete `preview:` from `config.yml`; until then Herald ignores it and logs a warning. If previews are running, remove them **before** the upgrade with `herald preview remove <id>`. After it, `herald sync` reports a leftover one as the orphan `herald-preview-<id>`; remove that with `docker compose -p herald-preview-<id> down --volumes` and delete `<services_dir>/previews/`.
+**Preview environments are gone.** Delete `preview:` from `config.yml`; until then Herald ignores it and logs a warning. If previews are running, remove them **before** the upgrade with `herald preview remove <id>`. After it, `herald status` reports a leftover one as the orphan `preview-<id>`; remove that with `herald down preview-<id> --volumes` and delete `<services_dir>/previews/`.
 
-**A push waits for its deploys.** `git push` to a bare server repo now takes as long as the deploy and prints the [result](../README.md#what-a-push-answers); it used to end at once with `sync submitted`. Existing hooks need no change. On GitHub the commit status stays pending until the deploys end. A script that calls `herald signal` gets exit code 1 when a deploy failed.
+**The first deploy is manual for every trigger.** A push to an app repo used to deploy a stack that nobody had deployed on the server. Now it answers `needs deploy`. An upgrade stops nothing: every stack that Herald has deployed counts as approved. That includes a stack you took down on purpose with 5.x, so run `herald down <stack>` for it once more after the upgrade.
+
+**`herald down` holds.** No push starts the stack again; `herald deploy <stack>` does. It also removes an orphan now.
+
+**Everything that can be checked is checked before the app changes.** Images are pulled and built first. A deploy that stops there is `blocked` and the old version runs on; only `failed` means that the app may be down. An app repo is built from a clean checkout of the commit, so a build can no longer use a file that somebody put into the clone on the server.
+
+**A deploy looks at the app again** 10 seconds after the start, and fails if it does not run. Every deploy takes that much longer.
+
+**One invalid entry blocks its own stack,** and no longer the whole `config.yml`. The `pre-receive` hook of a bare server repo lets such a push land.
+
+**A failed pull deploys nothing.** After a force-push to the server repo, Herald used to deploy from the old checkout.
+
+**`record.json` replaces `deployed_ref` and `deployed_config`.** The next sync converts them. After a downgrade to 5.x, every path stack counts as changed.
+
+**`herald status` runs every check of `herald doctor`** and shows problems first. It exits 1 when something needs action, so a script that only reads its output must allow that. **`herald sync` goes through the daemon** and prints the receipt, as `herald signal` did. `doctor` and `signal` still work and are hidden.
+
+**The receipt says `step`** where it said `stage`, and it has `version` and `routes`.
+
+**A push waits for its deploys.** `git push` to a bare server repo now takes as long as the deploy and prints the [result](../README.md#what-a-push-answers); it used to end at once with `sync submitted`. Existing hooks need no change. On GitHub the commit status stays pending until the deploys end. A script that calls `herald sync` gets exit code 1 when a deploy is blocked or failed.
 
 **`auto_deploy: true` works on repo stacks.** It used to be accepted and ignored. Now a push that changes such a stack's entry in `config.yml`, a new `tag:` above all, deploys it.
 
@@ -75,7 +93,7 @@ Check that the move worked:
 
 ```sh
 sudo herald secret list                     # every key, now from the helper
-sudo -iu herald herald doctor               # "secrets store (held by root helper)"
+sudo -iu herald herald status --verbose     # "secrets store (held by root helper)"
 sudo ls /var/lib/herald/retired-*/          # the old store: back it up, then delete it
 ```
 
@@ -140,4 +158,4 @@ The installer restarts a running daemon on the new binary.
 - **A repo stack's deploy fails** with "set `service:`" or "set `port:`": add the field and push. The failed deploy changed nothing; the running containers keep running.
 - **The server repo's config is refused:** `herald sync` and `sudo journalctl -u herald` name the stack. Fix it and push; the daemon applies the next valid config.
 
-`herald` on its own shows where setup stands; `herald doctor` checks the rest.
+`herald` on its own shows where setup stands; `herald status` checks the rest.

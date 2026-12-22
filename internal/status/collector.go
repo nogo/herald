@@ -54,12 +54,15 @@ type CaddyStatus struct {
 type StackStatus struct {
 	Name            string `json:"name"`
 	Domain          string `json:"domain"`
-	Source          string `json:"source"` // "repo" or "path"
-	DeployedRef     string `json:"deployed_ref,omitzero"`
+	Source          string `json:"source"`                // "repo", "path" or "native"
+	DeployedRef     string `json:"deployed_ref,omitzero"` // the last version that worked
 	LastCommit      string `json:"last_commit,omitzero"`
 	State           string `json:"state"` // "running", "degraded", "stopped", "not deployed", "error"
 	ContainersUp    int    `json:"containers_up,omitzero"`
 	ContainersTotal int    `json:"containers_total,omitzero"`
+	// LastDeploy is the last try, whether it worked or not. State says nothing
+	// about it: after a blocked deploy the old version runs on.
+	LastDeploy *deployer.Attempt `json:"last_deploy,omitempty"`
 }
 
 // WebhookStatus describes the webhook registration state for a repo.
@@ -132,7 +135,7 @@ func (c *StatusCollector) Collect(ctx context.Context) (*ServerStatus, error) {
 		ServerName: cfg.Server.Name,
 	}
 
-	// The server clone is the source of truth after a maintenance pull.
+	// The server clone is the source of truth after a sync.
 	s.IaCCommit, _ = readGitHead(ctx, config.DataDir(c.DataDir).Repo())
 
 	// Caddy status. A server where nothing has a domain runs no Caddy, so
@@ -177,25 +180,37 @@ func (c *StatusCollector) collectStackStatus(ctx context.Context, name string, s
 		Domain: stack.Domain,
 		Source: "path",
 	}
-	if stack.Repo != "" {
+	switch {
+	case stack.Repo != "":
 		s.Source = "repo"
+	case stack.IsNative():
+		s.Source = "native"
 	}
 
 	inst := deployer.StackInstance(c.Config.Load(), name)
-	if !inst.Exists() {
-		s.State = "not deployed"
-		return s
+	rec, err := inst.Record()
+	if err != nil {
+		c.Logger.Warn("reading the stack's record failed", "stack", name, "error", err)
+		rec = &deployer.Record{}
 	}
-
+	if rec.Deployed != nil {
+		s.DeployedRef = rec.Deployed.Version
+	}
+	s.LastDeploy = rec.Attempt
 	if stack.Repo != "" {
-		s.DeployedRef = inst.DeployedRef()
 		if commit, err := readGitHead(ctx, inst.RepoDir()); err == nil {
 			s.LastCommit = commit
 		}
 	}
 
 	up, total, state, err := StackState(ctx, stack, inst, name)
-	if err != nil {
+	switch {
+	case rec.Deployed == nil && rec.Attempt == nil && (err != nil || state == "stopped"):
+		// Without a record the runtime still has the last word: a record can be
+		// lost while the app runs.
+		s.State = "not deployed"
+		return s
+	case err != nil:
 		c.Logger.Warn("reading stack state failed", "stack", name, "error", err)
 		s.State = "error"
 		return s
@@ -284,7 +299,7 @@ func StackState(ctx context.Context, stack config.Stack, inst deployer.Instance,
 		return ProjectState(ctx, inst.Project)
 	}
 	if err != nil {
-		return 0, 0, "error", fmt.Errorf("reading quadlet services: %w", err)
+		return 0, 0, "error", fmt.Errorf("reading the stack's services: %w", err)
 	}
 	up, total, state = servicesState(states)
 	return up, total, state, nil

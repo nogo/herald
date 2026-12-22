@@ -424,3 +424,56 @@ func TestApplyQuadlet_FailedStartNamesPodmansError(t *testing.T) {
 		})
 	}
 }
+
+// Prepare finds a wrong tag while the old units run, and asks the registry only
+// for an image that is not here.
+func TestPrepareQuadlet(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("running as root: the pin does not apply")
+	}
+	log := fakeBin(t)
+	bin := filepath.Dir(log)
+	podman := "#!/bin/sh\necho \"podman $*\" >> " + log + "\ncase \"$*\" in 'image exists here') exit 0 ;; 'image exists '*) exit 1 ;; *wrong*) echo 'manifest unknown' >&2; exit 1 ;; esac\n"
+	if err := os.WriteFile(filepath.Join(bin, "podman"), []byte(podman), 0755); err != nil {
+		t.Fatal(err)
+	}
+	rt := newRuntime(t, newStore(t))
+	c := NewClient(serve(t, &Server{Store: rt.Store, DaemonUID: os.Getuid(), Runtime: rt, Logger: discard()}))
+	prepare := func(image string) error {
+		unit := strings.Replace(container, "Image=x", "Image="+image, 1)
+		return c.PrepareQuadlet(t.Context(), QuadletApply{Stack: "mail", Units: map[string]string{"mail.container": unit}})
+	}
+
+	if err := prepare("here"); err != nil {
+		t.Fatal(err)
+	}
+	if err := prepare("missing"); err != nil {
+		t.Fatal(err)
+	}
+	if err := prepare("wrong"); err == nil || !strings.Contains(err.Error(), "manifest unknown") {
+		t.Errorf("err = %v, want podman's own error", err)
+	}
+	calls := readLog(t, log)
+	if strings.Contains(calls, "pull --quiet here") || !strings.Contains(calls, "pull --quiet missing") {
+		t.Errorf("pulls:\n%s", calls)
+	}
+	if strings.Contains(calls, "restart") || strings.Contains(calls, "daemon-reload") {
+		t.Errorf("prepare touched the running units:\n%s", calls)
+	}
+	if _, err := os.Stat(filepath.Join(rt.QuadletDir, "mail")); !os.IsNotExist(err) {
+		t.Errorf("prepare installed units: %v", err)
+	}
+
+	if err := c.MayDeploy(t.Context(), "mail"); err != nil {
+		t.Errorf("unpinned: %v", err)
+	}
+	if err := rt.setPin("mail", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.MayDeploy(t.Context(), "mail"); !errors.Is(err, sockhttp.ErrRefused) {
+		t.Errorf("pinned: %v, want refused", err)
+	}
+	if err := prepare("here"); !errors.Is(err, sockhttp.ErrRefused) {
+		t.Errorf("prepare of a pinned stack: %v, want refused", err)
+	}
+}

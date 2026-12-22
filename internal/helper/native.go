@@ -322,7 +322,7 @@ func nativeUnit(in NativeApply, bin, heraldBin string, creds map[string]string) 
 	var b strings.Builder
 	line := func(format string, a ...any) { fmt.Fprintf(&b, format+"\n", a...) }
 	state := "herald-" + in.Stack
-	line("# Written by the herald helper for native stack %s. Edits are overwritten on the next deploy.", in.Stack)
+	line("%s", nativeUnitHeader(in.Stack))
 	line("[Unit]")
 	line("Description=herald native stack %s", in.Stack)
 	line("After=network-online.target")
@@ -415,6 +415,17 @@ func nativeUnit(in NativeApply, bin, heraldBin string, creds map[string]string) 
 	line("[Install]")
 	line("WantedBy=multi-user.target")
 	return b.String()
+}
+
+func nativeUnitHeader(stack string) string {
+	return "# Written by the herald helper for native stack " + stack + ". Edits are overwritten on the next deploy."
+}
+
+// IsNativeUnit reports whether the helper wrote the unit file at path for stack.
+// Herald's own services and the operator's can start with herald- too.
+func IsNativeUnit(path, stack string) bool {
+	data, err := os.ReadFile(path)
+	return err == nil && strings.HasPrefix(string(data), nativeUnitHeader(stack)+"\n")
 }
 
 // checkSecretKeys keeps a stack to its own secrets: every key is

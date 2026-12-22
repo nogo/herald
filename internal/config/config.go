@@ -25,6 +25,13 @@ type Config struct {
 	Server Server           `yaml:"server"           json:"server"`
 	Stacks map[string]Stack `yaml:"stacks,omitempty" json:"stacks,omitempty"`
 	Routes map[string]Route `yaml:"routes,omitempty" json:"routes,omitempty"`
+
+	// InvalidStacks and InvalidRoutes hold what is wrong with each entry that
+	// cannot be used as written. Such a stack or route is still in Stacks or
+	// Routes when it runs already, with the entry it runs with: an entry with a
+	// mistake must not look like a removed one and lose its domain.
+	InvalidStacks map[string]error `yaml:"-" json:"-"`
+	InvalidRoutes map[string]error `yaml:"-" json:"-"`
 }
 
 type Server struct {
@@ -293,21 +300,42 @@ const DefaultPort = 9483
 
 var envVarRe = regexp.MustCompile(`\$\{([^}]+)\}`)
 
-// Load reads the YAML config file at path, applies defaults, expands env vars,
-// and validates the result. Returns a descriptive error on any failure.
-func Load(path string) (*Config, error) {
+// Running tells Load what runs on this server already. Either function may be
+// nil, and returns false for a stack or route that does not run.
+type Running struct {
+	Stack func(servicesDir, name string) (Stack, bool)
+	Route func(name string) (Route, bool)
+}
+
+// Load reads config.yml without knowing what runs on the server. See LoadRunning.
+func Load(path string) (*Config, error) { return LoadRunning(path, Running{}) }
+
+// LoadRunning reads the YAML config file at path, applies defaults, expands env
+// vars and validates the result.
+//
+// It returns an error only for what concerns the whole server: a file that is
+// not YAML, or a wrong server section. A wrong entry goes to InvalidStacks or
+// InvalidRoutes, and the rest of the file stays usable.
+func LoadRunning(path string, running Running) (*Config, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("reading config %s: %w", path, err)
 	}
 
-	var cfg Config
-	if err := yaml.Unmarshal(data, &cfg); err != nil {
-		var typeErr *yaml.TypeError
-		if errors.As(err, &typeErr) {
-			return nil, fmt.Errorf("config %s: %w", path, typeErr)
-		}
+	// The entries are decoded one by one, so that a wrong type in one of them
+	// stays that entry's problem.
+	var raw struct {
+		Server Server               `yaml:"server"`
+		Stacks map[string]yaml.Node `yaml:"stacks"`
+		Routes map[string]yaml.Node `yaml:"routes"`
+	}
+	if err := yaml.Unmarshal(data, &raw); err != nil {
 		return nil, fmt.Errorf("config %s: %w", path, err)
+	}
+	cfg := &Config{
+		Server: raw.Server,
+		Stacks: map[string]Stack{}, Routes: map[string]Route{},
+		InvalidStacks: map[string]error{}, InvalidRoutes: map[string]error{},
 	}
 
 	// Expand ${VAR} in github_token only.
@@ -325,27 +353,173 @@ func Load(path string) (*Config, error) {
 		cfg.Server.Port = DefaultPort
 	}
 
-	// Apply defaults for repo stacks.
-	for name, stack := range cfg.Stacks {
-		if stack.Preview != nil {
-			slog.Warn("herald no longer has preview environments; delete the preview: key", "stack", name)
-		}
-		if stack.Repo != "" {
-			if stack.Branch == "" && stack.Tag == "" {
-				stack.Branch = "main"
-			}
-			if stack.Compose == "" {
-				stack.Compose = "compose.yml"
-			}
+	for _, name := range slices.Sorted(maps.Keys(raw.Stacks)) {
+		node := raw.Stacks[name]
+		var stack Stack
+		err := node.Decode(&stack)
+		if err != nil {
+			err = fmt.Errorf("stack %q: %w", name, err)
+		} else {
+			stack = stack.withDefaults(name)
+			// Kept even when invalid, for the check of server.proxy below.
 			cfg.Stacks[name] = stack
+			err = validateStack(name, stack)
+		}
+		if err != nil {
+			cfg.InvalidStacks[name] = err
 		}
 	}
-
-	if err := validate(&cfg); err != nil {
+	if err := validateServer(cfg); err != nil {
 		return nil, err
 	}
+	for _, name := range slices.Sorted(maps.Keys(raw.Routes)) {
+		node := raw.Routes[name]
+		var route Route
+		err := node.Decode(&route)
+		if err != nil {
+			err = fmt.Errorf("route %q: %w", name, err)
+		} else {
+			cfg.Routes[name] = route
+			err = validateRoute(name, route)
+		}
+		if err != nil {
+			cfg.InvalidRoutes[name] = err
+		}
+	}
 
-	return &cfg, nil
+	for name, err := range cfg.InvalidStacks {
+		cfg.keepRunningStack(name, err, running)
+	}
+	for name, err := range cfg.InvalidRoutes {
+		cfg.keepRunningRoute(name, err, running)
+	}
+	cfg.settleDomains(running)
+	return cfg, nil
+}
+
+// withDefaults fills in what a repo stack may leave out.
+func (s Stack) withDefaults(name string) Stack {
+	if s.Preview != nil {
+		slog.Warn("herald no longer has preview environments; delete the preview: key", "stack", name)
+	}
+	if s.Repo != "" {
+		if s.Branch == "" && s.Tag == "" {
+			s.Branch = "main"
+		}
+		if s.Compose == "" {
+			s.Compose = "compose.yml"
+		}
+	}
+	return s
+}
+
+// keepRunningStack marks a stack's entry as invalid and puts the entry it runs
+// with in its place, or nothing when it does not run.
+func (c *Config) keepRunningStack(name string, err error, running Running) {
+	c.InvalidStacks[name] = err
+	delete(c.Stacks, name)
+	// An invalid name never became a directory, and must not be read as one.
+	if running.Stack == nil || !ValidStackName(name) {
+		return
+	}
+	if entry, ok := running.Stack(c.Server.ServicesDir, name); ok {
+		c.Stacks[name] = entry
+	}
+}
+
+// keepRunningRoute is keepRunningStack for a route.
+func (c *Config) keepRunningRoute(name string, err error, running Running) {
+	c.InvalidRoutes[name] = err
+	delete(c.Routes, name)
+	if running.Route == nil {
+		return
+	}
+	if route, ok := running.Route(name); ok {
+		c.Routes[name] = route
+	}
+}
+
+// settleDomains gives every domain to one stack or route. The one that serves
+// it already keeps it; when none does, all of them are invalid, because Herald
+// cannot know which was meant. Falling back to a running entry can claim a
+// domain again, so it repeats until nothing changes.
+func (c *Config) settleDomains(running Running) {
+	type claim struct {
+		name    string
+		route   bool
+		serving bool
+	}
+	for {
+		claims := map[string][]claim{}
+		for name, s := range c.Stacks {
+			if s.Domain == "" {
+				continue
+			}
+			var now Stack
+			if running.Stack != nil {
+				now, _ = running.Stack(c.Server.ServicesDir, name)
+			}
+			claims[s.Domain] = append(claims[s.Domain], claim{name, false, now.Domain == s.Domain})
+		}
+		for name, r := range c.Routes {
+			var now Route
+			if running.Route != nil {
+				now, _ = running.Route(name)
+			}
+			claims[r.Domain] = append(claims[r.Domain], claim{name, true, now.Domain == r.Domain})
+		}
+
+		changed := false
+		for domain, all := range claims {
+			if len(all) < 2 {
+				continue
+			}
+			label := func(cl claim) string {
+				if cl.route {
+					return fmt.Sprintf("route %q", cl.name)
+				}
+				return fmt.Sprintf("stack %q", cl.name)
+			}
+			slices.SortFunc(all, func(a, b claim) int { return strings.Compare(label(a), label(b)) })
+			keeper := -1
+			for i, cl := range all {
+				if cl.serving {
+					keeper = i
+					break
+				}
+			}
+			for i, cl := range all {
+				if i == keeper {
+					continue
+				}
+				other := all[0]
+				if keeper >= 0 {
+					other = all[keeper]
+				} else if i == 0 {
+					other = all[1]
+				}
+				err := fmt.Errorf("%s: domain %q already used by %s", label(cl), domain, label(other))
+				if cl.route {
+					// A second claim of the running entry itself would loop.
+					if cl.serving {
+						delete(c.Routes, cl.name)
+						c.InvalidRoutes[cl.name] = err
+					} else {
+						c.keepRunningRoute(cl.name, err, running)
+					}
+				} else if cl.serving {
+					delete(c.Stacks, cl.name)
+					c.InvalidStacks[cl.name] = err
+				} else {
+					c.keepRunningStack(cl.name, err, running)
+				}
+			}
+			changed = true
+		}
+		if !changed {
+			return
+		}
+	}
 }
 
 func validateSecretRefGenerate(kind, name string, i int, sec SecretRef) error {
@@ -368,6 +542,12 @@ func validateSecretRefGenerate(kind, name string, i int, sec SecretRef) error {
 }
 
 var stackNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)
+
+// ValidStackName reports whether name is safe as a directory and a compose
+// project name.
+func ValidStackName(name string) bool {
+	return stackNameRe.MatchString(name) && reservedStackName(name) == ""
+}
 
 // validateRelativePath rejects absolute paths and any ".." traversal segment,
 // confining a path to the IaC repo. Used for stack config and path sources.
@@ -458,7 +638,9 @@ func reservedStackName(name string) string {
 	return ""
 }
 
-func validate(cfg *Config) error {
+// validateServer checks the server section, and what in it does not fit the
+// stacks: those mistakes concern every stack.
+func validateServer(cfg *Config) error {
 	if tls := cfg.Server.TLS; tls != nil {
 		if tls.DNS != "hetzner" {
 			return fmt.Errorf("server.tls.dns must be hetzner, got %q", tls.DNS)
@@ -505,160 +687,148 @@ func validate(cfg *Config) error {
 		return errors.New("server.acme_email is required — it determines Caddy's ACME account, so it must be pinned rather than derived")
 	}
 
-	// Collect all domains to detect duplicates across stacks.
-	domains := make(map[string]string) // domain -> "stack:name"
+	return nil
+}
 
-	repoRe := regexp.MustCompile(`^[a-zA-Z0-9._-]+/[a-zA-Z0-9._-]+$`)
+var repoRe = regexp.MustCompile(`^[a-zA-Z0-9._-]+/[a-zA-Z0-9._-]+$`)
 
-	for _, name := range slices.Sorted(maps.Keys(cfg.Stacks)) {
-		stack := cfg.Stacks[name]
+// validateStack checks one entry on its own. Domains two entries share are
+// settleDomains' concern.
+func validateStack(name string, stack Stack) error {
+	// Stack names become filesystem directories and docker compose project
+	// names, so restrict them to a safe lowercase set.
+	if !stackNameRe.MatchString(name) {
+		return fmt.Errorf("stack %q: name must match %s (lowercase alphanumeric, '-', '_')", name, stackNameRe.String())
+	}
+	if why := reservedStackName(name); why != "" {
+		return fmt.Errorf("stack %q: name is reserved: %s; pick another name", name, why)
+	}
 
-		// Stack names become filesystem directories and docker compose project
-		// names, so restrict them to a safe lowercase set.
-		if !stackNameRe.MatchString(name) {
-			return fmt.Errorf("stack %q: name must match %s (lowercase alphanumeric, '-', '_')", name, stackNameRe.String())
-		}
-		if why := reservedStackName(name); why != "" {
-			return fmt.Errorf("stack %q: name is reserved: %s; pick another name", name, why)
-		}
+	switch stack.Runtime {
+	case "", RuntimeCompose, RuntimeQuadlet, RuntimeNative:
+	default:
+		return fmt.Errorf("stack %q: runtime must be %q, %q or %q, got %q", name, RuntimeCompose, RuntimeQuadlet, RuntimeNative, stack.Runtime)
+	}
 
-		switch stack.Runtime {
-		case "", RuntimeCompose, RuntimeQuadlet, RuntimeNative:
-		default:
-			return fmt.Errorf("stack %q: runtime must be %q, %q or %q, got %q", name, RuntimeCompose, RuntimeQuadlet, RuntimeNative, stack.Runtime)
+	// Exactly one source must be set: a repo, a path, or a native release.
+	if stack.IsNative() {
+		if err := validateNativeStack(name, stack); err != nil {
+			return err
 		}
+	} else {
+		if stack.Native != nil {
+			return fmt.Errorf("stack %q: native is only valid with runtime: native", name)
+		}
+		if stack.Repo == "" && stack.Path == "" {
+			return fmt.Errorf("stack %q: one of repo or path is required", name)
+		}
+		if stack.Repo != "" && stack.Path != "" {
+			return fmt.Errorf("stack %q: repo and path are mutually exclusive", name)
+		}
+	}
+	if stack.IsQuadlet() {
+		if err := validateQuadletStack(name, stack); err != nil {
+			return err
+		}
+	} else if len(stack.AllowPrivate) > 0 {
+		return fmt.Errorf("stack %q: allow_private is for runtime quadlet; a native stack lists what it may reach in native.allow", name)
+	}
+	if stack.Limits != nil {
+		if stack.IsCompose() {
+			return fmt.Errorf("stack %q: limits is for runtime quadlet and native; a compose file sets its own", name)
+		}
+		if err := ValidateLimits(stack.Limits); err != nil {
+			return fmt.Errorf("stack %q: %w", name, err)
+		}
+	}
 
-		// Exactly one source must be set: a repo, a path, or a native release.
-		if stack.IsNative() {
-			if err := validateNativeStack(name, stack); err != nil {
-				return err
-			}
-		} else {
-			if stack.Native != nil {
-				return fmt.Errorf("stack %q: native is only valid with runtime: native", name)
-			}
-			if stack.Repo == "" && stack.Path == "" {
-				return fmt.Errorf("stack %q: one of repo or path is required", name)
-			}
-			if stack.Repo != "" && stack.Path != "" {
-				return fmt.Errorf("stack %q: repo and path are mutually exclusive", name)
-			}
+	// Required for compose stacks. Quadlet and native
+	// stacks may run without Caddy (a mail server that serves its own ports).
+	if stack.Domain == "" && stack.IsCompose() {
+		return fmt.Errorf("stack %q: domain is required", name)
+	}
+	if stack.Port != "" {
+		if err := compose.ValidatePort(stack.Port); err != nil {
+			return fmt.Errorf("stack %q: %w", name, err)
 		}
-		if stack.IsQuadlet() {
-			if err := validateQuadletStack(name, stack); err != nil {
-				return err
-			}
-		} else if len(stack.AllowPrivate) > 0 {
-			return fmt.Errorf("stack %q: allow_private is for runtime quadlet; a native stack lists what it may reach in native.allow", name)
-		}
-		if stack.Limits != nil {
-			if stack.IsCompose() {
-				return fmt.Errorf("stack %q: limits is for runtime quadlet and native; a compose file sets its own", name)
-			}
-			if err := ValidateLimits(stack.Limits); err != nil {
-				return fmt.Errorf("stack %q: %w", name, err)
-			}
-		}
+	}
 
-		// Domain unique; required for compose stacks. Quadlet and native
-		// stacks may run without Caddy (a mail server that serves its own ports).
-		if stack.Domain == "" && stack.IsCompose() {
-			return fmt.Errorf("stack %q: domain is required", name)
+	if stack.Upstream != "" {
+		if _, _, err := compose.ParseUpstream(stack.Upstream); err != nil {
+			return fmt.Errorf("stack %q: %w", name, err)
 		}
-		if stack.Domain != "" {
-			if prev, exists := domains[stack.Domain]; exists {
-				return fmt.Errorf("stack %q: domain %q already used by %s", name, stack.Domain, prev)
-			}
-			domains[stack.Domain] = "stack:" + name
-		}
+	}
 
-		if stack.Port != "" {
-			if err := compose.ValidatePort(stack.Port); err != nil {
-				return fmt.Errorf("stack %q: %w", name, err)
-			}
-		}
-
-		if stack.Upstream != "" {
-			if _, _, err := compose.ParseUpstream(stack.Upstream); err != nil {
-				return fmt.Errorf("stack %q: %w", name, err)
-			}
-		}
-
-		// Secret validation. Quadlet and native secrets are checked in
-		// validateQuadletStack and validateNativeStack.
-		for i, sec := range stack.Secrets {
-			if stack.RoutesToUpstream() {
-				if err := validateSecretRefGenerate("stack", name, i, sec); err != nil {
-					return err
-				}
-				continue
-			}
-			if sec.Type != "env" && sec.Type != "docker-secret" {
-				return fmt.Errorf("stack %q: secrets[%d]: type must be \"env\" or \"docker-secret\", got %q", name, i, sec.Type)
-			}
+	// Secret validation. Quadlet and native secrets are checked in
+	// validateQuadletStack and validateNativeStack.
+	for i, sec := range stack.Secrets {
+		if stack.RoutesToUpstream() {
 			if err := validateSecretRefGenerate("stack", name, i, sec); err != nil {
 				return err
 			}
+			continue
 		}
+		if sec.Type != "env" && sec.Type != "docker-secret" {
+			return fmt.Errorf("stack %q: secrets[%d]: type must be \"env\" or \"docker-secret\", got %q", name, i, sec.Type)
+		}
+		if err := validateSecretRefGenerate("stack", name, i, sec); err != nil {
+			return err
+		}
+	}
 
-		if stack.Repo != "" {
-			if !repoRe.MatchString(stack.Repo) {
-				return fmt.Errorf("stack %q: repo %q must be in owner/name format with alphanumeric characters", name, stack.Repo)
-			}
-			if stack.Tag != "" && stack.Branch != "" {
-				return fmt.Errorf("stack %q: tag and branch are mutually exclusive", name)
-			}
-			if stack.Tag == "" && stack.Branch == "" {
-				return fmt.Errorf("stack %q: one of branch or tag is required", name)
-			}
-			if stack.TagPattern != "" && stack.Tag != "" {
-				return fmt.Errorf("stack %q: tag_pattern requires branch (not compatible with tag)", name)
-			}
-			if stack.TagPattern != "" {
-				if _, err := path.Match(stack.TagPattern, ""); err != nil {
-					return fmt.Errorf("stack %q: tag_pattern %q is not a valid glob: %w", name, stack.TagPattern, err)
-				}
-			}
-			if stack.ConfigFile != "" {
-				if err := validateRelativePath(name, "config", stack.ConfigFile); err != nil {
-					return err
-				}
+	if stack.Repo != "" {
+		if !repoRe.MatchString(stack.Repo) {
+			return fmt.Errorf("stack %q: repo %q must be in owner/name format with alphanumeric characters", name, stack.Repo)
+		}
+		if stack.Tag != "" && stack.Branch != "" {
+			return fmt.Errorf("stack %q: tag and branch are mutually exclusive", name)
+		}
+		if stack.Tag == "" && stack.Branch == "" {
+			return fmt.Errorf("stack %q: one of branch or tag is required", name)
+		}
+		if stack.TagPattern != "" && stack.Tag != "" {
+			return fmt.Errorf("stack %q: tag_pattern requires branch (not compatible with tag)", name)
+		}
+		if stack.TagPattern != "" {
+			if _, err := path.Match(stack.TagPattern, ""); err != nil {
+				return fmt.Errorf("stack %q: tag_pattern %q is not a valid glob: %w", name, stack.TagPattern, err)
 			}
 		}
-
-		if stack.Path != "" {
-			if err := validateRelativePath(name, "path", stack.Path); err != nil {
+		if stack.ConfigFile != "" {
+			if err := validateRelativePath(name, "config", stack.ConfigFile); err != nil {
 				return err
 			}
-			if stack.Branch != "" || stack.Tag != "" || stack.TagPattern != "" {
-				return fmt.Errorf("stack %q: branch, tag, and tag_pattern are not valid for path stacks", name)
-			}
-			if stack.Compose != "" {
-				return fmt.Errorf("stack %q: compose is not valid for path stacks", name)
-			}
 		}
 	}
 
-	for _, name := range slices.Sorted(maps.Keys(cfg.Routes)) {
-		route := cfg.Routes[name]
-		if !stackNameRe.MatchString(name) {
-			return fmt.Errorf("route %q: name must match %s (lowercase alphanumeric, '-', '_')", name, stackNameRe.String())
+	if stack.Path != "" {
+		if err := validateRelativePath(name, "path", stack.Path); err != nil {
+			return err
 		}
-		if route.Domain == "" {
-			return fmt.Errorf("route %q: domain is required", name)
+		if stack.Branch != "" || stack.Tag != "" || stack.TagPattern != "" {
+			return fmt.Errorf("stack %q: branch, tag, and tag_pattern are not valid for path stacks", name)
 		}
-		if prev, exists := domains[route.Domain]; exists {
-			return fmt.Errorf("route %q: domain %q already used by %s", name, route.Domain, prev)
-		}
-		domains[route.Domain] = "route:" + name
-		host, _, err := compose.ParseUpstream(route.Upstream)
-		if err != nil {
-			return fmt.Errorf("route %q: %w", name, err)
-		}
-		if host == compose.HostUpstream {
-			return fmt.Errorf("route %q: upstream %q must be <ip>:<port>; the Docker host is not another machine", name, route.Upstream)
+		if stack.Compose != "" {
+			return fmt.Errorf("stack %q: compose is not valid for path stacks", name)
 		}
 	}
 
+	return nil
+}
+
+func validateRoute(name string, route Route) error {
+	if !stackNameRe.MatchString(name) {
+		return fmt.Errorf("route %q: name must match %s (lowercase alphanumeric, '-', '_')", name, stackNameRe.String())
+	}
+	if route.Domain == "" {
+		return fmt.Errorf("route %q: domain is required", name)
+	}
+	host, _, err := compose.ParseUpstream(route.Upstream)
+	if err != nil {
+		return fmt.Errorf("route %q: %w", name, err)
+	}
+	if host == compose.HostUpstream {
+		return fmt.Errorf("route %q: upstream %q must be <ip>:<port>; the Docker host is not another machine", name, route.Upstream)
+	}
 	return nil
 }

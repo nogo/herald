@@ -15,12 +15,13 @@ import (
 	"time"
 
 	"github.com/nogo/herald/internal/config"
+	"github.com/nogo/herald/internal/deployer"
 	"github.com/nogo/herald/internal/secrets"
 	"github.com/nogo/herald/internal/webhook"
 )
 
 func TestLocalSignalPullReloadRedeployChanged(t *testing.T) {
-	cfg, _, name := autoDeployConfig(t, false)
+	cfg, name := autoDeployConfig(t), "app"
 	dir := t.TempDir()
 	repo := filepath.Join(dir, "repo")
 	if err := os.MkdirAll(filepath.Join(repo, ".git"), 0755); err != nil {
@@ -37,7 +38,8 @@ func TestLocalSignalPullReloadRedeployChanged(t *testing.T) {
 		t.Fatal(err)
 	}
 	write(filepath.Join(repo, "app", "compose.yml"), "services:\n  app:\n    expose: [\"80\"]\n", 0644)
-	write(filepath.Join(cfg.Server.ServicesDir, name, "deployed_ref"), "path@old\n", 0644)
+	entry := cfg.Stacks[name]
+	writeRecord(t, cfg, name, deployer.Record{Approved: time.Now(), Deployed: &deployer.DeployedRecord{Version: "path@old", Entry: &entry}})
 	write(filepath.Join(dir, "git"), `#!/bin/sh
 shift 4
 case "$1" in
@@ -50,7 +52,7 @@ esac
 	write(filepath.Join(dir, "docker"), "#!/bin/sh\nexit 1\n", 0755)
 	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
 	live := config.NewLive(cfg)
-	fd := &fakeDeployer{}
+	fd := &fakeDeployer{result: deployer.Result{Outcome: deployer.Deployed}}
 	r := &Runner{DataDir: dir, Logger: discardLogger(t), Secrets: secrets.NewStore(dir), Config: live, Deployer: fd,
 		Reload: func() (*config.Config, error) {
 			head, err := os.ReadFile(filepath.Join(repo, "head"))
@@ -69,7 +71,7 @@ esac
 	}
 	done := make(chan *Report, 1)
 	s := &webhook.Server{OnSync: func() any {
-		rep := r.Run(context.Background(), Options{Pull: true, Webhooks: ReconcileDelta, RedeployChanged: true})
+		rep := r.Run(context.Background(), Options{Pull: true, Webhooks: ReconcileDelta})
 		done <- rep
 		return rep.Receipt(repo)
 	}}
@@ -91,8 +93,8 @@ esac
 		if live.Load().Server.Name != "reloaded" {
 			t.Fatal("config reload not published")
 		}
-		if len(fd.asyncCalls) != 1 || fd.asyncCalls[0] != name {
-			t.Fatalf("deploys = %v", fd.asyncCalls)
+		if fd.stacks() != name || fd.requests[0].Commit != "new" {
+			t.Fatalf("deploys = %+v", fd.requests)
 		}
 		if want := []string{"new pending deploying app", "new success deployed app"}; !slices.Equal(posted, want) {
 			t.Fatalf("commit statuses = %q, want %q", posted, want)
@@ -121,7 +123,7 @@ func TestReconcileNonGitHubServerRepoSkipped(t *testing.T) {
 }
 
 func TestMissingConfigBlocksDeploysAndLogsPath(t *testing.T) {
-	cfg, _, _ := autoDeployConfig(t, false)
+	cfg := autoDeployConfig(t)
 	dir := t.TempDir()
 	path := filepath.Join(dir, "repo", "config.yml")
 	var logs bytes.Buffer
@@ -129,11 +131,11 @@ func TestMissingConfigBlocksDeploysAndLogsPath(t *testing.T) {
 	live := config.NewLive(cfg)
 	r := &Runner{DataDir: dir, Logger: slog.New(slog.NewTextHandler(&logs, nil)), Secrets: secrets.NewStore(dir), Config: live, Deployer: fd,
 		Reload: func() (*config.Config, error) { return config.Load(path) }}
-	rep := r.Run(context.Background(), Options{RedeployChanged: true})
+	rep := r.Run(context.Background(), Options{})
 	if rep.Config.Loaded || !strings.Contains(rep.Config.Error, path) {
 		t.Fatalf("config = %+v", rep.Config)
 	}
-	if len(fd.asyncCalls) != 0 || len(fd.deployCalls) != 0 {
+	if len(fd.requests) != 0 {
 		t.Fatalf("deploys = %+v", fd)
 	}
 	if live.Load() != cfg {
@@ -144,35 +146,27 @@ func TestMissingConfigBlocksDeploysAndLogsPath(t *testing.T) {
 	}
 }
 
-func TestUnroutableStackRejectsConfig(t *testing.T) {
-	dir := t.TempDir()
-	shop := filepath.Join(config.DataDir(dir).Repo(), "shop")
-	if err := os.MkdirAll(shop, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(shop, "compose.yml"), []byte("services:\n  web:\n    expose: [\"3000\"]\n  db:\n    image: postgres\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	old := &config.Config{Server: config.Server{ServicesDir: dir}}
-	pushed := &config.Config{Server: config.Server{ServicesDir: dir}, Stacks: map[string]config.Stack{"shop": {Path: "shop", Domain: "shop.example.com"}}}
-	live := config.NewLive(old)
+// After a force-push the clone cannot follow. The push is blocked as a whole, and
+// what the old checkout says must not deploy as if it were the pushed state.
+func TestFailedPullDeploysNothing(t *testing.T) {
+	cfg := autoDeployConfig(t)
 	fd := &fakeDeployer{}
-	r := &Runner{DataDir: dir, Logger: discardLogger(t), Secrets: secrets.NewStore(dir), Config: live, Deployer: fd,
-		Reload: func() (*config.Config, error) { return pushed, nil },
-		PostCommitStatus: func(context.Context, string, string, string) error {
-			t.Error("posted a commit status although the server repo did not move")
-			return nil
-		}}
-
-	rep := r.Run(context.Background(), Options{RedeployChanged: true})
-
-	if rep.Config.Loaded || !strings.Contains(rep.Config.Error, `stack "shop"`) || !strings.Contains(rep.Config.Error, "set `service:`") {
-		t.Fatalf("config = %+v, want an error naming stack shop and service:", rep.Config)
+	r := newTestRunner(t, cfg, fd)
+	if err := os.MkdirAll(filepath.Join(config.DataDir(r.DataDir).Repo(), ".git"), 0755); err != nil {
+		t.Fatal(err)
 	}
-	if live.Load() != old {
-		t.Fatal("unroutable config replaced the live config")
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte("#!/bin/sh\ncase \"$*\" in *pull*) echo 'fatal: Not possible to fast-forward' >&2; exit 1 ;; esac\n"), 0755); err != nil {
+		t.Fatal(err)
 	}
-	if len(fd.asyncCalls) != 0 || len(fd.deployCalls) != 0 {
-		t.Fatalf("deploys = %+v", fd)
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+
+	rep := r.Run(t.Context(), Options{Pull: true})
+
+	if len(fd.requests) != 0 {
+		t.Errorf("deployed %s", fd.stacks())
+	}
+	if rc := rep.Receipt(""); rc.Outcome != OutcomeFailure || !strings.Contains(rc.Message, "Not possible to fast-forward") {
+		t.Errorf("receipt = %+v", rc)
 	}
 }

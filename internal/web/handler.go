@@ -44,7 +44,7 @@ func (c *cachedStatus) Get(ctx context.Context, collector *status.StatusCollecto
 // endpoint that exposes only what is safe on the open internet: an overall status,
 // the up/degraded/down state of stacks that opted in via availability.public, and a
 // last-checked time. Operational inventory (repos, refs, secrets, webhooks, paths)
-// lives in the CLI (herald status / herald doctor), never here.
+// lives in the CLI (herald status), never here.
 type WebHandler struct {
 	Collector *status.StatusCollector
 	Config    *config.Live

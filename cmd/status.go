@@ -1,18 +1,23 @@
 package cmd
 
 import (
+	"cmp"
 	"context"
-	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
-	"log/slog"
+	"io/fs"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 
 	"github.com/nogo/herald/internal/caddy"
 	"github.com/nogo/herald/internal/config"
 	"github.com/nogo/herald/internal/deployer"
+	"github.com/nogo/herald/internal/doctor"
+	bootstrap "github.com/nogo/herald/internal/init"
 	"github.com/nogo/herald/internal/status"
 	"github.com/nogo/herald/internal/ui"
 	"github.com/spf13/cobra"
@@ -22,50 +27,104 @@ var statusJSON bool
 
 var statusCmd = &cobra.Command{
 	Use:   "status",
-	Short: "Show all services, domains, and health",
+	Short: "Show what needs action, then every stack and its health",
 	Args:  cobra.NoArgs,
-	RunE: func(cmd *cobra.Command, args []string) error {
-		cmd.SilenceUsage = true
+	Long: `Check this server and show the problems first, each with the command that fixes
+it, then every stack. It asks Docker, systemd and GitHub, and changes nothing.
 
-		caddyMgr := &caddy.CaddyManager{
-			Config:     Cfg,
-			Logger:     slog.Default(),
-			HeraldPort: port,
-		}
+The exit code is 1 when something needs action. --verbose adds the healthy
+checks and how each stack is wired.`,
+	RunE: runStatus,
+}
 
+// doctorCmd is the old name of the checks.
+var doctorCmd = &cobra.Command{
+	Use:    "doctor",
+	Short:  "Old name of status",
+	Args:   cobra.NoArgs,
+	Hidden: true,
+	RunE:   runStatus,
+}
+
+// statusReport is what `herald status --json` prints.
+type statusReport struct {
+	*status.ServerStatus
+	NeedsAction bool           `json:"needs_action"`
+	Problems    []doctor.Check `json:"problems"`
+}
+
+func runStatus(cmd *cobra.Command, args []string) error {
+	ctx, w := cmd.Context(), cmd.OutOrStdout()
+
+	// A config that does not load is a problem to show, not a reason to stop. No
+	// config at all means that this server is not set up, or the wrong user.
+	cfg, cfgErr := LoadConfigWithToken(resolveConfigPath(), dataDir)
+	if cfgErr != nil && !cmd.Flags().Changed("config") && !bootstrap.NothingPushed(ctx, dataDir) &&
+		(errors.Is(cfgErr, fs.ErrPermission) || (errors.Is(cfgErr, fs.ErrNotExist) && !haveServerRepo())) {
+		return notReady(ctx, cmd.CommandPath())
+	}
+
+	deps := doctor.Deps{
+		DataDir:    dataDir,
+		Config:     cfg,
+		ConfigErr:  cfgErr,
+		Secrets:    openStore(dataDir),
+		IaCRepo:    getIaCRepo(dataDir),
+		HeraldPort: config.DefaultPort,
+		Logger:     quietLogger(),
+	}
+	snapshot := &status.ServerStatus{}
+	if cfg != nil {
+		deps.HeraldPort, deps.Token = cfg.Server.Port, cfg.Server.GithubToken
 		collector := &status.StatusCollector{
-			Config:  config.NewLive(Cfg),
+			Config:  config.NewLive(cfg),
 			DataDir: dataDir,
-			Logger:  slog.Default(),
-			Caddy:   caddyMgr,
+			Logger:  quietLogger(),
+			Caddy:   &caddy.CaddyManager{Config: cfg, Logger: quietLogger(), HeraldPort: cfg.Server.Port},
 		}
-
-		ctx := context.Background()
-		s, err := collector.Collect(ctx)
-		if err != nil {
+		var err error
+		if snapshot, err = collector.Collect(ctx); err != nil {
 			return err
 		}
+	} else if token, err := deps.Secrets.Get("herald/github_token"); err == nil {
+		deps.Token = token
+	}
+	checks := doctor.Run(ctx, deps)
 
-		if statusJSON {
-			data, err := json.MarshalIndent(s, "", "  ")
-			if err != nil {
-				return err
-			}
-			fmt.Fprintln(cmd.OutOrStdout(), string(data))
-			return nil
+	if statusJSON {
+		problems := checks.Problems()
+		if problems == nil {
+			problems = []doctor.Check{}
 		}
-
-		statusURL := ""
-		if Cfg != nil && Cfg.Server.DeployDomain != "" {
-			statusURL = "https://" + Cfg.Server.DeployDomain
+		if err := printJSON(w, statusReport{snapshot, checks.NeedsAction(), problems}); err != nil {
+			return err
 		}
+	} else {
 		var stats map[string]containerStats
-		if Cfg == nil || Cfg.HasComposeStacks() {
+		if cfg != nil && cfg.HasComposeStacks() {
 			stats = collectContainerStats(ctx)
 		}
-		printStatus(cmd.OutOrStdout(), s, stats, statusURL)
-		return nil
-	},
+		printStatus(w, cfg, snapshot, checks, stats)
+	}
+	if checks.NeedsAction() {
+		return reported(cmd)
+	}
+	return nil
+}
+
+// haveServerRepo reports whether the server repo is cloned here.
+func haveServerRepo() bool {
+	_, err := os.Stat(filepath.Join(config.DataDir(dataDir).Repo(), ".git"))
+	return err == nil
+}
+
+// resolveConfigPath is --config when given, otherwise config.yml of the server
+// repo's clone.
+func resolveConfigPath() string {
+	if rootCmd.PersistentFlags().Changed("config") {
+		return cfgFile
+	}
+	return config.DataDir(dataDir).ConfigFile()
 }
 
 // containerStats holds CPU and memory aggregated across a stack's containers.
@@ -209,15 +268,23 @@ func stackSummary(s *status.ServerStatus) string {
 	return fmt.Sprintf("  ·  %d stacks, %d running", len(s.Stacks), running)
 }
 
-func printStatus(w io.Writer, s *status.ServerStatus, stats map[string]containerStats, statusURL string) {
-	// Title + one-line headline.
-	fmt.Fprintf(w, "Herald — %s%s\n", s.ServerName, stackSummary(s))
-	if statusURL != "" {
-		fmt.Fprintf(w, "Status page: %s\n", statusURL)
+// printStatus writes the problems first: they are why somebody looks.
+func printStatus(w io.Writer, cfg *config.Config, s *status.ServerStatus, checks *doctor.Diagnosis, stats map[string]containerStats) {
+	fmt.Fprintf(w, "Herald — %s%s\n", cmp.Or(s.ServerName, "unknown server"), stackSummary(s))
+	checks.RenderProblems(w)
+	if cfg != nil {
+		printStacks(w, s, stats)
+		if cfg.Server.DeployDomain != "" {
+			fmt.Fprintf(w, "\nStatus page: https://%s\n", cfg.Server.DeployDomain)
+		}
 	}
-	fmt.Fprintln(w)
+	if verbose {
+		checks.RenderDetails(w)
+	}
+}
 
-	// Caddy on a single line.
+func printStacks(w io.Writer, s *status.ServerStatus, stats map[string]containerStats) {
+	fmt.Fprintln(w)
 	if s.IaCCommit != "" {
 		fmt.Fprintf(w, "Server repo  %s\n", s.IaCCommit)
 	}
@@ -243,16 +310,9 @@ func printStatus(w io.Writer, s *status.ServerStatus, stats map[string]container
 	// Stacks.
 	if len(s.Stacks) > 0 {
 		fmt.Fprintf(w, "\nStacks\n")
-		tbl := ui.NewTable("  ", "NAME", "STATUS", "CONT", "CPU", "MEM", "DOMAIN", "SOURCE", "REF").
+		tbl := ui.NewTable("  ", "NAME", "STATUS", "CONT", "CPU", "MEM", "LAST DEPLOY", "DOMAIN", "VERSION").
 			RightAlign(2, 3, 4)
 		for _, st := range s.Stacks {
-			ref := st.DeployedRef
-			if strings.HasPrefix(ref, "refs/tags/") {
-				ref = "tag:" + strings.TrimPrefix(ref, "refs/tags/")
-			}
-			if ref == "" {
-				ref = "-"
-			}
 			cont, cpu, mem := "-", "-", "-"
 			if st.State != "not deployed" {
 				cont = fmt.Sprintf("%d/%d", st.ContainersUp, st.ContainersTotal)
@@ -261,7 +321,7 @@ func printStatus(w io.Writer, s *status.ServerStatus, stats map[string]container
 					mem = humanizeBytes(cs.memBytes)
 				}
 			}
-			tbl.Row(st.Name, stackGlyph(st.State)+" "+st.State, cont, cpu, mem, st.Domain, st.Source, ref)
+			tbl.Row(st.Name, stackGlyph(st.State)+" "+st.State, cont, cpu, mem, lastDeploy(st.LastDeploy), cmp.Or(st.Domain, "-"), deployedVersion(st.DeployedRef))
 		}
 		tbl.Render(w)
 	}
@@ -286,35 +346,34 @@ func printStatus(w io.Writer, s *status.ServerStatus, stats map[string]container
 		}
 		tbl.Render(w)
 	}
-
-	if statusHasIssues(s) {
-		fmt.Fprintln(w, "\nIssues detected — run 'herald doctor' to diagnose.")
-	}
 }
 
-// statusHasIssues reports whether the collected status shows anything that
-// warrants a closer look, gating the doctor hint so it stays signal not noise.
-func statusHasIssues(s *status.ServerStatus) bool {
-	if s.Caddy.Needed && !s.Caddy.Running {
-		return true
+// lastDeploy is how the last try ended and when. An attempt without an end is
+// either running or was interrupted; the checks above tell which.
+func lastDeploy(a *deployer.Attempt) string {
+	switch {
+	case a == nil:
+		return "-"
+	case a.Ended.IsZero():
+		return string(deployer.Deploying)
 	}
-	for _, st := range s.Stacks {
-		switch st.State {
-		case "running":
-		default: // stopped, degraded, error, not deployed
-			return true
-		}
+	return string(a.Outcome) + " " + a.Ended.Local().Format("01-02 15:04")
+}
+
+// deployedVersion shortens a version for the table: a native stack's is a whole
+// SHA-256.
+func deployedVersion(v string) string {
+	if tag, ok := strings.CutPrefix(v, "refs/tags/"); ok {
+		v = "tag:" + tag
 	}
-	for _, wh := range s.Webhooks {
-		if wh.Unknown || !wh.Registered {
-			return true
-		}
+	if source, sum, ok := strings.Cut(v, "@"); ok && len(sum) > 12 {
+		v = source + "@" + sum[:12]
 	}
-	return false
+	return cmp.Or(v, "-")
 }
 
 func init() {
 	statusCmd.GroupID = "daemon"
-	rootCmd.AddCommand(statusCmd)
+	rootCmd.AddCommand(statusCmd, doctorCmd)
 	statusCmd.Flags().BoolVar(&statusJSON, "json", false, "Output as JSON")
 }

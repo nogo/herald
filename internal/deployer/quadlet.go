@@ -13,9 +13,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/nogo/herald/internal/config"
 	"github.com/nogo/herald/internal/helper"
-	"github.com/nogo/herald/internal/ui"
 )
 
 // A Quadlet stack runs under rootful Podman without a user namespace: its
@@ -29,6 +27,8 @@ import (
 // QuadletRuntime is the helper's part of a Quadlet deploy. *helper.Client
 // implements it.
 type QuadletRuntime interface {
+	MayDeploy(ctx context.Context, stack string) error
+	PrepareQuadlet(ctx context.Context, in helper.QuadletApply) error
 	ApplyQuadlet(ctx context.Context, in helper.QuadletApply) error
 	DownQuadlet(ctx context.Context, stack string) error
 }
@@ -193,18 +193,11 @@ func copyUnits(src, dst string, units []quadletUnit) error {
 	return nil
 }
 
-// stageQuadlet copies the units into the instance's stage dir and runs the
-// Quadlet generator over the stage alone. A rejected file fails here, before
-// the installed units change.
-func stageQuadlet(ctx context.Context, logger *slog.Logger, inst Instance, units []quadletUnit) error {
-	stage := inst.QuadletStageDir()
-	if err := os.RemoveAll(stage); err != nil {
-		return fmt.Errorf("clearing stage: %w", err)
-	}
-	if err := os.MkdirAll(stage, 0755); err != nil {
-		return fmt.Errorf("creating stage: %w", err)
-	}
-	if err := copyUnits(inst.RepoDir(), stage, units); err != nil {
+// stageQuadlet copies the units from src into the empty directory stage and runs
+// the Quadlet generator over it alone. A rejected file fails here, before the
+// installed units change.
+func stageQuadlet(ctx context.Context, logger *slog.Logger, src, stage string, units []quadletUnit) error {
+	if err := copyUnits(src, stage, units); err != nil {
 		return err
 	}
 
@@ -252,43 +245,37 @@ func (d *Deployer) quadletRuntime() (QuadletRuntime, error) {
 	return d.Quadlet, nil
 }
 
-// upQuadlet is the Quadlet runtime's part of a deploy, run after the source is
-// in place. Every check runs before the helper changes anything.
-func (d *Deployer) upQuadlet(ctx context.Context, u ui.UI, stackName string, stack config.Stack, inst Instance) error {
-	rt, err := d.quadletRuntime()
+// checkQuadlet checks the units and has the helper check them again and pull
+// their images, while the installed ones run.
+func (r *deployment) checkQuadlet(ctx context.Context) (func(context.Context) error, error) {
+	rt, err := r.d.quadletRuntime()
 	if err != nil {
-		return err
+		return nil, err
 	}
-	var units map[string]string
-	if err := runStep(u, "Quadlet files", func() error {
-		checked, err := checkQuadletFiles(inst.RepoDir(), stackName)
+	src, stage := filepath.Join(r.serverRepo(), r.stack.Path), r.inst.next().Dir
+	in := helper.QuadletApply{Stack: r.name, Secrets: r.stack.Secrets, AllowPrivate: r.stack.AllowPrivate, Limits: r.stack.Limits}
+	if err := r.step("Quadlet files", func() error {
+		units, err := checkQuadletFiles(src, r.name)
 		if err != nil {
 			return err
 		}
-		if err := stageQuadlet(ctx, d.Logger, inst, checked); err != nil {
+		if err := stageQuadlet(ctx, r.d.Logger, src, stage, units); err != nil {
 			return err
 		}
-		if units, err = readUnits(inst.QuadletStageDir(), checked); err != nil {
+		if in.Units, err = readUnits(stage, units); err != nil {
 			return err
 		}
-		return helper.CheckQuadlet(stackName, units)
+		return helper.CheckQuadlet(r.name, in.Units)
 	}); err != nil {
-		return err
+		return nil, err
 	}
-	return runStep(u, "Apply as "+helper.StackUser(stackName), func() error {
-		return rt.ApplyQuadlet(ctx, helper.QuadletApply{Stack: stackName, Units: units, Secrets: stack.Secrets, AllowPrivate: stack.AllowPrivate, Limits: stack.Limits})
-	})
-}
-
-// downQuadlet stops the stack's services and uninstalls its units. Its user,
-// volumes and Podman secrets stay: they hold data a redeploy needs.
-func (d *Deployer) downQuadlet(ctx context.Context, u ui.UI, stackName string, removeVolumes bool) error {
-	if removeVolumes {
-		return errors.New("herald does not remove Quadlet volumes; remove them with: sudo podman volume rm systemd-<name> (the .volume file's name without its extension)")
+	if err := r.step("Pull images", func() error { return rt.PrepareQuadlet(ctx, in) }); err != nil {
+		return nil, err
 	}
-	rt, err := d.quadletRuntime()
-	if err != nil {
-		return err
-	}
-	return runStep(u, "Stop units", func() error { return rt.DownQuadlet(ctx, stackName) })
+	return func(ctx context.Context) error {
+		if err := r.step("Place files", func() error { _, err := r.placeLink(); return err }); err != nil {
+			return err
+		}
+		return r.step("Apply as "+helper.StackUser(r.name), func() error { return rt.ApplyQuadlet(ctx, in) })
+	}, nil
 }

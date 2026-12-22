@@ -2,15 +2,20 @@ package cmd
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/nogo/herald/internal/config"
+	"github.com/nogo/herald/internal/deployer"
 	bootstrap "github.com/nogo/herald/internal/init"
+	"github.com/nogo/herald/internal/status"
 	"github.com/spf13/cobra"
 )
 
@@ -28,11 +33,13 @@ var skipConfigCommands = map[string]bool{
 	"version":     true,
 	"permissions": true,
 	"signal":      true,
+	"sync":        true,
 	// check-push validates the pushed config.yml, not the deployed one.
 	"check-push": true,
 	"init":       true,
-	// doctor loads and validates the config itself as a check, so it must run even
-	// when the config is broken — that is exactly when it is needed.
+	// status loads the config itself as a check, so it must run even when the
+	// config is broken: that is exactly when it is needed.
+	"status": true,
 	"doctor": true,
 }
 
@@ -138,7 +145,10 @@ func usageHint(c *cobra.Command) {
 // token fallback. Use this instead of config.Load directly to ensure the
 // GitHub token from herald auth login is always available.
 func LoadConfigWithToken(cfgPath, dDir string) (*config.Config, error) {
-	cfg, err := config.Load(cfgPath)
+	cfg, err := config.LoadRunning(cfgPath, config.Running{
+		Stack: deployer.RunningStack,
+		Route: config.DataDir(dDir).RunningRoute,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -152,6 +162,42 @@ func LoadConfigWithToken(cfgPath, dDir string) (*config.Config, error) {
 		}
 	}
 	return cfg, nil
+}
+
+// newDeployer returns a deployer wired to this server's helper and runtimes. The
+// caller adds what differs between the daemon and a command.
+func newDeployer(live *config.Live, logger *slog.Logger) *deployer.Deployer {
+	return &deployer.Deployer{
+		Quadlet: quadletRuntime(),
+		Native:  nativeRuntime(),
+		Config:  live,
+		Secrets: openStore(dataDir),
+		Logger:  logger,
+		DataDir: dataDir,
+		State:   status.StackState,
+		Settle:  settleTime,
+	}
+}
+
+// settleTime is how long an app gets after its start before Herald looks at it.
+// Tests of the commands shorten it, since they run no app.
+var settleTime = 10 * time.Second
+
+// errReported ends a command with exit code 1 after its output has said why.
+var errReported = errors.New("see the output")
+
+// reported returns errReported and keeps cobra from printing it.
+func reported(cmd *cobra.Command) error {
+	cmd.SilenceErrors = true
+	return errReported
+}
+
+// printJSON writes v indented, with <, > and & as they are.
+func printJSON(w io.Writer, v any) error {
+	enc := json.NewEncoder(w)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	return enc.Encode(v)
 }
 
 // quietLogger returns a logger that only emits WARN and above.

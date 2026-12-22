@@ -34,11 +34,17 @@ Replace `vaultwarden/compose.yml` with the two files from `2-podman/vaultwarden/
 ```text
 $ git push
 remote: herald: success a2073a2
-remote:   vaultwarden: deployed, now running
+remote:   vaultwarden: needs deploy: stopped with herald down; on the server, sudo -iu herald herald deploy vaultwarden
 remote: herald-receipt: {"commit":"a2073a2…","outcome":"success",…}
 ```
 
-If the push reports `failed`, the receipt says why. Fix it and push again, or go back.
+You stopped the app, so no push starts it again. Do that on the server:
+
+```sh
+sudo -iu herald herald deploy vaultwarden
+```
+
+If it says `blocked` or `failed`, it also says why. Fix it and push again, or go back. From here on, pushes deploy the app.
 
 ## 3. Check, then clean up
 
@@ -56,11 +62,12 @@ sudo rm /opt/deploy/vaultwarden/.env /opt/deploy/vaultwarden/compose.override.ym
 
 ## Go back
 
-Stop the Podman version while `config.yml` still describes it, then revert:
+Stop the Podman version, revert, and start the Compose one:
 
 ```sh
-sudo -iu herald herald down vaultwarden   # on the server
-git revert HEAD && git push               # on your laptop
+sudo -iu herald herald down vaultwarden     # on the server
+git revert HEAD && git push                 # on your laptop
+sudo -iu herald herald deploy vaultwarden   # on the server
 ```
 
 The Compose container runs as root, so it can read the data whoever owns it.

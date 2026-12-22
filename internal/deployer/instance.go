@@ -13,12 +13,6 @@ import (
 // are told apart from containers Herald does not manage.
 const projectPrefix = "herald-"
 
-// Deploy stamps, written into the deploy dir after a successful deploy.
-const (
-	refStamp    = "deployed_ref"    // "<ref>@<commit>"; path stacks use "path@<IaC commit>"
-	configStamp = "deployed_config" // config.Stack.Hash of the deployed config
-)
-
 // Instance is one deployment of a stack on this server: its directory and its
 // compose project. Instance owns the directory layout, so nothing else joins
 // "repo", ".env" or "compose.override.yml" onto a deploy dir.
@@ -59,17 +53,15 @@ func (i Instance) SecretsDir() string { return filepath.Join(i.Dir, "secrets") }
 // OverrideFile is the generated compose override: caddy labels, networks, secrets.
 func (i Instance) OverrideFile() string { return filepath.Join(i.Dir, "compose.override.yml") }
 
-// QuadletStageDir holds a Quadlet stack's units while the generator checks
-// them, before they replace the installed units.
-func (i Instance) QuadletStageDir() string { return filepath.Join(i.Dir, "quadlet") }
-
 // InternalNetwork isolates the instance's services from every other instance.
 func (i Instance) InternalNetwork() string { return i.Project + "-internal" }
 
-// Exists reports whether the instance has ever been deployed.
-func (i Instance) Exists() bool {
-	_, err := os.Stat(i.Dir)
-	return err == nil
+// next is the instance while a deploy checks it: the new source, .env, secrets
+// and override, beside the ones the running app uses. It exists only during a
+// deploy. Its project is the same, so an image built from it has the name that
+// compose up looks for.
+func (i Instance) next() Instance {
+	return Instance{Dir: filepath.Join(i.Dir, "next"), Project: i.Project}
 }
 
 // ComposeFile returns the absolute path of the stack's compose file in this
@@ -102,46 +94,4 @@ func (i Instance) composeContext(composeFile string) compose.Context {
 		c.OverrideFile = i.OverrideFile()
 	}
 	return c
-}
-
-// DeployedRef returns the raw ref stamp of the last successful deploy
-// ("main@abc1234", "path@def5678"), or "" if there is none.
-func (i Instance) DeployedRef() string {
-	data, err := os.ReadFile(filepath.Join(i.Dir, refStamp))
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(string(data))
-}
-
-// DeployedIaCCommit returns the IaC commit a path stack was last deployed from,
-// or "" if the instance has no record or is not a path stack.
-func (i Instance) DeployedIaCCommit() string {
-	commit, _ := strings.CutPrefix(i.DeployedRef(), "path@")
-	if commit == i.DeployedRef() {
-		return ""
-	}
-	return commit
-}
-
-// ConfigDrifted reports whether config.yml changed the stack since its last
-// deploy. A stack deployed before Herald recorded fingerprints has no stamp; that
-// is reported as no drift, so an upgrade does not flag every stack at once.
-func (i Instance) ConfigDrifted(stack config.Stack) bool {
-	data, err := os.ReadFile(filepath.Join(i.Dir, configStamp))
-	if err != nil {
-		return false
-	}
-	recorded := strings.TrimSpace(string(data))
-	return recorded != "" && recorded != stack.Hash()
-}
-
-// The stamps are best-effort: a deploy that succeeded is not failed because its
-// record could not be written; the next pass just sees an older record.
-func (i Instance) recordRef(ref, commit string) {
-	_ = os.WriteFile(filepath.Join(i.Dir, refStamp), []byte(ref+"@"+commit), 0644)
-}
-
-func (i Instance) recordConfig(stack config.Stack) {
-	_ = os.WriteFile(filepath.Join(i.Dir, configStamp), []byte(stack.Hash()), 0644)
 }

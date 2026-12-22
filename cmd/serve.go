@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -56,26 +57,19 @@ var serveCmd = &cobra.Command{
 		}
 
 		// live is the authoritative config shared by every daemon component. The
-		// maintenance pass publishes reloads here so handlers never race a swap.
+		// sync publishes reloads here so handlers never race a swap.
 		live := config.NewLive(Cfg)
 
 		// deployLimiter bounds actual simultaneous deployments (unlike the
 		// webhook dispatch below, which returns immediately).
 		deployLimiter := deployer.NewLimiter(deployer.MaxConcurrentDeployments)
 
-		d := &deployer.Deployer{
-			Quadlet: quadletRuntime(),
-			Native:  nativeRuntime(),
-			Config:  live,
-			Secrets: store,
-			Logger:  slog.Default(),
-			DataDir: dataDir,
-			Limiter: deployLimiter,
-		}
+		d := newDeployer(live, slog.Default())
+		d.Limiter = deployLimiter
 
 		// Public availability page: a single unauthenticated endpoint exposing only
 		// the up/degraded/down state of stacks that opted in via availability.public.
-		// Operational detail lives in the CLI (herald status / herald doctor).
+		// Operational detail lives in the CLI (herald status).
 		caddyMgr := &caddy.CaddyManager{
 			Config:     Cfg,
 			Logger:     slog.Default(),
@@ -115,17 +109,23 @@ var serveCmd = &cobra.Command{
 			}
 		}
 
+		// answers counts the pushes that wait for their result, so that a stop
+		// does not leave their commits on pending.
+		var answers sync.WaitGroup
+
 		// serverPush applies a push to the server repo, whichever way it arrived.
 		serverPush := func() maintenance.Receipt {
+			answers.Add(1)
+			defer answers.Done()
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 			defer cancel()
 			rep := runner.Run(ctx, maintenance.Options{
-				Pull:            true,
-				Webhooks:        maintenance.ReconcileDelta,
-				RedeployChanged: true,
+				Trigger:  deployer.TriggerServerPush,
+				Pull:     true,
+				Webhooks: maintenance.ReconcileDelta,
 			})
 			receipt := rep.Receipt(config.DataDir(dataDir).Repo())
-			slog.Info("IaC push: maintenance pass complete",
+			slog.Info("server push: sync ended",
 				"outcome", receipt.Outcome,
 				"message", receipt.Message,
 				"webhooks_created", rep.Webhooks.Created,
@@ -140,9 +140,12 @@ var serveCmd = &cobra.Command{
 			Verbose: verbose,
 			Web:     webHandler,
 			OnDeploy: func(req webhook.DeployRequest) {
+				answers.Add(1)
+				defer answers.Done()
 				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 				defer cancel()
-				reportAppDeploy(ctx, d.DeployAsync(req.StackName, req.Ref), func(state, description string) {
+				wait := d.DeployAsync(deployer.Request{Stack: req.StackName, Trigger: deployer.TriggerAppPush, Ref: req.Ref, Commit: req.Commit})
+				reportAppDeploy(ctx, wait, func(state, description string) {
 					// Best-effort: a GitHub outage must not hide a deploy that worked.
 					if err := setCommitStatus(ctx, live.Load(), req.Repo, req.Commit, req.StackName, state, description); err != nil {
 						slog.Warn("posting commit status", "stack", req.StackName, "commit", req.Commit, "error", err)
@@ -152,6 +155,13 @@ var serveCmd = &cobra.Command{
 			IaCRepo:   getIaCRepo(dataDir),
 			OnIaCPush: func() { serverPush() },
 			OnSync:    func() any { return serverPush() },
+		}
+
+		// Before anything can start a new deploy: what is unfinished now was
+		// interrupted by the last stop.
+		interrupted, err := deployer.EndInterrupted(Cfg.Server.ServicesDir)
+		if err != nil {
+			slog.Warn("closing interrupted deploys", "error", err)
 		}
 
 		addr := fmt.Sprintf("%s:%d", Cfg.Server.Bind, listenPort)
@@ -214,18 +224,20 @@ var serveCmd = &cobra.Command{
 			}()
 		}
 
-		// Startup maintenance pass: recover any server-repo changes missed while
+		// Startup sync: recover any server-repo changes missed while
 		// the daemon was offline. Runs in the background so the webhook endpoint is
 		// immediately responsive.
 		go func() {
 			mctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
 			defer cancel()
+			answer := answerInterrupted(mctx, live.Load(), runner.IaCRepo, interrupted, setCommitStatus)
 			rep := runner.Run(mctx, maintenance.Options{
-				Pull:            true,
-				Webhooks:        maintenance.ReconcileFull,
-				RedeployChanged: true,
+				Trigger:  deployer.TriggerDaemonStart,
+				Pull:     true,
+				Webhooks: maintenance.ReconcileFull,
+				Answer:   answer,
 			})
-			slog.Info("startup maintenance complete",
+			slog.Info("startup sync ended",
 				"caddy", rep.Caddy,
 				"webhooks_synced", rep.Webhooks.Synced,
 				"webhooks_created", rep.Webhooks.Created,
@@ -254,6 +266,7 @@ var serveCmd = &cobra.Command{
 		// build after this considers deployment work finished.
 		deployLimiter.Close()
 		deployLimiter.Wait()
+		waitAtMost(&answers, 10*time.Second)
 		slog.Info("herald server stopped")
 		return nil
 	},
@@ -274,20 +287,66 @@ func setCommitStatus(ctx context.Context, cfg *config.Config, repo, sha, stack, 
 	return client.SetCommitStatus(ctx, repo, sha, github.CommitStatus{State: state, Description: description, Context: name})
 }
 
+// waitAtMost waits for wg, but no longer than d.
+func waitAtMost(wg *sync.WaitGroup, d time.Duration) {
+	done := make(chan struct{})
+	go func() { wg.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(d):
+	}
+}
+
 // reportAppDeploy waits for a deploy an app push started and posts its progress
-// and result. The error itself stays in the log: an app repo can be public.
-func reportAppDeploy(ctx context.Context, wait func(context.Context) error, post func(state, description string)) {
+// and result. The error itself stays on the server: an app repo can be public.
+func reportAppDeploy(ctx context.Context, wait func(context.Context) deployer.Result, post func(state, description string)) {
 	post(maintenance.OutcomePending, "deploying")
-	err := wait(ctx)
-	if err == nil {
-		post(maintenance.OutcomeSuccess, "deployed")
-		return
+	if res := wait(ctx); res.Outcome != deployer.Deploying {
+		post(appStatus(res.Outcome, res.Step))
 	}
-	message := "deploy failed"
-	if stage := (*deployer.StageError)(nil); errors.As(err, &stage) {
-		message += " at " + stage.Stage
+}
+
+// appStatus is how a commit of an app repo shows an outcome.
+func appStatus(outcome deployer.Outcome, step string) (state, description string) {
+	switch outcome {
+	case deployer.Deployed:
+		return maintenance.OutcomeSuccess, "deployed"
+	case deployer.NeedsDeploy:
+		return maintenance.OutcomeSuccess, "needs deploy: a person has to start it on the server"
 	}
-	post(maintenance.OutcomeFailure, message+"; the error is in the server's journal")
+	description = string(outcome)
+	if step != "" {
+		description += " at " + step
+	}
+	return maintenance.OutcomeFailure, description + "; herald status on the server says why"
+}
+
+// answerInterrupted gives the commits of interrupted deploys their failure, which
+// would stay on pending otherwise. It reports whether one of them came from the
+// server repo: the sync that follows deploys it again and has the last word.
+func answerInterrupted(ctx context.Context, cfg *config.Config, serverRepo string, interrupted []deployer.Interrupted,
+	post func(ctx context.Context, cfg *config.Config, repo, sha, stack, state, description string) error) (serverPush bool) {
+	for _, i := range interrupted {
+		slog.Warn("a deploy was interrupted", "stack", i.Stack, "step", i.Attempt.Step, "trigger", i.Attempt.Trigger)
+		repo, stack := serverRepo, ""
+		state, description := maintenance.OutcomeFailure, i.Stack+": failed at "+i.Attempt.Step+": "+i.Attempt.Message
+		switch i.Attempt.Trigger {
+		case deployer.TriggerAppPush:
+			repo, stack = cfg.Stacks[i.Stack].Repo, i.Stack
+			state, description = appStatus(deployer.Failed, i.Attempt.Step)
+		case deployer.TriggerCommand:
+			continue // nobody waits for it on GitHub
+		default:
+			serverPush = true
+		}
+		if repo == "" || i.Attempt.Commit == "" {
+			continue
+		}
+		if err := post(ctx, cfg, repo, i.Attempt.Commit, stack, state, description); err != nil {
+			slog.Warn("posting commit status", "stack", i.Stack, "commit", i.Attempt.Commit, "error", err)
+		}
+	}
+	return serverPush
 }
 
 // getIaCRepo reads the git remote URL from the IaC repo clone and returns the
@@ -313,15 +372,6 @@ func parseGitHubRepo(rawURL string) string {
 		return rawURL[idx+len("@github.com:"):]
 	}
 	return ""
-}
-
-// effectivePort returns the port Herald listens on: the configured port, or the
-// default if unset. Used to generate Caddy's herald upstream when ensuring Caddy.
-func effectivePort() int {
-	if Cfg != nil && Cfg.Server.Port != 0 {
-		return Cfg.Server.Port
-	}
-	return config.DefaultPort
 }
 
 func checkListener(cfg *config.Config) error {

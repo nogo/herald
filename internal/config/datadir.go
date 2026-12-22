@@ -1,6 +1,11 @@
 package config
 
-import "path/filepath"
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+)
 
 // DataDir is the layout of Herald's data dir (--data-dir): the server repo
 // clone and, on a bare-initialised server, the bare repo the operator pushes
@@ -31,4 +36,32 @@ func (d DataDir) PreReceiveHook() string {
 // PostReceiveHook is the hook in BareRepo that signals the daemon on a push.
 func (d DataDir) PostReceiveHook() string {
 	return filepath.Join(d.BareRepo(), "hooks", "post-receive")
+}
+
+func (d DataDir) routesFile() string { return filepath.Join(string(d), "routes.json") }
+
+// SaveRoutes remembers the routes that are in use.
+func (d DataDir) SaveRoutes(routes map[string]Route) error {
+	data, err := json.MarshalIndent(routes, "", "  ")
+	if err != nil {
+		return fmt.Errorf("encoding routes: %w", err)
+	}
+	tmp := d.routesFile() + ".tmp"
+	if err := os.WriteFile(tmp, data, 0644); err != nil {
+		return fmt.Errorf("writing routes: %w", err)
+	}
+	return os.Rename(tmp, d.routesFile())
+}
+
+// RunningRoute returns the route that is in use under name, for Running. A file
+// that cannot be read counts as no route: then a broken entry has nothing to
+// fall back to.
+func (d DataDir) RunningRoute(name string) (Route, bool) {
+	data, err := os.ReadFile(d.routesFile())
+	var routes map[string]Route
+	if err != nil || json.Unmarshal(data, &routes) != nil {
+		return Route{}, false
+	}
+	route, ok := routes[name]
+	return route, ok
 }

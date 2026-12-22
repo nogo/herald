@@ -12,15 +12,16 @@ import (
 	"strings"
 
 	"github.com/nogo/herald/internal/config"
-	"github.com/nogo/herald/internal/deployer"
 )
 
 // CheckPush is the bare repo's pre-receive check. updates is the hook's stdin,
 // one "<old> <new> <ref>" line per pushed ref. For the branch the daemon deploys
-// (the bare repo's HEAD), it checks out the pushed commit and validates its
-// config.yml and every path stack's route the way the daemon will. A non-nil
-// error rejects the whole push; git shows its text to the pusher. Pushes to
-// other branches and branch deletions pass unchecked.
+// (the bare repo's HEAD), it checks out the pushed commit and reads its
+// config.yml the way the daemon will. It rejects only what would stop every
+// deploy: a file that is not YAML, or an invalid server section. A mistake in one
+// entry lands and blocks its own stack, as it does on GitHub. A non-nil error
+// rejects the whole push; git shows its text to the pusher. Pushes to other
+// branches and branch deletions pass unchecked.
 func CheckPush(ctx context.Context, dataDir string, updates io.Reader) error {
 	bare := config.DataDir(dataDir).BareRepo()
 	head, err := gitOutput(ctx, bare, "symbolic-ref", "HEAD")
@@ -57,11 +58,7 @@ func checkCommit(ctx context.Context, bare, commit string) error {
 		return fmt.Errorf("checking out %s: %w: %s", commit, err, strings.TrimSpace(string(out)))
 	}
 
-	cfg, err := config.Load(filepath.Join(tree, "config.yml"))
-	if err == nil {
-		err = deployer.CheckPathRoutes(cfg, tree)
-	}
-	if err != nil {
+	if _, err := config.Load(filepath.Join(tree, "config.yml")); err != nil {
 		// Name files as the pusher knows them, relative to the repo root.
 		return errors.New(strings.ReplaceAll(err.Error(), tree+string(filepath.Separator), ""))
 	}

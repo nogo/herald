@@ -15,9 +15,19 @@ import (
 
 // fakeRuntime records what the helper would be asked to do.
 type fakeRuntime struct {
-	applied []helper.QuadletApply
-	downed  []string
-	err     error
+	prepared []helper.QuadletApply
+	applied  []helper.QuadletApply
+	downed   []string
+	pinned   error // the answer to MayDeploy
+	missing  error // the answer to PrepareQuadlet
+	err      error
+}
+
+func (f *fakeRuntime) MayDeploy(context.Context, string) error { return f.pinned }
+
+func (f *fakeRuntime) PrepareQuadlet(_ context.Context, in helper.QuadletApply) error {
+	f.prepared = append(f.prepared, in)
+	return f.missing
 }
 
 func (f *fakeRuntime) ApplyQuadlet(_ context.Context, in helper.QuadletApply) error {
@@ -94,11 +104,11 @@ func (e *quadletEnv) deployer() *Deployer {
 func TestDeploy_QuadletStack(t *testing.T) {
 	e := newQuadletEnv(t)
 
-	if err := e.deployer().Deploy(context.Background(), "mail", ""); err != nil {
+	if err := deploy(e.deployer(), "mail"); err != nil {
 		t.Fatalf("Deploy: %v", err)
 	}
 
-	stage := filepath.Join(e.servicesDir, "mail", "quadlet")
+	stage := filepath.Join(e.servicesDir, "mail", "next")
 	if got := readFile(t, e.callLog); !strings.Contains(got, "generator -dryrun dirs="+stage) {
 		t.Errorf("dry run over the stage missing: %q", got)
 	}
@@ -128,8 +138,8 @@ func TestDeploy_QuadletStack(t *testing.T) {
 	if ups := e.composeUpCalls(t); len(ups) != 0 {
 		t.Errorf("compose ran for a quadlet stack: %q", ups)
 	}
-	if got := (Instance{Dir: filepath.Join(e.servicesDir, "mail")}).DeployedIaCCommit(); got != fakeCommit {
-		t.Errorf("DeployedIaCCommit = %q, want %q", got, fakeCommit)
+	if got := deployedVersion(t, filepath.Join(e.servicesDir, "mail")); got != "path@"+fakeCommit {
+		t.Errorf("version = %q, want path@%s", got, fakeCommit)
 	}
 }
 
@@ -163,11 +173,11 @@ func TestDeploy_QuadletRejectedNeverReachesHelper(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			e := newQuadletEnv(t)
 			tt.setup(t, e)
-			err := e.deployer().Deploy(context.Background(), "mail", "")
+			err := deploy(e.deployer(), "mail")
 			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 				t.Fatalf("Deploy error = %v, want %q", err, tt.wantErr)
 			}
-			if len(e.runtime.applied) != 0 {
+			if len(e.runtime.prepared)+len(e.runtime.applied) != 0 {
 				t.Errorf("a rejected deploy reached the helper")
 			}
 		})
@@ -178,21 +188,41 @@ func TestDeploy_QuadletWithoutHelperFails(t *testing.T) {
 	e := newQuadletEnv(t)
 	d := e.deployer()
 	d.Quadlet = nil
-	err := d.Deploy(context.Background(), "mail", "")
+	err := deploy(d, "mail")
 	if !errors.Is(err, helper.ErrNoHelper) {
 		t.Fatalf("Deploy error = %v, want ErrNoHelper", err)
 	}
 }
 
-func TestDeploy_QuadletHelperRefusalIsTheDeployError(t *testing.T) {
-	e := newQuadletEnv(t)
-	e.runtime.err = errors.New("herald helper: refused: stack \"mail\" is pinned")
-	err := e.deployer().Deploy(context.Background(), "mail", "")
-	if err == nil || !strings.Contains(err.Error(), "pinned") {
-		t.Fatalf("Deploy error = %v, want the helper's refusal", err)
+// A pin and a wrong tag both stop the deploy while the old units still run.
+func TestDeploy_QuadletStoppedByTheHelperIsBlocked(t *testing.T) {
+	for name, set := range map[string]func(*fakeRuntime){
+		"pinned":        func(f *fakeRuntime) { f.pinned = errors.New("stack \"mail\" is pinned") },
+		"image missing": func(f *fakeRuntime) { f.missing = errors.New("manifest unknown") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newQuadletEnv(t)
+			set(e.runtime)
+			res := e.deployer().Deploy(t.Context(), Request{Stack: "mail", Trigger: TriggerCommand})
+			if res.Outcome != Blocked {
+				t.Errorf("result = %+v, want blocked", res)
+			}
+			if len(e.runtime.applied) != 0 {
+				t.Error("the units were replaced")
+			}
+		})
 	}
-	if (Instance{Dir: filepath.Join(e.servicesDir, "mail")}).DeployedIaCCommit() != "" {
-		t.Error("a refused deploy was recorded as deployed")
+}
+
+func TestDeploy_QuadletApplyErrorIsFailed(t *testing.T) {
+	e := newQuadletEnv(t)
+	e.runtime.err = errors.New("the unit did not start")
+	res := e.deployer().Deploy(t.Context(), Request{Stack: "mail", Trigger: TriggerCommand})
+	if res.Outcome != Failed || !strings.Contains(res.Message, "did not start") {
+		t.Errorf("result = %+v, want failed with the helper's error", res)
+	}
+	if got := deployedVersion(t, filepath.Join(e.servicesDir, "mail")); got != "" {
+		t.Errorf("a failed deploy was recorded as deployed: %q", got)
 	}
 }
 

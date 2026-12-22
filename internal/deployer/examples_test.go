@@ -1,8 +1,10 @@
 package deployer
 
 import (
-	"os"
+	"errors"
+	"maps"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/nogo/herald/internal/config"
@@ -23,30 +25,28 @@ func TestExamplesAreDeployable(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := CheckPathRoutes(cfg, repo); err != nil {
+			if err := errors.Join(slices.AppendSeq(slices.Collect(maps.Values(cfg.InvalidStacks)), maps.Values(cfg.InvalidRoutes))...); err != nil {
 				t.Error(err)
 			}
 			for name, stack := range cfg.Stacks {
+				source, stage := filepath.Join(repo, stack.Path), t.TempDir()
+				if stack.Path != "" && stack.IsCompose() {
+					if err := checkPathRoute(stack, source); err != nil {
+						t.Error(err)
+					}
+				}
 				if !stack.IsQuadlet() {
 					continue
 				}
-				inst := Instance{Dir: t.TempDir()}
-				source, err := filepath.Abs(filepath.Join(repo, stack.Path))
-				if err != nil {
-					t.Fatal(err)
-				}
-				if err := os.Symlink(source, inst.RepoDir()); err != nil {
-					t.Fatal(err)
-				}
-				units, err := checkQuadletFiles(inst.RepoDir(), name)
+				units, err := checkQuadletFiles(source, name)
 				if err != nil {
 					t.Fatal(err)
 				}
 				// Runs Quadlet's own dry run where Podman is installed.
-				if err := stageQuadlet(t.Context(), discardLogger(), inst, units); err != nil {
+				if err := stageQuadlet(t.Context(), discardLogger(), source, stage, units); err != nil {
 					t.Error(err)
 				}
-				contents, err := readUnits(inst.QuadletStageDir(), units)
+				contents, err := readUnits(stage, units)
 				if err != nil {
 					t.Fatal(err)
 				}

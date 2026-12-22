@@ -83,7 +83,7 @@ The first start needs network access to build it. Run `herald sync` or
 `herald caddy start` after configuring TLS or changing the token.
 
 Without a readable, nonempty `herald/hetzner_token`, Herald keeps the stock Caddy
-setup and deploys normally. `herald sync` and `herald doctor` warn that DNS-01 is
+setup and deploys normally. `herald status` warns that DNS-01 is
 inactive; certificate provisioning is then the operator's responsibility.
 Omitting `server.tls` preserves the existing Caddy setup.
 
@@ -274,7 +274,7 @@ routes:
 - `upstream` is required: `<ip>:<port>`, over plain HTTP. `host:<port>` is not valid, because a route leaves this machine.
 - A name under `server.tls.wildcard` is served from the wildcard certificate, as a stack is.
 
-`herald sync` writes each route as a `caddy_N` label on the `herald-caddy` container and applies it. Removing a route removes its label. `herald doctor` lists each route and whether its upstream accepts a TCP connection. Routes do not appear on the public status page.
+`herald sync` writes each route as a `caddy_N` label on the `herald-caddy` container and applies it. Removing a route removes its label. `herald status` reports each route whose upstream does not accept a TCP connection. Routes do not appear on the public status page.
 
 ---
 
@@ -319,13 +319,13 @@ Rootful Podman runs whatever a unit says as root, so the helper accepts only key
 - The stack name has at most 25 characters, so `herald-<stack>` fits a Unix user name.
 - `service`, `port`, `compose`, `override`, `env_file`, `config` and `update` are not valid.
 
-`herald deploy` checks the files, runs Quadlet's dry run on them and applies the helper's checks, so a refused key fails the deploy before anything changes. Then the [root helper](security.md#the-root-helper-highest-trust) checks every unit again and installs its own rendering of it, with `User=`, `Group=`, `UserNS=host`, `DropCapability=all`, `NoNewPrivileges=true`, the stack's slice and `RestrictNamespaces=~user` added. It creates the user on first deploy (a system user without home), applies the stack's egress firewall, caps the stack's slice, stores the secrets, installs the units root-owned in `/etc/containers/systemd/herald/<stack>/`, reloads systemd and restarts the stack's services. Units removed from the directory are stopped first. `herald down` stops the services and uninstalls the units. It never deletes the user, volumes or secrets.
+`herald deploy` checks the files, runs Quadlet's dry run on them and applies the helper's checks, so a refused key blocks the deploy before anything changes. The helper also pulls every image that is not here yet. Then the [root helper](security.md#the-root-helper-highest-trust) checks every unit again and installs its own rendering of it, with `User=`, `Group=`, `UserNS=host`, `DropCapability=all`, `NoNewPrivileges=true`, the stack's slice and `RestrictNamespaces=~user` added. It creates the user on first deploy (a system user without home), applies the stack's egress firewall, caps the stack's slice, stores the secrets, installs the units root-owned in `/etc/containers/systemd/herald/<stack>/`, reloads systemd and restarts the stack's services. Units removed from the directory are stopped first. `herald down` stops the services and uninstalls the units. It never deletes the user, volumes or secrets.
 
 Inspect a stack with `systemctl status <stack>.service` and `sudo podman ps`.
 
 Quadlet stacks need Podman 5 or later and nftables; they are tested on Podman 6.2 and systemd 262. A container reaches only what its user may read: the IaC repo under `/etc/herald` is not readable to it.
 
-A server without compose stacks needs no Docker when it sets `server.proxy: quadlet`. Caddy then runs as the rootless Quadlet unit `herald-caddy` in the herald user's manager, from a Caddyfile herald writes, and only when something has a domain. It needs linger for the herald user (`sudo loginctl enable-linger herald`; `herald doctor` checks it). Without any domain, the server runs no Caddy at all. Rootless Caddy binds ports 80 and 443 only when `net.ipv4.ip_unprivileged_port_start` is 80 or lower; `install.sh` sets that when Podman is installed. Switching an existing server to `proxy: quadlet` stops the Docker Caddy and keeps its container and volumes, but the Quadlet Caddy starts with an empty certificate store: the ACME account is restored from its backup, and Caddy issues every certificate again, so watch the Let's Encrypt rate limits.
+A server without compose stacks needs no Docker when it sets `server.proxy: quadlet`. Caddy then runs as the rootless Quadlet unit `herald-caddy` in the herald user's manager, from a Caddyfile herald writes, and only when something has a domain. It needs linger for the herald user (`sudo loginctl enable-linger herald`; `herald status` checks it). Without any domain, the server runs no Caddy at all. Rootless Caddy binds ports 80 and 443 only when `net.ipv4.ip_unprivileged_port_start` is 80 or lower; `install.sh` sets that when Podman is installed. Switching an existing server to `proxy: quadlet` stops the Docker Caddy and keeps its container and volumes, but the Quadlet Caddy starts with an empty certificate store: the ACME account is restored from its backup, and Caddy issues every certificate again, so watch the Let's Encrypt rate limits.
 
 ## `runtime: native` — a released binary as a sandboxed service
 
@@ -464,7 +464,7 @@ stacks:
     domain: myapp.example.com
 ```
 
-To upgrade, change `tag:` in config, run `herald sync` then `herald deploy myapp`.
+To upgrade, change `tag:` in config and push. With `auto_deploy: true` that deploys it; otherwise run `herald deploy myapp`.
 
 ### Auto-deploy on tag pattern
 
@@ -548,7 +548,7 @@ After deployment the directory structure under `services_dir` looks like:
   myapp/
     repo/                  # git clone of the stack repo (repo-sourced stacks)
     .env                   # generated: merged config + type:env secrets
-    deployed_ref           # last deployed ref, e.g. "main@abc1234"; path stacks record "path@<IaC commit>"
+    record.json            # what Herald did with the stack, see deploy.md
     secrets/
       db_password          # written by herald for type:docker-secret entries
     compose.override.yml   # generated by herald (Caddy labels, env_file, secret defs)

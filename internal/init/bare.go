@@ -61,7 +61,7 @@ func InitBare(ctx context.Context, w io.Writer, opts BareOptions) error {
 
 	// pre-receive rejects a push the daemon would refuse; post-receive tells the
 	// daemon about an accepted one.
-	for path, command := range map[string]string{layout.PreReceiveHook(): "check-push", layout.PostReceiveHook(): "signal"} {
+	for path, command := range map[string]string{layout.PreReceiveHook(): "check-push", layout.PostReceiveHook(): "sync"} {
 		hook := fmt.Sprintf("#!/bin/sh\nexec %s %s --data-dir %s\n", shellQuote(opts.HeraldBin), command, shellQuote(opts.DataDir))
 		if err := os.WriteFile(path, []byte(hook), 0755); err != nil {
 			return fmt.Errorf("writing %s hook: %w", filepath.Base(path), err)

@@ -51,6 +51,20 @@ func call[In any, Out any](ctx context.Context, c *Client, op string, in In) (Ou
 	return out, nil
 }
 
+// MayDeploy asks whether this caller may deploy the stack. A pin refuses the
+// daemon.
+func (c *Client) MayDeploy(ctx context.Context, stack string) error {
+	_, err := call[StackCall, Done](ctx, c, OpMayDeploy, StackCall{Stack: stack})
+	return err
+}
+
+// PrepareQuadlet runs every check of ApplyQuadlet and pulls the images, and
+// leaves the installed units alone.
+func (c *Client) PrepareQuadlet(ctx context.Context, in QuadletApply) error {
+	_, err := call[QuadletApply, Done](ctx, c, OpQuadletPrepare, in)
+	return err
+}
+
 // ApplyQuadlet installs a stack's units and secrets as its own user and
 // restarts it.
 func (c *Client) ApplyQuadlet(ctx context.Context, in QuadletApply) error {

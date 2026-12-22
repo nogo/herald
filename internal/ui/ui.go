@@ -18,6 +18,6 @@ type UI interface {
 	// StreamWriter returns a writer for long-running command output (e.g. docker compose).
 	// Returns nil if output should be handled by the caller's default mechanism.
 	StreamWriter() io.Writer
-	// Done prints a final summary line.
-	Done(name string, err error, dur time.Duration)
+	// Done prints a final summary line, such as "shop deployed".
+	Done(summary string, ok bool, dur time.Duration)
 }

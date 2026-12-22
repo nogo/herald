@@ -19,7 +19,7 @@ import (
 func LoadConfigFile(path string, logger *slog.Logger) (map[string]string, error) {
 	data, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
-		return nil, fmt.Errorf("config file %q not found in IaC repo", path)
+		return nil, fmt.Errorf("config file %q not found in the server repo", path)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("reading config file %q: %w", path, err)

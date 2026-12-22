@@ -14,13 +14,13 @@ Herald is a single Go binary that runs as a systemd service. It has no database 
 - Stack names `caddy`, `helper`, `herald` and `herald-*` are reserved.
 - The source is either `repo:` (a GitHub repo, `owner/name`) or `path:` (a directory in the server repo that contains a `compose.yml`, or Quadlet files). Never both.
 - Repo stacks track `branch:` (default `main`) or a fixed `tag:`, never both. `tag_pattern:` auto-deploys matching tag pushes and needs `branch:`.
-- A server repo push deploys a stack only with `auto_deploy: true`, and only when it changed: its `config.yml` entry (a new `tag:` or `sha256`) or, for a path stack, its directory. The first deploy of a stack is manual: `herald deploy <stack>` on the server. `update:` runs a script after `compose up`.
+- A server repo push deploys a stack only with `auto_deploy: true`, and only when it changed: its `config.yml` entry (a new `tag:` or `sha256`) or, for a path stack, its directory. The first deploy of a stack is manual, whatever pushes arrive: `herald deploy <stack>` on the server. `herald down <stack>` stops it and makes the next deploy manual again. A mistake in one entry blocks only its stack. `update:` runs a script after `compose up`.
 - The same repo can be deployed several times under different stack names, branches, tags, or domains.
 - Compose projects are named `herald-<stack>`. Use plain `docker compose` / `docker logs`, `systemctl status <stack>.service` and `sudo podman ps` for Quadlet stacks, `journalctl -u herald-<stack>` for native stacks; Herald does not wrap them.
 
 ## What a push answers
 
-`git push` to a bare server repo waits for the deploys and prints the result as `remote:` lines. The last one is `herald-receipt: ` and one line of JSON: `commit`, `outcome` (`success`, `failure`, `pending`), `message`, and per stack `stack`, `outcome` (`deployed`, `failed`, `blocked`, `needs deploy`, `deploying`), `stage`, `state`, `message`. `git push` exits 0 even when a deploy failed: read `outcome`. On GitHub, read the commit status `herald/<server name>` on the server-repo commit, or `herald/<server name>/<stack>` on the app-repo commit.
+`git push` to a bare server repo waits for the deploys and prints the result as `remote:` lines. The last one is `herald-receipt: ` and one line of JSON: `commit`, `outcome` (`success`, `failure`, `pending`), `message`, and per stack `stack`, `outcome`, `step`, `state`, `version`, `message`. A stack's `outcome` is `deployed` (running 10 seconds after its start), `blocked` (a check failed, the old version still runs: fix the message and push), `failed` (the app may be down: act now), `needs deploy` (nothing is wrong, a person runs the command in the message) or `deploying`. `git push` exits 0 even when a deploy failed: read `outcome`. On GitHub, read the commit status `herald/<server name>` on the server-repo commit, or `herald/<server name>/<stack>` on the app-repo commit.
 
 ## Minimal config
 
@@ -70,12 +70,10 @@ stacks:
 ```
 herald                      Where setup stands and the command to run next
 herald init [owner/repo]    Bootstrap from a server repo (no argument: bare repo on the box)
-herald deploy <stack>|--all Deploy stacks
-herald down <stack>         Stop a stack (compose: remove containers; Quadlet: uninstall units)
-herald sync                 Pull server repo, reconcile config and webhooks
-herald signal               The same through the daemon; prints the receipt, exits 1 on failure
-herald status               Stacks, domains, health
-herald doctor               Diagnose problems, print fix commands
+herald deploy <stack>|--all Deploy stacks [--json]; exits 1 if one is blocked or failed
+herald down <stack>         Stop a stack or an orphan (compose: remove containers; Quadlet: uninstall units)
+herald sync                 Pull the server repo, deploy what changed, print the receipt; exits 1 on failure
+herald status [--json]      Problems first, each with its fix, then every stack; exits 1 if action is needed
 herald secret set|list      Manage secrets (set with sudo)
 herald helper seal-key      Seal the master key to this machine
 herald helper pin <stack>   Let only root deploy a stack

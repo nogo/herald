@@ -1,10 +1,6 @@
 package cmd
 
-import (
-	"testing"
-
-	"github.com/nogo/herald/internal/status"
-)
+import "testing"
 
 func TestParseCPUPerc(t *testing.T) {
 	cases := map[string]float64{
@@ -50,43 +46,16 @@ func TestHumanizeBytes(t *testing.T) {
 	}
 }
 
-func TestStatusHasIssues(t *testing.T) {
-	healthy := &status.ServerStatus{
-		Caddy:  status.CaddyStatus{Needed: true, Running: true},
-		Stacks: []status.StackStatus{{State: "running"}},
-		Webhooks: []status.WebhookStatus{
-			{Repo: "a/b", Registered: true},
-		},
+func TestDeployedVersion(t *testing.T) {
+	cases := map[string]string{
+		"":                       "-",
+		"main@abc1234":           "main@abc1234",
+		"refs/tags/v1.2@abc1234": "tag:v1.2@abc1234",
+		"native@0123456789abcdef0123456789abcdef": "native@0123456789ab",
 	}
-	if statusHasIssues(healthy) {
-		t.Error("healthy status reported issues")
-	}
-	// A server where nothing has a domain runs no Caddy; that is not an issue.
-	if statusHasIssues(&status.ServerStatus{Caddy: status.CaddyStatus{Needed: false}}) {
-		t.Error("a stopped Caddy that is not needed reported issues")
-	}
-
-	tests := []struct {
-		name string
-		s    *status.ServerStatus
-	}{
-		{"caddy down", &status.ServerStatus{Caddy: status.CaddyStatus{Needed: true, Running: false}}},
-		{"stack stopped", &status.ServerStatus{
-			Caddy:  status.CaddyStatus{Needed: true, Running: true},
-			Stacks: []status.StackStatus{{State: "stopped"}},
-		}},
-		{"webhook unregistered", &status.ServerStatus{
-			Caddy:    status.CaddyStatus{Needed: true, Running: true},
-			Webhooks: []status.WebhookStatus{{Repo: "a/b", Registered: false}},
-		}},
-		{"webhook unknown", &status.ServerStatus{
-			Caddy:    status.CaddyStatus{Needed: true, Running: true},
-			Webhooks: []status.WebhookStatus{{Repo: "a/b", Unknown: true}},
-		}},
-	}
-	for _, tt := range tests {
-		if !statusHasIssues(tt.s) {
-			t.Errorf("%s: expected issues, got none", tt.name)
+	for in, want := range cases {
+		if got := deployedVersion(in); got != want {
+			t.Errorf("deployedVersion(%q) = %q, want %q", in, got, want)
 		}
 	}
 }

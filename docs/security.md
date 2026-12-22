@@ -122,8 +122,8 @@ Exclude `services_dir` and `/var/lib/herald-stacks` from backups, or encrypt tho
 
 ### Control socket
 
-- `POST /sync`, which starts a maintenance pass, exists only on the Unix socket `<data_dir>/herald.sock` (mode 0600, owner herald). The HTTP listener has no `/sync`, so nothing Caddy forwards can reach it, also when Caddy runs on the host network and connects from loopback.
-- `herald signal` posts to that socket; the bare repo's `post-receive` hook runs it. The reply, and so the output of `git push`, carries the error of a failed deploy: whoever may push may read it. On an app repo, which can be public, the commit status names only the failed stage.
+- `POST /sync`, which starts a sync, exists only on the Unix socket `<data_dir>/herald.sock` (mode 0600, owner herald). The HTTP listener has no `/sync`, so nothing Caddy forwards can reach it, also when Caddy runs on the host network and connects from loopback.
+- `herald sync` posts to that socket; the bare repo's `post-receive` hook runs it. The reply, and so the output of `git push`, carries the error of a failed deploy: whoever may push may read it. On an app repo, which can be public, the commit status names only the failed stage.
 
 ### Bare repo pushes
 
@@ -136,7 +136,7 @@ Exclude `services_dir` and `/var/lib/herald-stacks` from backups, or encrypt tho
 
 - `GET /` is a **public, unauthenticated** availability page
 - It shows only stacks that opt in with `availability.public`: name, up/degraded/down, uptime and day bars
-- It carries no domain, repo, ref, commit, webhook or path information; that lives in the CLI (`herald status`, `herald doctor`)
+- It carries no domain, repo, ref, commit, webhook or path information; that lives in the CLI (`herald status`)
 - Error responses never expose Docker internals
 
 ### Health endpoint

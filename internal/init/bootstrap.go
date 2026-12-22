@@ -189,6 +189,12 @@ func Bootstrap(ctx context.Context, w io.Writer, opts Options) error {
 	}
 	fmt.Fprintf(w, "  ✓ Config loaded: %d stack%s\n",
 		len(cfg.Stacks), plural(len(cfg.Stacks)))
+	for _, name := range slices.Sorted(maps.Keys(cfg.InvalidStacks)) {
+		fmt.Fprintf(w, "  ✗ blocked: %v\n", cfg.InvalidStacks[name])
+	}
+	for _, name := range slices.Sorted(maps.Keys(cfg.InvalidRoutes)) {
+		fmt.Fprintf(w, "  ✗ blocked: %v\n", cfg.InvalidRoutes[name])
+	}
 
 	// Step 3: Initialize secrets store
 	fmt.Fprintln(w, "\nInitializing secrets store...")
@@ -309,7 +315,12 @@ func Bootstrap(ctx context.Context, w io.Writer, opts Options) error {
 			fmt.Fprintf(w, "    ✗ %v\n", err)
 			continue
 		}
-		if err := git.CloneOrFetch(ctx, token, stackRepoDir, git.RepoURL(stack.Repo), stack.Ref()); err != nil {
+		if _, err := os.Stat(stackRepoDir); err == nil {
+			// The app may run from it: only its deploy changes these files.
+			fmt.Fprintln(w, "    ✓ already cloned")
+			continue
+		}
+		if err := git.Clone(ctx, token, stackRepoDir, git.RepoURL(stack.Repo), stack.Ref()); err != nil {
 			fmt.Fprintf(w, "    ✗ %v\n", err)
 		} else {
 			cloned++

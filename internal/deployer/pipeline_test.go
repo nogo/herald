@@ -53,8 +53,8 @@ func newPipelineEnv(t *testing.T) *pipelineEnv {
 // that is unset. A call containing " up " fails when HERALD_TEST_DOCKER_FAIL_UP=1, and blocks until the file named
 // by HERALD_TEST_DOCKER_GATE exists when that variable is set.
 //
-// git creates the destination with a one-service compose.yml on clone, prints
-// fakeCommit for rev-parse, and succeeds for everything else.
+// git creates a one-service compose.yml on clone and reset, prints fakeCommit for
+// rev-parse, and succeeds for everything else.
 func installPipelineFakes(t *testing.T, logPath string) {
 	t.Helper()
 	bin := t.TempDir()
@@ -68,6 +68,7 @@ case " $* " in
 		echo '{"services":{}}'
 	fi
 	;;
+*" image inspect "*) case "$*" in *missing*) exit 1 ;; esac ;;
 *" up "*)
 	if [ "$HERALD_TEST_DOCKER_FAIL_UP" = "1" ]; then
 		echo fake compose up failure >&2
@@ -87,14 +88,16 @@ for a in "$@"; do
 	case "$a" in
 	clone) mode=clone ;;
 	rev-parse) mode=rev-parse ;;
+	reset) mode=reset ;;
 	esac
 	last="$a"
 done
 case "$mode" in
 clone)
-	mkdir -p "$last"
+	mkdir -p "$last/.git"
 	printf 'services:\n  web:\n    image: example/web\n    expose: ["3000"]\n' > "$last/compose.yml"
 	;;
+reset) printf 'services:\n  web:\n    image: example/web\n    expose: ["3000"]\n' > compose.yml ;;
 rev-parse) echo ` + fakeCommit + ` ;;
 esac
 exit 0
@@ -152,6 +155,29 @@ func readFile(t *testing.T, path string) string {
 	return string(data)
 }
 
+// deploy runs a deploy the way a person does and returns its error.
+func deploy(d *Deployer, name string) error {
+	return d.Deploy(context.Background(), Request{Stack: name, Trigger: TriggerCommand}).Err
+}
+
+func record(t *testing.T, dir string) *Record {
+	t.Helper()
+	rec, err := Instance{Dir: dir}.Record()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rec
+}
+
+// deployedVersion is the version of the last deploy that worked, or "".
+func deployedVersion(t *testing.T, dir string) string {
+	t.Helper()
+	if rec := record(t, dir); rec.Deployed != nil {
+		return rec.Deployed.Version
+	}
+	return ""
+}
+
 func repoStack() config.Stack {
 	return config.Stack{
 		Repo:    "acme/app",
@@ -176,7 +202,7 @@ func TestDeploy_RepoStack(t *testing.T) {
 	stack := repoStack()
 	d := e.deployer(map[string]config.Stack{"app": stack})
 
-	if err := d.Deploy(context.Background(), "app", ""); err != nil {
+	if err := deploy(d, "app"); err != nil {
 		t.Fatalf("Deploy: %v", err)
 	}
 
@@ -194,17 +220,20 @@ func TestDeploy_RepoStack(t *testing.T) {
 		}
 	}
 
-	wantUp := fmt.Sprintf("compose --project-name herald-app --env-file %s -f %s -f %s --progress plain up -d --build --remove-orphans",
+	wantUp := fmt.Sprintf("compose --project-name herald-app --env-file %s -f %s -f %s --progress plain up -d --remove-orphans",
 		filepath.Join(dir, ".env"), filepath.Join(dir, "repo", "compose.yml"), filepath.Join(dir, "compose.override.yml"))
 	if ups := e.composeUpCalls(t); len(ups) != 1 || ups[0] != wantUp {
 		t.Errorf("compose up calls = %q, want [%q]", ups, wantUp)
 	}
 
-	if got := strings.TrimSpace(readFile(t, filepath.Join(dir, "deployed_ref"))); got != "main@"+fakeCommit {
-		t.Errorf("deployed_ref = %q, want %q", got, "main@"+fakeCommit)
+	if got := deployedVersion(t, dir); got != "main@"+fakeCommit {
+		t.Errorf("version = %q, want %q", got, "main@"+fakeCommit)
 	}
-	if (Instance{Dir: dir}).ConfigDrifted(stack) {
-		t.Error("ConfigDrifted = true right after a deploy")
+	if got, err := Compare(t.Context(), "", stack, record(t, dir)); got != Same || err != nil {
+		t.Errorf("right after a deploy the stack is %q, %v", got, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "next")); !os.IsNotExist(err) {
+		t.Errorf("the checked copy, which holds secrets, is still there: %v", err)
 	}
 }
 
@@ -216,7 +245,7 @@ func TestDeploy_RefusesHostAccessFromAppRepo(t *testing.T) {
 	t.Setenv("HERALD_TEST_COMPOSE_CONFIG", `{"services":{"web":{"privileged":true}}}`)
 	d := e.deployer(map[string]config.Stack{"app": {Repo: "acme/app", Branch: "main", Compose: "compose.yml", Domain: "app.example.com"}})
 
-	err := d.Deploy(context.Background(), "app", "")
+	err := deploy(d, "app")
 	if err == nil || !strings.Contains(err.Error(), "service web: privileged") {
 		t.Fatalf("Deploy error = %v, want a host access refusal", err)
 	}
@@ -232,19 +261,48 @@ func TestDeploy_RefusesHostAccessFromAppRepo(t *testing.T) {
 	}
 }
 
+// Compose itself would also ask a registry for every :latest image, which fails
+// for one that was built on this server.
+func TestDeploy_PullsOnlyMissingImages(t *testing.T) {
+	e := newPipelineEnv(t)
+	t.Setenv("HERALD_TEST_COMPOSE_CONFIG", `{"services":{
+		"local":{"image":"built-here:latest"}, "new":{"image":"missing:2"}, "fresh":{"image":"x","pull_policy":"always"},
+		"built":{"image":"missing:1","build":{"context":"."}}}}`)
+	stack := repoStack()
+	stack.Secrets = nil
+	d := e.deployer(map[string]config.Stack{"app": stack})
+	if err := deploy(d, "app"); err != nil {
+		t.Fatal(err)
+	}
+	var pulls []string
+	for _, c := range e.dockerCalls(t) {
+		if _, services, ok := strings.Cut(c, " pull "); ok {
+			pulls = append(pulls, services)
+		}
+	}
+	if len(pulls) != 1 || pulls[0] != "fresh new" {
+		t.Errorf("pulled %q, want fresh and new", pulls)
+	}
+
+	t.Setenv("HERALD_TEST_COMPOSE_CONFIG", `{"services":{"web":{"image":"missing:2","pull_policy":"never"}}}`)
+	if res := d.Deploy(t.Context(), Request{Stack: "app", Trigger: TriggerCommand}); res.Outcome != Blocked {
+		t.Errorf("result = %+v, want blocked: the image can never arrive", res)
+	}
+}
+
 func TestDeploy_RefOverridesBranch(t *testing.T) {
 	e := newPipelineEnv(t)
 	stack := repoStack()
 	stack.Secrets = nil
 	d := e.deployer(map[string]config.Stack{"app": stack})
 
-	if err := d.Deploy(context.Background(), "app", "refs/tags/v1.2.0"); err != nil {
+	if err := d.Deploy(context.Background(), Request{Stack: "app", Trigger: TriggerCommand, Ref: "refs/tags/v1.2.0"}).Err; err != nil {
 		t.Fatalf("Deploy: %v", err)
 	}
 
-	got := strings.TrimSpace(readFile(t, filepath.Join(e.servicesDir, "app", "deployed_ref")))
+	got := deployedVersion(t, filepath.Join(e.servicesDir, "app"))
 	if want := "refs/tags/v1.2.0@" + fakeCommit; got != want {
-		t.Errorf("deployed_ref = %q, want %q", got, want)
+		t.Errorf("version = %q, want %q", got, want)
 	}
 }
 
@@ -259,7 +317,7 @@ func TestDeploy_PathStack(t *testing.T) {
 	}
 	d := e.deployer(map[string]config.Stack{"wiki": {Path: "stacks/wiki", Domain: "wiki.example.com"}})
 
-	if err := d.Deploy(context.Background(), "wiki", ""); err != nil {
+	if err := deploy(d, "wiki"); err != nil {
 		t.Fatalf("Deploy: %v", err)
 	}
 
@@ -273,44 +331,44 @@ func TestDeploy_PathStack(t *testing.T) {
 	if ups := e.composeUpCalls(t); len(ups) != 1 || !strings.Contains(ups[0], "--project-name herald-wiki ") {
 		t.Errorf("compose up calls = %q, want one for herald-wiki", ups)
 	}
-	if got := (Instance{Dir: dir}).DeployedIaCCommit(); got != fakeCommit {
-		t.Errorf("DeployedIaCCommit = %q, want %q", got, fakeCommit)
+	if got := deployedVersion(t, dir); got != "path@"+fakeCommit {
+		t.Errorf("version = %q, want path@%s", got, fakeCommit)
 	}
 }
 
-func TestDeploy_MissingSecretChangesNothing(t *testing.T) {
+func TestDeploy_MissingSecretIsBlocked(t *testing.T) {
 	e := newPipelineEnv(t)
 	d := e.deployer(map[string]config.Stack{"app": repoStack()})
 
-	err := d.Deploy(context.Background(), "app", "")
-	if err == nil || !strings.Contains(err.Error(), "app/db_password") {
-		t.Fatalf("Deploy error = %v, want one naming the missing secret", err)
-	}
-
-	if _, err := os.Stat(filepath.Join(e.servicesDir, "app")); !os.IsNotExist(err) {
-		t.Errorf("deploy dir exists after preflight failure (stat err %v)", err)
+	res := d.Deploy(context.Background(), Request{Stack: "app", Trigger: TriggerCommand})
+	if res.Outcome != Blocked || !strings.Contains(res.Message, "app/db_password") {
+		t.Fatalf("result = %+v, want blocked, naming the missing secret", res)
 	}
 	if calls := e.dockerCalls(t); len(calls) != 0 {
-		t.Errorf("docker called after preflight failure: %q", calls)
+		t.Errorf("docker called although a secret is missing: %q", calls)
+	}
+	// The person approved the stack, not this version.
+	rec := record(t, filepath.Join(e.servicesDir, "app"))
+	if rec.Approved.IsZero() || rec.Attempt.Outcome != Blocked || rec.Deployed != nil {
+		t.Errorf("record = %+v", rec)
 	}
 }
 
-func TestDeploy_ComposeUpFailureRecordsNoDeploy(t *testing.T) {
+func TestDeploy_ComposeUpFailureIsRecordedAsFailed(t *testing.T) {
 	e := newPipelineEnv(t)
 	t.Setenv("HERALD_TEST_DOCKER_FAIL_UP", "1")
 	stack := repoStack()
 	stack.Secrets = nil
 	d := e.deployer(map[string]config.Stack{"app": stack})
 
-	if err := d.Deploy(context.Background(), "app", ""); err == nil {
+	if err := deploy(d, "app"); err == nil {
 		t.Fatal("Deploy succeeded although compose up failed")
 	}
 
-	dir := filepath.Join(e.servicesDir, "app")
-	for _, stamp := range []string{"deployed_ref", "deployed_config"} {
-		if _, err := os.Stat(filepath.Join(dir, stamp)); !os.IsNotExist(err) {
-			t.Errorf("%s written for a failed deploy (stat err %v)", stamp, err)
-		}
+	rec := record(t, filepath.Join(e.servicesDir, "app"))
+	if rec.Deployed != nil || rec.Attempt.Outcome != Failed || rec.Attempt.Step != "Compose up" ||
+		!strings.Contains(rec.Attempt.Message, "fake compose up failure") || rec.Attempt.Ended.IsZero() {
+		t.Errorf("record = %+v, attempt %+v", rec, rec.Attempt)
 	}
 }
 
@@ -318,7 +376,7 @@ func TestDeploy_UnknownStack(t *testing.T) {
 	e := newPipelineEnv(t)
 	d := e.deployer(map[string]config.Stack{})
 
-	if err := d.Deploy(context.Background(), "ghost", ""); err == nil || !strings.Contains(err.Error(), "ghost") {
+	if err := deploy(d, "ghost"); err == nil || !strings.Contains(err.Error(), "ghost") {
 		t.Fatalf("Deploy error = %v, want one naming the stack", err)
 	}
 }
@@ -333,49 +391,45 @@ func TestDeployAsync_WaitingDeployTakesTheNewestRef(t *testing.T) {
 
 	// The first deploy holds at compose up until the gate opens, so the second
 	// waits behind it and the third joins the second.
-	first := d.DeployAsync("app", "refs/tags/v1")
+	first := d.DeployAsync(Request{Stack: "app", Trigger: TriggerCommand, Ref: "refs/tags/v1"})
 	for deadline := time.Now().Add(5 * time.Second); len(e.composeUpCalls(t)) == 0; time.Sleep(time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatal("the first deploy never reached compose up")
 		}
 	}
-	second := d.DeployAsync("app", "refs/tags/v2")
-	third := d.DeployAsync("app", "refs/tags/v3")
+	second := d.DeployAsync(Request{Stack: "app", Trigger: TriggerCommand, Ref: "refs/tags/v2"})
+	third := d.DeployAsync(Request{Stack: "app", Trigger: TriggerCommand, Ref: "refs/tags/v3"})
 	if err := os.WriteFile(gate, nil, 0644); err != nil {
 		t.Fatal(err)
 	}
 
-	for name, wait := range map[string]func(context.Context) error{"first": first, "second": second, "third": third} {
-		if err := wait(t.Context()); err != nil {
-			t.Errorf("%s deploy: %v", name, err)
+	for name, wait := range map[string]func(context.Context) Result{"first": first, "second": second, "third": third} {
+		if res := wait(t.Context()); res.Err != nil {
+			t.Errorf("%s deploy: %v", name, res.Err)
 		}
 	}
 	if ups := e.composeUpCalls(t); len(ups) != 2 {
 		t.Errorf("compose up ran %d times, want 2", len(ups))
 	}
-	stamp := readFile(t, filepath.Join(e.servicesDir, "app", "deployed_ref"))
-	if !strings.HasPrefix(stamp, "refs/tags/v3@") {
-		t.Errorf("deployed_ref = %q, want the newest ref v3", stamp)
+	version := deployedVersion(t, filepath.Join(e.servicesDir, "app"))
+	if !strings.HasPrefix(version, "refs/tags/v3@") {
+		t.Errorf("version = %q, want the newest ref v3", version)
 	}
 }
 
 // Whoever waits for a deploy is far from the log: the error must say where it
 // stopped and why.
-func TestDeployAsync_FailureNamesStageAndCause(t *testing.T) {
+func TestDeployAsync_FailureNamesStepAndCause(t *testing.T) {
 	e := newPipelineEnv(t)
 	t.Setenv("HERALD_TEST_DOCKER_FAIL_UP", "1")
 	stack := repoStack()
 	stack.Secrets = nil
 	d := e.deployer(map[string]config.Stack{"app": stack})
 
-	err := d.DeployAsync("app", "")(t.Context())
+	res := d.DeployAsync(Request{Stack: "app", Trigger: TriggerCommand})(t.Context())
 
-	var stage *StageError
-	if !errors.As(err, &stage) || stage.Stage != "Compose up" {
-		t.Fatalf("error = %#v, want a StageError for Compose up", err)
-	}
-	if !strings.Contains(err.Error(), "fake compose up failure") {
-		t.Errorf("error = %q, want compose's own message in it", err)
+	if res.Outcome != Failed || res.Step != "Compose up" || !strings.Contains(res.Message, "fake compose up failure") {
+		t.Fatalf("result = %+v, want failed at Compose up with compose's own message", res)
 	}
 }
 
@@ -386,19 +440,19 @@ func TestDeployAsync_WaitEndsWithItsContext(t *testing.T) {
 	stack := repoStack()
 	stack.Secrets = nil
 	d := e.deployer(map[string]config.Stack{"app": stack})
-	wait := d.DeployAsync("app", "")
+	wait := d.DeployAsync(Request{Stack: "app", Trigger: TriggerCommand})
 
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if err := wait(ctx); !errors.Is(err, context.Canceled) {
-		t.Errorf("wait = %v, want context.Canceled while the deploy still runs", err)
+	if res := wait(ctx); res.Outcome != Deploying {
+		t.Errorf("wait = %+v, want deploying: nobody knows the result yet", res)
 	}
 
 	if err := os.WriteFile(gate, nil, 0644); err != nil {
 		t.Fatal(err)
 	}
-	if err := wait(t.Context()); err != nil {
-		t.Errorf("the deploy itself = %v, want it unharmed by the caller leaving", err)
+	if res := wait(t.Context()); res.Outcome != Deployed {
+		t.Errorf("the deploy itself = %+v, want it unharmed by the caller leaving", res)
 	}
 }
 
@@ -410,7 +464,7 @@ func TestDeployAsync_WaitsForLimiterCapacity(t *testing.T) {
 	d.Limiter = NewLimiter(1)
 	d.Limiter.Close()
 
-	if err := d.DeployAsync("app", "")(t.Context()); !errors.Is(err, ErrLimiterClosed) {
+	if err := d.DeployAsync(Request{Stack: "app", Trigger: TriggerCommand})(t.Context()).Err; !errors.Is(err, ErrLimiterClosed) {
 		t.Errorf("wait = %v, want ErrLimiterClosed", err)
 	}
 
@@ -430,7 +484,7 @@ func TestDeploy_DaemonLogsComposeOutputOnFailure(t *testing.T) {
 	var logs strings.Builder
 	d.Logger = slog.New(slog.NewTextHandler(&logs, nil))
 
-	if err := d.Deploy(context.Background(), "app", ""); err == nil {
+	if err := deploy(d, "app"); err == nil {
 		t.Fatal("Deploy succeeded although compose up failed")
 	}
 
@@ -444,7 +498,7 @@ func TestDown_AfterDeploy(t *testing.T) {
 	stack := repoStack()
 	stack.Secrets = nil
 	d := e.deployer(map[string]config.Stack{"app": stack})
-	if err := d.Deploy(context.Background(), "app", ""); err != nil {
+	if err := deploy(d, "app"); err != nil {
 		t.Fatalf("Deploy: %v", err)
 	}
 

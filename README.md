@@ -162,7 +162,7 @@ Herald registers webhooks on your app repos and on the server repo via the GitHu
 
 Everything Herald manages is a stack: a Docker Compose project, a set of Quadlet units or a native service, with secrets, a source and usually a domain.
 
-A config push that would leave a stack without a route (no `service:` among several services, no declared or explicit `port:`) is rejected as a whole: the daemon keeps the previous config and deploys nothing. On a GitHub server repo the commit gets a ✗ status naming the stack; `herald init` without a repo installs a `pre-receive` hook that rejects such a push before it lands, so `git push` prints the error.
+The first deploy of a stack is always yours: `herald deploy <stack>` on the server. After that, pushes deploy it. Herald checks everything it can while the old version still runs: the entry, the secrets, the files, and that every image can be pulled or built. A mistake in one entry blocks only that stack. A `config.yml` that is not YAML or has an invalid `server:` section stops every deploy; `herald init` without a repo installs a `pre-receive` hook that rejects such a push before it lands. [docs/deploy.md](docs/deploy.md) describes each flow.
 
 ### What a push answers
 
@@ -171,9 +171,9 @@ A push waits for its deploys and says what became of them. To a bare repo on the
 ```text
 remote: herald: failure 55ebcfe
 remote:   wiki: deployed, now running
-remote:   shop: failed at Compose up, now running: exit status 1
+remote:   shop: blocked at Pull images: exit status 1
 remote:     no such image: registry.example.com/shop:v9
-remote: herald-receipt: {"commit":"55ebcfe…","outcome":"failure","message":"shop: failed at …","stacks":[…]}
+remote: herald-receipt: {"commit":"55ebcfe…","outcome":"failure","message":"shop: blocked at …","stacks":[…]}
 ```
 
 The last line is the same receipt as JSON, for a script or an agent. `git push` itself exits 0 even when a deploy failed, because the commits have landed, so read `outcome`:
@@ -183,16 +183,18 @@ The last line is the same receipt as JSON, for a script or an agent. `git push` 
 | `commit` | the server-repo commit now applied |
 | `outcome` | `success`, `failure`, or `pending` when a deploy outlasted the 30-minute wait |
 | `message` | the first failure, or what was deployed |
-| `stacks[].outcome` | `deployed`, `failed`, `blocked` (a secret is missing), `needs deploy` (changed or new, but its deploy is manual), `deploying` |
-| `stacks[].stage` | the step a failed deploy stopped in, such as `Git sync` or `Compose up` |
+| `routes` | what is wrong with each route that cannot be used |
+| `stacks[].outcome` | `deployed`, `blocked` (a check failed, the old version still runs), `failed` (the deploy failed, the app may be down), `needs deploy` (nothing is wrong, but a person has to start it), `deploying` |
+| `stacks[].step` | the step a blocked or failed deploy stopped in, such as `Pull images` or `Compose up` |
+| `stacks[].version` | the commit, tag or SHA-256 of this deploy |
 | `stacks[].state` | the containers or services right after the deploy: `running`, `degraded`, `stopped` |
 | `stacks[].message` | the error, or the command that helps |
 
-`deployed` means the deploy finished. `state` is a first look: an app that crashes a minute later still shows `running` here, so check it with a request.
+`deployed` means that the app was still running 10 seconds after its start. An app that crashes a minute later still shows `running` here, so check it with a request.
 
-On GitHub the same outcome is the commit status `herald/<server name>` on the server-repo commit, and `herald/<server name>/<stack>` on the app-repo commit that started a deploy: pending, then ✓ or ✗. An app repo can be public, so its status names the failed stage and leaves the error in the server's journal.
+On GitHub the same outcome is the commit status `herald/<server name>` on the server-repo commit, and `herald/<server name>/<stack>` on the app-repo commit that started a deploy: pending, then ✓ or ✗. An app repo can be public, so its status names the step and leaves the error on the server, in `herald status`.
 
-The bare repo's `post-receive` hook gets the receipt from `herald signal`, which you can also run by hand as the herald user. It asks the daemon over its control socket, `<data-dir>/herald.sock`, which only the herald user can open, and exits 1 when the push failed. Interrupting it does not stop the deploys. With only path stacks and a non-GitHub server repo, no GitHub token or webhook secret is needed.
+The bare repo's `post-receive` hook gets the receipt from `herald sync`, which you can also run by hand as the herald user. It asks the daemon over its control socket, `<data-dir>/herald.sock`, which only the herald user can open, and exits 1 when the push failed. Interrupting it does not stop the deploys. With only path stacks and a non-GitHub server repo, no GitHub token or webhook secret is needed.
 
 The sync route exists only on the control socket. The HTTP listener, which
 Caddy exposes to the internet, has no `/sync`.
@@ -204,10 +206,8 @@ Run `herald` on its own to see where setup stands and the command to run next.
 **Daemon**
 ```
 herald serve                Start webhook listener (runs as the systemd service)
-herald sync                 Pull IaC repo + reconcile config + sync webhooks
-herald signal               Ask the local daemon to sync the server repo, and show the result
-herald status               Show apps, services, domains, health (with CPU/mem)
-herald doctor               Diagnose deploy/wiring problems with fix commands
+herald sync                 Pull the server repo, deploy what changed, print the receipt
+herald status               What needs action, with the fix, then every stack (--json)
 ```
 
 Install and removal are handled by `install.sh` / `uninstall.sh` (systemd is a one-time, root-only operation, not a herald subcommand).
@@ -271,7 +271,7 @@ See [SECURITY.md](SECURITY.md) for the full security model. Key points:
 - Systemd hardening (NoNewPrivileges, ProtectSystem, kernel/namespace restrictions)
 - Per-app Docker network isolation (only the front service joins Caddy)
 
-The web surface is a single public availability page: it shows only the up/degraded/down state of stacks that opted in with `availability.public`, plus an overall status and last-checked time. No domains, refs, secrets, webhooks, or paths. Operational detail is admin-only and lives in the CLI (`herald status`, `herald doctor`).
+The web surface is a single public availability page: it shows only the up/degraded/down state of stacks that opted in with `availability.public`, plus an overall status and last-checked time. No domains, refs, secrets, webhooks, or paths. Operational detail is admin-only and lives in the CLI (`herald status`).
 
 ## Comparison
 
@@ -316,7 +316,7 @@ Herald covers the whole path from push to a live HTTPS URL, from one `config.yml
 - **Podman and native binaries.** A stack can run as Podman Quadlet units, ordered on host units such as a mount, or as a binary in a systemd sandbox, each as its own user.
 - **Generated secrets.** `generate:` creates a password on first deploy and keeps it age-encrypted on the server. Nobody types or sees it.
 - **Webhooks registered for you.** Herald creates and prunes them through the GitHub API.
-- **Guidance.** A bare `herald` says where setup stands and what to run next; `herald doctor` prints the fix.
+- **Guidance.** A bare `herald` says where setup stands and what to run next; `herald status` prints the fix.
 
 If you already run your own proxy and certificates and want more forges or hosts, doco-cd is the better fit.
 
@@ -324,7 +324,8 @@ If you already run your own proxy and certificates and want more forges or hosts
 
 ```
 /etc/herald/                  herald data (owner herald)
-  herald.sock                 control socket: herald signal → sync
+  herald.sock                 control socket: herald sync
+  routes.json                 the routes in use
   server.git/                 bare server repo (without GitHub)
   repo/                       cloned server IaC repo
     config.yml
@@ -334,10 +335,10 @@ If you already run your own proxy and certificates and want more forges or hosts
   <name>/                     per-stack runtime state
     repo/                     cloned stack repo or symlink to IaC path
     .env                      generated: config base + env secrets
-    deployed_ref              last deployed ref (path stacks: IaC commit)
+    record.json               what Herald did: approval, deployed version, last attempt
     secrets/<name>            docker secret files
     compose.override.yml      generated by herald
-    quadlet/                  Quadlet stacks: staged units, checked before install
+    next/                     the version being checked, only during a deploy
   caddy/                      caddy-docker-proxy, or the Caddyfile of the Quadlet Caddy
 
 /var/lib/herald/              root helper (root only)

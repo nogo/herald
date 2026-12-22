@@ -75,7 +75,7 @@ func readSetup(ctx context.Context, dataDir, cfgPath string, daemonUp func(port 
 			s.stage, s.err = stageConfigBroken, loadErr
 			return s
 		}
-		s.server, s.stacks, s.port = cfg.Server.Name, len(cfg.Stacks), cfg.Server.Port
+		s.server, s.stacks, s.port = cfg.Server.Name, len(configuredStacks(cfg)), cfg.Server.Port
 		s.stage = stageDaemonDown
 		if daemonUp(s.port) {
 			s.stage = stageReady
@@ -131,13 +131,12 @@ func nextStep(s setup, asOwner func(string) string, remotes []string, hostname s
 		}
 		return []hint{add, push}
 	case stageConfigBroken:
-		return []hint{{cmd: asOwner("herald doctor"), why: firstLine(s.err)}}
+		return []hint{{cmd: asOwner("herald status"), why: firstLine(s.err)}}
 	case stageDaemonDown:
 		return []hint{{cmd: "sudo systemctl enable --now herald", why: fmt.Sprintf("the daemon is not answering on port %d", s.port)}}
 	default:
 		return []hint{
-			{cmd: asOwner("herald status"), why: "every stack, its domain and its health"},
-			{cmd: asOwner("herald doctor"), why: "when something does not deploy"},
+			{cmd: asOwner("herald status"), why: "what needs action, then every stack and its health"},
 		}
 	}
 }
@@ -245,7 +244,7 @@ func ownerPrefix(dataDir string) func(string) string {
 	return func(c string) string { return "sudo -iu " + owner.Username + " " + c }
 }
 
-// daemonHealthy asks the local daemon's /health. Like `herald signal`, it
+// daemonHealthy asks the local daemon's /health. Like `herald sync`, it
 // bypasses HTTP proxies to reach loopback directly.
 func daemonHealthy(ctx context.Context, port int) bool {
 	client := &http.Client{Transport: &http.Transport{Proxy: nil}, Timeout: time.Second}

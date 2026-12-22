@@ -114,7 +114,7 @@ func TestNextStep_EveryStageNamesACommand(t *testing.T) {
 
 func TestNextStep_ConfigBrokenShowsOnlyTheFirstErrorLine(t *testing.T) {
 	hints := nextStep(setup{stage: stageConfigBroken, err: errors.New("stacks.wiki.domain is required\n  at line 4")}, func(c string) string { return c }, nil, "pi")
-	if hints[0].cmd != "herald doctor" || hints[0].why != "stacks.wiki.domain is required" {
+	if hints[0].cmd != "herald status" || hints[0].why != "stacks.wiki.domain is required" {
 		t.Errorf("hint = %+v", hints[0])
 	}
 }

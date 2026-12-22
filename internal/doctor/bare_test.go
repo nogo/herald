@@ -24,7 +24,8 @@ func TestEmptyBareRepoIsHealthy(t *testing.T) {
 		}
 	}
 	out.Reset()
-	di.Render(&out)
+	di.RenderProblems(&out)
+	di.RenderDetails(&out)
 	for _, want := range []string{"nothing pushed yet", "git remote add", dir + "/server.git", "Healthy"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("missing %q in %s", want, &out)

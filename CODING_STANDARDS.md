@@ -22,8 +22,8 @@ Tools run through `go run` at a pinned version, so nothing needs installing.
 
 ### Structure
 - A package belongs to one layer in docs/architecture.md: core, supporting or generic. Supporting packages (`compose`, `caddy`, `secrets`, `github`) never import each other, except `github` → `secrets`. Generic packages (`runner`, `git`, `ui`) import nothing from `internal/`.
-- The deploy pipeline lives once, in `deployer`. Webhook and maintenance call into it; they never repeat a stage.
-- A deployment's paths, compose project name and stamps come from `deployer.Instance`. Nothing else joins `"repo"`, `".env"` or `"herald-"`.
+- The deploy pipeline lives once, in `deployer`. Webhook and maintenance call into it; they never repeat a step.
+- A deployment's paths, compose project name and record come from `deployer.Instance`. Nothing else joins `"repo"`, `".env"` or `"herald-"`.
 - The data dir's paths (server repo clone, its `config.yml`, bare repo, post-receive hook) come from `config.DataDir`. Nothing else joins `"repo"` or `"server.git"` onto the data dir.
 - `cmd/` parses flags, wires dependencies and prints output. Rules about stacks, routes or secrets go in `internal/`.
 - Concrete types by default. An interface is declared by its consumer, holds only the methods that consumer calls, and exists only once a second implementation exists. A test fake counts (`maintenance.stackDeployer`).
@@ -39,7 +39,7 @@ Tools run through `go run` at a pinned version, so nothing needs installing.
 - Wrap with `%w` and a lowercase gerund for the step that failed: `fmt.Errorf("loading config: %w", err)`. Never `%v` on an error.
 - Errors the operator sees say what to do next (`"docker is not installed or not accessible; install Docker and …"`). Config validation errors name the key.
 - A failure that would leave state inconsistent is returned, not logged. A step that may fail without harm is logged at Warn, with a comment saying why it is best-effort (see `Runner.postCommitStatus`).
-- An async API reports "submitted", not "succeeded". `DeployAsync` returning true doesn't mean the deploy worked; callers don't report it as success.
+- An async API reports "submitted", not "succeeded". A `DeployAsync` whose wait ended early is `deploying`; callers don't report it as success.
 - Sentinel errors (`ErrLimiterClosed`) and error types (`GitHubError`) only when a caller branches on them. Compare with `errors.Is` / `errors.As`.
 - No `panic` except for programmer errors at init: a broken embedded template, a bad `regexp.MustCompile`.
 

@@ -44,15 +44,46 @@ func RunCmdStream(ctx context.Context, logger *slog.Logger, dir string, stdout, 
 	if dir != "" {
 		cmd.Dir = dir
 	}
+	tail := &tailWriter{w: stderr}
 	cmd.Stdout = stdout
-	cmd.Stderr = stderr
+	cmd.Stderr = tail
+	if stdout == stderr {
+		cmd.Stdout = tail // the same writer twice, so exec never writes to it from two goroutines
+	}
 	start := time.Now()
 	runErr := cmd.Run()
 	dur := time.Since(start).Round(time.Millisecond)
 	if runErr != nil {
-		return fmt.Errorf("%s: %w (duration: %s)", cmd.Path, runErr, dur)
+		return withTail(fmt.Errorf("%s: %w (duration: %s)", cmd.Path, runErr, dur), string(tail.last))
 	}
 	return nil
+}
+
+// tailWriter passes everything on to w and remembers the end of it, for the
+// error: whoever reads that later did not see the stream.
+type tailWriter struct {
+	w    io.Writer
+	last []byte
+}
+
+const tailSize = 2048
+
+func (t *tailWriter) Write(p []byte) (int, error) {
+	t.last = append(t.last, p[max(0, len(p)-tailSize):]...)
+	if over := len(t.last) - tailSize; over > 0 {
+		t.last = append(t.last[:0], t.last[over:]...)
+	}
+	return t.w.Write(p)
+}
+
+// withTail adds the last lines of a command's output to its error. Whoever gets
+// the error (a git push, a record) cannot read the log, and "exit status 1"
+// alone explains nothing.
+func withTail(err error, output string) error {
+	if tail := lastLines(output, 5); tail != "" {
+		return fmt.Errorf("%w\n%s", err, tail)
+	}
+	return err
 }
 
 // RunExecCmd executes a pre-built command and returns an error on non-zero exit.
@@ -104,13 +135,7 @@ func RunExecCmd(ctx context.Context, logger *slog.Logger, cmd *exec.Cmd) error {
 	}
 
 	if runErr != nil {
-		err := fmt.Errorf("%s: %w (duration: %s)", name, runErr, dur)
-		// Whoever gets this error (a git push, a commit status) cannot read
-		// the log, and "exit status 1" alone explains nothing.
-		if tail := lastLines(stderr.String(), 5); tail != "" {
-			err = fmt.Errorf("%w\n%s", err, tail)
-		}
-		return err
+		return withTail(fmt.Errorf("%s: %w (duration: %s)", name, runErr, dur), stderr.String())
 	}
 
 	logger.Info("command completed", "cmd", name, "duration", dur)

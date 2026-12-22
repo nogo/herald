@@ -9,7 +9,7 @@ import (
 	"github.com/nogo/herald/internal/config"
 )
 
-func TestCheckPathRoutes(t *testing.T) {
+func TestCheckPathRoute(t *testing.T) {
 	repo := t.TempDir()
 	write := func(dir, content string) {
 		t.Helper()
@@ -24,32 +24,20 @@ func TestCheckPathRoutes(t *testing.T) {
 	write("shop", "services:\n  web:\n    expose: [\"3000\"]\n  db:\n    image: postgres\n")
 	write("ha", "services:\n  homeassistant:\n    network_mode: host\n")
 
-	routable := map[string]config.Stack{
-		"wiki":   {Path: "wiki"},
-		"shop":   {Path: "shop", Service: "web"},
-		"ha":     {Path: "ha", Upstream: "host:8123"},
-		"budget": {Repo: "nogo/budget"}, // compose lives in the app repo: not checked
-	}
-	if err := CheckPathRoutes(&config.Config{Stacks: routable}, repo); err != nil {
-		t.Fatalf("routable stacks: %v", err)
-	}
-
-	broken := map[string]config.Stack{
-		"wiki":    {Path: "wiki"},
-		"shop":    {Path: "shop"},
-		"ha":      {Path: "ha"},
-		"missing": {Path: "missing"},
-	}
-	err := CheckPathRoutes(&config.Config{Stacks: broken}, repo)
-	if err == nil {
-		t.Fatal("broken stacks: err = nil")
-	}
-	for _, want := range []string{`stack "shop"`, "set `service:`", `stack "ha"`, "set `port:`", `stack "missing"`, "no compose file"} {
-		if !strings.Contains(err.Error(), want) {
-			t.Errorf("error does not contain %q:\n%v", want, err)
+	for name, tc := range map[string]struct {
+		stack config.Stack
+		want  string // in the error; empty when it routes
+	}{
+		"only service":     {config.Stack{Path: "wiki"}, ""},
+		"named service":    {config.Stack{Path: "shop", Service: "web"}, ""},
+		"upstream":         {config.Stack{Path: "ha", Upstream: "host:8123"}, ""},
+		"several services": {config.Stack{Path: "shop"}, "set `service:`"},
+		"no port":          {config.Stack{Path: "ha"}, "set `port:`"},
+		"no directory":     {config.Stack{Path: "missing"}, "no compose file"},
+	} {
+		err := checkPathRoute(tc.stack, filepath.Join(repo, tc.stack.Path))
+		if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+			t.Errorf("%s: err = %v, want %q", name, err, tc.want)
 		}
-	}
-	if strings.Contains(err.Error(), `stack "wiki"`) {
-		t.Errorf("routable stack reported:\n%v", err)
 	}
 }

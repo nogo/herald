@@ -2,6 +2,8 @@ package doctor
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"github.com/nogo/herald/internal/config"
 	"github.com/nogo/herald/internal/secrets"
 	"io"
@@ -12,13 +14,14 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/nogo/herald/internal/deployer"
 	"github.com/nogo/herald/internal/maintenance"
 )
 
 func TestRenderHealthyGroupsByCategory(t *testing.T) {
 	di := &Diagnosis{
-		Server: "srv1",
 		Checks: []Check{
 			{Category: catSystem, Label: "docker", Severity: SeverityOK},
 			{Category: catSystem, Label: "git", Severity: SeverityOK},
@@ -26,11 +29,11 @@ func TestRenderHealthyGroupsByCategory(t *testing.T) {
 		},
 	}
 	var sb strings.Builder
-	di.Render(&sb)
+	di.RenderProblems(&sb)
+	di.RenderDetails(&sb)
 	out := sb.String()
 
 	for _, want := range []string{
-		"Herald doctor — srv1",
 		"✓ Healthy · 3 checks passed",
 		"System",
 		"docker · git",
@@ -49,7 +52,6 @@ func TestRenderHealthyGroupsByCategory(t *testing.T) {
 
 func TestRenderProblemsWithFixAndVerdict(t *testing.T) {
 	di := &Diagnosis{
-		Server: "srv1",
 		Checks: []Check{
 			{Category: catSystem, Label: "docker", Severity: SeverityOK},
 			{Category: catStacks, Label: "blog: missing required secret", Severity: SeverityAttention,
@@ -59,7 +61,8 @@ func TestRenderProblemsWithFixAndVerdict(t *testing.T) {
 		},
 	}
 	var sb strings.Builder
-	di.Render(&sb)
+	di.RenderProblems(&sb)
+	di.RenderDetails(&sb)
 	out := sb.String()
 
 	for _, want := range []string{
@@ -80,21 +83,21 @@ func TestRenderProblemsWithFixAndVerdict(t *testing.T) {
 	}
 }
 
-func TestRenderInventoryAndLastPass(t *testing.T) {
+func TestRenderInventoryAndLastSync(t *testing.T) {
 	di := &Diagnosis{
-		Server: "srv1",
 		Stacks: []StackInventory{
 			{Name: "blog", Source: "me/blog@main", Domain: "blog.example.com", DeployRef: "main@abc123"},
 			{Name: "nc", Source: "path:apps/nc", Domain: "nc.example.com", AutoDeploy: true,
 				Secrets: []string{"nc/db → env:DB_PASS"}, Update: "./update.sh"},
 		},
 		Webhooks: []WebhookInventory{{Repo: "me/blog", State: "active"}, {Repo: "me/server", State: "active"}},
-		LastPass: &maintenance.Report{
+		LastSync: &maintenance.Report{
 			Webhooks: maintenance.WebhookResult{Synced: 2, Created: 1},
 		},
 	}
 	var sb strings.Builder
-	di.Render(&sb)
+	di.RenderProblems(&sb)
+	di.RenderDetails(&sb)
 	out := sb.String()
 
 	for _, want := range []string{
@@ -106,7 +109,7 @@ func TestRenderInventoryAndLastPass(t *testing.T) {
 		"update: ./update.sh",
 		"Server repo", // me/server has no stack, listed separately
 		"me/server",
-		"Last maintenance pass",
+		"Last sync",
 		"2 synced, 1 created",
 	} {
 		if !strings.Contains(out, want) {
@@ -122,7 +125,7 @@ func TestCaddyDNSWarning(t *testing.T) {
 	di := &Diagnosis{}
 	di.checkCaddy(context.Background(), Deps{Config: cfg, Secrets: store, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
 	var out strings.Builder
-	di.Render(&out)
+	di.RenderProblems(&out)
 	if !strings.Contains(out.String(), "DNS-01 is inactive") || !strings.Contains(out.String(), "herald/hetzner_token") {
 		t.Fatalf("missing DNS warning: %s", out.String())
 	}
@@ -323,5 +326,70 @@ func TestRun_NoCaddyChecksWithoutDomains(t *testing.T) {
 		if c.Category == catCaddy {
 			t.Errorf("caddy check without any domain: %+v", c)
 		}
+	}
+}
+
+// status must tell what the last push did, not only what runs now.
+func TestCheckStacks_FollowsTheRecord(t *testing.T) {
+	fakeBinDir(t, map[string]string{
+		"docker": `case "$*" in *herald-crashed*) ;; *) echo '{"State":"running"}' ;; esac`,
+		"git":    `case "$*" in *ls-remote*behind*) printf 'fffffff1234\trefs/heads/main\n' ;; *ls-remote*) printf 'abc1234999\trefs/heads/main\n' ;; esac`,
+	})
+	app := func(name string) config.Stack {
+		return config.Stack{Repo: "me/" + name, Branch: "main", Domain: name + ".example.com"}
+	}
+	cfg := &config.Config{
+		Server:        config.Server{Name: "pi", ServicesDir: t.TempDir()},
+		Stacks:        map[string]config.Stack{},
+		InvalidStacks: map[string]error{"typo": errors.New("domain is required")},
+	}
+	now := time.Now()
+	deployed := func(name string) *deployer.DeployedRecord {
+		entry := app(name)
+		return &deployer.DeployedRecord{Version: "main@abc1234", Entry: &entry}
+	}
+	for name, rec := range map[string]*deployer.Record{
+		"fine":    {Approved: now, Deployed: deployed("fine")},
+		"behind":  {Approved: now, Deployed: deployed("behind")},
+		"blocked": {Approved: now, Deployed: deployed("blocked"), Attempt: &deployer.Attempt{Trigger: deployer.TriggerAppPush, Outcome: deployer.Blocked, Step: "Pull images", Message: "manifest unknown", Ended: now}},
+		"undone":  {Approved: now, Deployed: deployed("undone"), Attempt: &deployer.Attempt{Trigger: deployer.TriggerServerPush, Outcome: deployer.Blocked, Step: "Check", Ended: now}},
+		"cut":     {Approved: now, Deployed: deployed("cut"), Attempt: &deployer.Attempt{Step: "Compose up"}},
+		"crashed": {Approved: now, Deployed: deployed("crashed")},
+		"down":    {Deployed: deployed("down")},
+		"new":     nil,
+	} {
+		cfg.Stacks[name] = app(name)
+		if rec == nil {
+			continue
+		}
+		data, err := json.Marshal(rec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dir := filepath.Join(cfg.Server.ServicesDir, name)
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "record.json"), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	di := &Diagnosis{}
+	di.checkStacks(t.Context(), Deps{Config: cfg, DataDir: t.TempDir(), Secrets: secrets.NewStore(t.TempDir()), Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+
+	var got []string
+	for _, c := range di.Problems() {
+		got = append(got, c.Label)
+		if c.Fix == "" {
+			t.Errorf("%s names no fix", c.Label)
+		}
+	}
+	want := []string{"typo: blocked", "behind: behind main", "blocked: blocked at Pull images", "crashed: stopped", "cut: failed at Compose up", "new: needs deploy"}
+	if !slices.Equal(got, want) {
+		t.Errorf("problems = %q\nwant %q", got, want)
+	}
+	if !di.NeedsAction() {
+		t.Error("nothing needs action")
 	}
 }

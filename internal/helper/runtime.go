@@ -63,10 +63,12 @@ func (rt *Runtime) lookup(name string) (*user.User, error) {
 
 // Operation paths of the runtime.
 const (
-	OpQuadletApply = "/v1/quadlet/apply"
-	OpQuadletDown  = "/v1/quadlet/down"
-	OpQuadletState = "/v1/quadlet/state"
-	OpPin          = "/v1/pin"
+	OpQuadletPrepare = "/v1/quadlet/prepare"
+	OpQuadletApply   = "/v1/quadlet/apply"
+	OpQuadletDown    = "/v1/quadlet/down"
+	OpQuadletState   = "/v1/quadlet/state"
+	OpMayDeploy      = "/v1/may-deploy"
+	OpPin            = "/v1/pin"
 )
 
 // QuadletApply installs a stack's Quadlet units and secrets and restarts it.
@@ -203,6 +205,17 @@ func (s *Server) runtimeRoutes(mux *http.ServeMux) {
 		return
 	}
 	s.nativeRoutes(mux)
+	mux.HandleFunc("POST "+OpMayDeploy, handle(s.Logger, OpMayDeploy, func(c caller, in StackCall) (Done, error) {
+		return Done{}, rt.guard(c, in.Stack, func() error { return nil })
+	}))
+	mux.HandleFunc("POST "+OpQuadletPrepare, handle(s.Logger, OpQuadletPrepare, func(c caller, in QuadletApply) (Done, error) {
+		err := rt.guard(c, in.Stack, func() error { _, _, err := rt.checkApply(context.Background(), in); return err })
+		if err != nil {
+			return Done{}, err
+		}
+		// Outside the lock: a slow registry must not hold up the other stacks.
+		return Done{}, pullImages(context.Background(), in)
+	}))
 	mux.HandleFunc("POST "+OpQuadletApply, handle(s.Logger, OpQuadletApply, func(c caller, in QuadletApply) (Done, error) {
 		return Done{}, rt.guard(c, in.Stack, func() error { return rt.applyQuadlet(context.Background(), in) })
 	}))
@@ -243,39 +256,76 @@ func (rt *Runtime) setPin(stack string, pinned bool) error {
 	return writeFileAtomic(rt.PinFile, []byte(strings.Join(stacks, "\n")+"\n"), 0644)
 }
 
+// checkApply runs every check of a Quadlet deploy and returns the plan and the
+// stack's user. It creates that user when it is missing, which no running app
+// notices: the operator needs it to hand over the data a bind mount names.
+func (rt *Runtime) checkApply(ctx context.Context, in QuadletApply) (*quadletPlan, *user.User, error) {
+	// A first pass with placeholder ids checks the units before a user exists.
+	if _, err := planQuadlet(in.Stack, in.Units, "0", "0"); err != nil {
+		return nil, nil, err
+	}
+	if err := checkSecretRefs(in.Stack, in.Secrets); err != nil {
+		return nil, nil, err
+	}
+	if err := checkAllowPrivate(in.AllowPrivate); err != nil {
+		return nil, nil, err
+	}
+	if err := config.ValidateLimits(in.Limits); err != nil {
+		return nil, nil, refuse("%v", err)
+	}
+	if err := rt.checkCollisions(ctx, in.Stack, in.Units); err != nil {
+		return nil, nil, err
+	}
+	u, err := rt.ensureUser(ctx, in.Stack)
+	if err != nil {
+		return nil, nil, err
+	}
+	plan, err := planQuadlet(in.Stack, in.Units, u.Uid, u.Gid)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, p := range plan.hostPaths {
+		if err := checkHostPath(p, rt.pathTop, rt.pathOwner); err != nil {
+			return nil, nil, err
+		}
+	}
+	return plan, u, nil
+}
+
+// pullImages brings every image of a stack's checked units to root's Podman
+// store, so that a wrong tag shows while the old version still runs. An image
+// that is here already is not asked for again, unless its unit says so.
+func pullImages(ctx context.Context, in QuadletApply) error {
+	for _, name := range slices.Sorted(maps.Keys(in.Units)) {
+		f, err := parseQuadlet(name, in.Units[name])
+		if err != nil {
+			return err
+		}
+		policy := f.values("Container", "Pull")
+		always := slices.Contains(policy, "always") || slices.Contains(policy, "newer")
+		for _, image := range f.values("Container", "Image") {
+			if !always && exec.CommandContext(ctx, "podman", "image", "exists", image).Run() == nil {
+				continue
+			}
+			if slices.Contains(policy, "never") {
+				return fmt.Errorf("%s: image %s is not on this server, and Pull=never", name, image)
+			}
+			if err := run(ctx, "podman", "pull", "--quiet", image); err != nil {
+				return fmt.Errorf("%s: %w", name, err)
+			}
+		}
+	}
+	return nil
+}
+
 // applyQuadlet runs every step of a Quadlet deploy that needs root. Checks
 // come first; the installed units change only after the user, its firewall,
 // limits and secrets are in place. Callers hold rt.mu (see guard).
 func (rt *Runtime) applyQuadlet(ctx context.Context, in QuadletApply) error {
-	// A first pass with placeholder ids checks the units before a user exists.
-	if _, err := planQuadlet(in.Stack, in.Units, "0", "0"); err != nil {
-		return err
-	}
-	if err := checkSecretRefs(in.Stack, in.Secrets); err != nil {
-		return err
-	}
-	if err := checkAllowPrivate(in.AllowPrivate); err != nil {
-		return err
-	}
-	if err := config.ValidateLimits(in.Limits); err != nil {
-		return refuse("%v", err)
-	}
-	if err := rt.checkCollisions(ctx, in.Stack, in.Units); err != nil {
-		return err
-	}
-
-	u, err := rt.ensureUser(ctx, in.Stack)
+	// Again, whatever PrepareQuadlet said: the caller is not trusted to have asked.
+	plan, u, err := rt.checkApply(ctx, in)
 	if err != nil {
 		return err
-	}
-	plan, err := planQuadlet(in.Stack, in.Units, u.Uid, u.Gid)
-	if err != nil {
-		return err
-	}
-	for _, p := range plan.hostPaths {
-		if err := checkHostPath(p, rt.pathTop, rt.pathOwner); err != nil {
-			return err
-		}
 	}
 	// The firewall and the limits are in place before any container of the
 	// stack starts. The limits cap the stack's slice: every container and

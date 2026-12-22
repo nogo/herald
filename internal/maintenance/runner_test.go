@@ -2,10 +2,10 @@ package maintenance
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -31,172 +31,66 @@ func mustConfig(t *testing.T, repos map[string]string) *config.Config {
 	return cfg
 }
 
-func git(t *testing.T, dir string, args ...string) string {
-	t.Helper()
-	cmd := exec.Command("git", args...)
-	cmd.Dir = dir
-	cmd.Env = append(os.Environ(),
-		"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t",
-		"GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
-	}
-	return strings.TrimSpace(string(out))
-}
-
-func TestPathStackChanged(t *testing.T) {
-	dir := t.TempDir()
-	git(t, dir, "init", "-q")
-	for _, sub := range []string{"appA", "appB"} {
-		if err := os.MkdirAll(filepath.Join(dir, sub), 0755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, sub, "file"), []byte("v1"), 0644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	git(t, dir, "add", "-A")
-	git(t, dir, "commit", "-q", "-m", "init")
-	c1 := git(t, dir, "rev-parse", "--short", "HEAD")
-
-	// Change appA only, commit.
-	if err := os.WriteFile(filepath.Join(dir, "appA", "file"), []byte("v2"), 0644); err != nil {
-		t.Fatal(err)
-	}
-	git(t, dir, "add", "-A")
-	git(t, dir, "commit", "-q", "-m", "bump appA")
-
-	ctx := context.Background()
-
-	if changed, err := pathStackChanged(ctx, dir, c1, "appA"); err != nil || !changed {
-		t.Errorf("appA changed since %s: got (%v, %v), want (true, nil)", c1, changed, err)
-	}
-	if changed, err := pathStackChanged(ctx, dir, c1, "appB"); err != nil || changed {
-		t.Errorf("appB changed since %s: got (%v, %v), want (false, nil)", c1, changed, err)
-	}
-	// No deploy record → treat as changed (deploy once to establish the stamp).
-	if changed, err := pathStackChanged(ctx, dir, "", "appB"); err != nil || !changed {
-		t.Errorf("empty fromCommit: got (%v, %v), want (true, nil)", changed, err)
-	}
-	// Unknown commit → error surfaced (caller redeploys to be safe).
-	if _, err := pathStackChanged(ctx, dir, "deadbeef", "appA"); err == nil {
-		t.Error("unknown fromCommit: expected error, got nil")
-	}
-}
-
-// fakeDeployer is a stackDeployer test double: it records what was requested
-// and lets the test dictate the outcome, so surveyStacks' handling of deploy
-// results can be tested without a real Docker host.
+// fakeDeployer is a stackDeployer test double: it records the requests and lets
+// the test dictate the outcome, so that a sync can be tested without Docker.
 type fakeDeployer struct {
-	deployErr error         // the result of every deploy
-	hold      chan struct{} // when set, async deploys end only once it closes
+	result deployer.Result // of every deploy; the stack is filled in
+	hold   chan struct{}   // when set, deploys end only once it closes
 
-	deployCalls []string
-	asyncCalls  []string
+	requests []deployer.Request
 }
 
-func (f *fakeDeployer) Deploy(_ context.Context, stackName, _ string) error {
-	f.deployCalls = append(f.deployCalls, stackName)
-	return f.deployErr
-}
-
-func (f *fakeDeployer) DeployAsync(stackName, _ string) func(context.Context) error {
-	f.asyncCalls = append(f.asyncCalls, stackName)
-	return func(ctx context.Context) error {
+func (f *fakeDeployer) DeployAsync(req deployer.Request) func(context.Context) deployer.Result {
+	f.requests = append(f.requests, req)
+	return func(ctx context.Context) deployer.Result {
 		if f.hold != nil {
 			select {
 			case <-f.hold:
 			case <-ctx.Done():
-				return ctx.Err()
+				return deployer.Result{Stack: req.Stack, Outcome: deployer.Deploying}
 			}
 		}
-		return f.deployErr
+		res := f.result
+		res.Stack = req.Stack
+		return res
 	}
 }
 
-// autoDeployConfig builds a config with a single auto-deploy path stack whose
-// deploy directory already exists (so surveyStacks reaches the deploy branch)
-// and, when drifted is true, whose recorded config fingerprint no longer
-// matches the stack (so ConfigDrift starts true).
-func autoDeployConfig(t *testing.T, drifted bool) (*config.Config, config.Stack, string) {
-	t.Helper()
-	servicesDir := t.TempDir()
-	name := "app"
-	stack := config.Stack{Path: "app", AutoDeploy: true}
+func (f *fakeDeployer) stacks() string {
+	var names []string
+	for _, r := range f.requests {
+		names = append(names, r.Stack)
+	}
+	return strings.Join(names, ",")
+}
 
-	deployDir := filepath.Join(servicesDir, name)
-	if err := os.MkdirAll(deployDir, 0755); err != nil {
+// writeRecord gives a stack the record of an approved deploy with entry.
+func writeRecord(t *testing.T, cfg *config.Config, name string, rec deployer.Record) {
+	t.Helper()
+	dir := deployer.StackInstance(cfg, name).Dir
+	data, err := json.Marshal(rec)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if drifted {
-		if err := os.WriteFile(filepath.Join(deployDir, "deployed_config"), []byte("stale-hash"), 0644); err != nil {
-			t.Fatal(err)
-		}
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(dir, "record.json"), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+}
 
+// autoDeployConfig builds a config with one auto_deploy path stack, "app", whose
+// entry changed since its last deploy.
+func autoDeployConfig(t *testing.T) *config.Config {
+	t.Helper()
 	cfg := &config.Config{
-		Server: config.Server{ServicesDir: servicesDir},
-		Stacks: map[string]config.Stack{name: stack},
+		Server: config.Server{ServicesDir: t.TempDir()},
+		Stacks: map[string]config.Stack{"app": {Path: "app", AutoDeploy: true}},
 	}
-	return cfg, stack, name
-}
-
-func TestSurveyStacksSyncDeploySuccess(t *testing.T) {
-	cfg, _, name := autoDeployConfig(t, true)
-	fd := &fakeDeployer{}
-	r := &Runner{
-		DataDir:  t.TempDir(),
-		Logger:   discardLogger(t),
-		Secrets:  secrets.NewStore(t.TempDir()),
-		Deployer: fd,
-	}
-	rep := &Report{}
-	r.surveyStacks(context.Background(), cfg, Options{RedeployChanged: true, BlockOnDeploys: true}, true, rep)
-
-	if len(fd.deployCalls) != 1 || len(fd.asyncCalls) != 0 {
-		t.Fatalf("expected one synchronous deploy call, got sync=%v async=%v", fd.deployCalls, fd.asyncCalls)
-	}
-	sr := rep.Stacks[0]
-	if sr.Name != name || sr.Action != "redeployed" {
-		t.Errorf("got Action %q, want %q", sr.Action, "redeployed")
-	}
-	if sr.Detail != "" {
-		t.Errorf("got Detail %q, want empty on success", sr.Detail)
-	}
-	if sr.ConfigDrift {
-		t.Error("ConfigDrift should be cleared after a confirmed successful deploy")
-	}
-}
-
-func TestSurveyStacksSyncDeployFailure(t *testing.T) {
-	cfg, _, _ := autoDeployConfig(t, true)
-	fd := &fakeDeployer{deployErr: errors.New("compose up: boom")}
-	r := &Runner{
-		DataDir:  t.TempDir(),
-		Logger:   discardLogger(t),
-		Secrets:  secrets.NewStore(t.TempDir()),
-		Deployer: fd,
-	}
-	rep := &Report{}
-	r.surveyStacks(context.Background(), cfg, Options{RedeployChanged: true, BlockOnDeploys: true}, true, rep)
-
-	sr := rep.Stacks[0]
-	if sr.Action == "redeployed" {
-		t.Error("a failed deploy must not be recorded as redeployed")
-	}
-	if sr.Action != "deploy failed" {
-		t.Errorf("got Action %q, want %q", sr.Action, "deploy failed")
-	}
-	if !strings.Contains(sr.Detail, "boom") {
-		t.Errorf("Detail %q does not surface the deploy error", sr.Detail)
-	}
-	if !sr.ConfigDrift {
-		t.Error("ConfigDrift must not be cleared merely because a failed deployment was attempted")
-	}
-	if !rep.Failed() {
-		t.Error("Report.Failed() should be true when a stack recorded a failed deploy")
-	}
+	writeRecord(t, cfg, "app", deployer.Record{Approved: time.Now(),
+		Deployed: &deployer.DeployedRecord{Version: "path@old", Entry: &config.Stack{Path: "elsewhere"}}})
+	return cfg
 }
 
 // newTestRunner returns a runner whose server repo holds cfg and a routable
@@ -221,53 +115,89 @@ func newTestRunner(t *testing.T, cfg *config.Config, fd *fakeDeployer) *Runner {
 	}
 }
 
-// The daemon runs deploys side by side, and its pass ends with their results.
-func TestRunReportsAsyncDeployResults(t *testing.T) {
-	for _, tc := range []struct {
-		name       string
-		err        error
-		wantAction string
-		wantStage  string
-	}{
-		{"success", nil, "redeployed", ""},
-		{"failure", &deployer.StageError{Stage: "Compose up", Err: errors.New("boom")}, "deploy failed", "Compose up"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			installFakeComposePS(t, `{"Service":"web","State":"running"}`)
-			cfg, _, _ := autoDeployConfig(t, true)
-			fd := &fakeDeployer{deployErr: tc.err}
+func TestRunReportsDeployResults(t *testing.T) {
+	cfg := autoDeployConfig(t)
+	fd := &fakeDeployer{result: deployer.Result{Outcome: deployer.Failed, Step: "Compose up", State: "stopped", Message: "boom"}}
 
-			rep := newTestRunner(t, cfg, fd).Run(t.Context(), Options{RedeployChanged: true})
+	rep := newTestRunner(t, cfg, fd).Run(t.Context(), Options{Trigger: deployer.TriggerServerPush})
 
-			if len(fd.asyncCalls) != 1 || len(fd.deployCalls) != 0 {
-				t.Fatalf("expected one async deploy, got sync=%v async=%v", fd.deployCalls, fd.asyncCalls)
-			}
-			sr := rep.Stacks[0]
-			if sr.Action != tc.wantAction || sr.Stage != tc.wantStage || sr.State != "running" {
-				t.Errorf("stack report = %+v, want action %q, stage %q, state running", sr, tc.wantAction, tc.wantStage)
-			}
-			if sr.ConfigDrift != (tc.err != nil) {
-				t.Errorf("ConfigDrift = %v after deploy error %v", sr.ConfigDrift, tc.err)
-			}
-			if rep.Failed() != (tc.err != nil) {
-				t.Errorf("Failed() = %v after deploy error %v", rep.Failed(), tc.err)
-			}
-		})
+	if len(fd.requests) != 1 || fd.requests[0].Trigger != deployer.TriggerServerPush {
+		t.Fatalf("requests = %+v", fd.requests)
+	}
+	if res := rep.Stacks[0].Result; res == nil || res.Step != "Compose up" || res.Stack != "app" {
+		t.Errorf("result = %+v", res)
+	}
+	if rc := rep.Receipt(""); rc.Outcome != OutcomeFailure || rc.Message != "app: failed at Compose up, now stopped: boom" {
+		t.Errorf("receipt = %+v", rc)
 	}
 }
 
-// A pass that runs out of time must not turn an unknown result into a failure
+// A sync hands over what is new, changed or broken, and leaves the rest alone.
+func TestRunDeploysOnlyWhatDiffers(t *testing.T) {
+	native := func(sum string) config.Stack {
+		return config.Stack{Runtime: config.RuntimeNative, Native: &config.NativeConfig{URL: "https://example.com/x", SHA256: sum}}
+	}
+	app := func(tag string) config.Stack { return config.Stack{Repo: "acme/app", Tag: tag} }
+	cfg := &config.Config{
+		Server: config.Server{ServicesDir: t.TempDir()},
+		Stacks: map[string]config.Stack{
+			"new": app("v1"), "same": app("v1"), "tagged": app("v2"), "pinned": native("b"),
+			"down": app("v1"), "downchanged": app("v2"), "broken": app("v1"),
+		},
+		InvalidStacks: map[string]error{"broken": errors.New("x"), "brokennew": errors.New("y")},
+	}
+	for name, entry := range map[string]config.Stack{
+		"same": app("v1"), "tagged": app("v1"), "pinned": native("a"), "down": app("v1"), "downchanged": app("v1"), "broken": app("v1"),
+	} {
+		rec := deployer.Record{Approved: time.Now(), Deployed: &deployer.DeployedRecord{Version: "x@1", Entry: &entry}}
+		if strings.HasPrefix(name, "down") {
+			rec.Approved = time.Time{}
+		}
+		writeRecord(t, cfg, name, rec)
+	}
+	fd := &fakeDeployer{result: deployer.Result{Outcome: deployer.NeedsDeploy}}
+
+	rep := newTestRunner(t, cfg, fd).Run(t.Context(), Options{Trigger: deployer.TriggerServerPush})
+
+	if got, want := fd.stacks(), "broken,brokennew,downchanged,new,pinned,tagged"; got != want {
+		t.Errorf("deploys = %s, want %s", got, want)
+	}
+	if len(rep.Stacks) != 8 {
+		t.Errorf("report holds %d stacks, want all 8", len(rep.Stacks))
+	}
+}
+
+// A route has no record, so its last working version is what the previous sync
+// remembered.
+func TestRunRemembersRoutesAndReportsBrokenOnes(t *testing.T) {
+	good := config.Route{Domain: "nas.example.com", Upstream: "192.168.1.4:80"}
+	cfg := &config.Config{
+		Server:        config.Server{ServicesDir: t.TempDir()},
+		Routes:        map[string]config.Route{"nas": good},
+		InvalidRoutes: map[string]error{"nas": errors.New(`route "nas": domain is required`)},
+	}
+	installFakeDocker(t, "abc123") // Caddy's container
+	r := newTestRunner(t, cfg, &fakeDeployer{})
+	rc := r.Run(t.Context(), Options{}).Receipt("")
+	if rc.Outcome != OutcomeFailure || len(rc.Routes) != 1 || !strings.Contains(rc.Message, "domain is required") {
+		t.Errorf("receipt = %+v, want a failure that names the route", rc)
+	}
+	if got, ok := config.DataDir(r.DataDir).RunningRoute("nas"); !ok || got != good {
+		t.Errorf("remembered route = %+v, %v", got, ok)
+	}
+}
+
+// A sync that runs out of time must not turn an unknown result into a failure
 // or a success.
-func TestRunTimeoutLeavesDeployQueued(t *testing.T) {
-	cfg, _, _ := autoDeployConfig(t, true)
+func TestRunTimeoutLeavesDeployPending(t *testing.T) {
 	fd := &fakeDeployer{hold: make(chan struct{})}
 	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
 	defer cancel()
 
-	rep := newTestRunner(t, cfg, fd).Run(ctx, Options{RedeployChanged: true})
+	rep := newTestRunner(t, autoDeployConfig(t), fd).Run(ctx, Options{})
 
-	if got := rep.Stacks[0].Action; got != "deploy queued" {
-		t.Errorf("Action = %q, want %q", got, "deploy queued")
+	if got := rep.Stacks[0].Result.Outcome; got != deployer.Deploying {
+		t.Errorf("outcome = %q, want deploying", got)
 	}
 	if got := rep.Receipt("").Outcome; got != OutcomePending {
 		t.Errorf("receipt outcome = %q, want %q", got, OutcomePending)
@@ -275,47 +205,27 @@ func TestRunTimeoutLeavesDeployQueued(t *testing.T) {
 }
 
 // A second push must not move the checkout while the first one's deploy reads
-// it, so its pass waits.
-func TestRunHoldsTheNextPassUntilDeploysEnd(t *testing.T) {
-	cfg, _, _ := autoDeployConfig(t, true)
+// it, so its sync waits.
+func TestRunHoldsTheNextSyncUntilDeploysEnd(t *testing.T) {
+	cfg := autoDeployConfig(t)
 	fd := &fakeDeployer{hold: make(chan struct{})}
 	r := newTestRunner(t, cfg, fd)
-	posted := make(chan struct{}, 1)
 	reloads := make(chan struct{}, 2)
 	r.Reload = func() (*config.Config, error) { reloads <- struct{}{}; return cfg, nil }
 
-	first := make(chan struct{})
-	go func() { r.Run(t.Context(), Options{RedeployChanged: true}); close(first) }()
+	first, second := make(chan struct{}), make(chan struct{})
+	go func() { r.Run(t.Context(), Options{}); close(first) }()
 	<-reloads
-	go func() { r.Run(t.Context(), Options{}); posted <- struct{}{} }()
+	go func() { r.Run(t.Context(), Options{}); close(second) }()
 
 	select {
 	case <-reloads:
-		t.Fatal("the second pass reloaded the config while a deploy was running")
+		t.Fatal("the second sync read the config while a deploy was running")
 	case <-time.After(100 * time.Millisecond):
 	}
 	close(fd.hold)
 	<-first
-	<-posted
-}
-
-// A manual stack stays manual, but a push that changes it must not look done.
-func TestSurveyStacksManualStackNeedsDeploy(t *testing.T) {
-	cfg, stack, name := autoDeployConfig(t, false)
-	stack.AutoDeploy = false
-	cfg.Stacks[name] = stack
-	fd := &fakeDeployer{}
-	rep := &Report{}
-
-	// No git repo behind the runner: the change check fails, which counts as changed.
-	newTestRunner(t, cfg, fd).surveyStacks(t.Context(), cfg, Options{RedeployChanged: true}, true, rep)
-
-	if len(fd.asyncCalls)+len(fd.deployCalls) != 0 {
-		t.Fatalf("a stack without auto_deploy was deployed: %+v", fd)
-	}
-	if sr := rep.Stacks[0]; sr.Action != "needs deploy" || !sr.Changed {
-		t.Errorf("stack report = %+v, want a changed stack that needs a deploy", sr)
-	}
+	<-second
 }
 
 func TestSameRepoSet(t *testing.T) {
@@ -337,8 +247,9 @@ func TestSameRepoSet(t *testing.T) {
 	}
 }
 
-// installFakeComposePS puts a fake docker on PATH whose `compose ps` prints out.
-func installFakeComposePS(t *testing.T, out string) {
+// installFakeDocker puts a fake docker on PATH that prints out, whatever it is
+// asked.
+func installFakeDocker(t *testing.T, out string) {
 	t.Helper()
 	bin := t.TempDir()
 	script := "#!/bin/sh\ncat <<'JSON'\n" + out + "\nJSON\n"
@@ -348,39 +259,16 @@ func installFakeComposePS(t *testing.T, out string) {
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 
-// A crash-looping service shows up in `compose ps` as "restarting". The pass
-// must judge it the way `herald status` does, not call the stack running.
-func TestSurveyStacksReportsCrashLoopAsDegraded(t *testing.T) {
-	installFakeComposePS(t, `{"Service":"web","State":"running"}
-{"Service":"worker","State":"restarting"}`)
-	cfg, _, _ := autoDeployConfig(t, false)
-	r := &Runner{
-		DataDir:  t.TempDir(),
-		Logger:   discardLogger(t),
-		Secrets:  secrets.NewStore(t.TempDir()),
-		Deployer: &fakeDeployer{},
-	}
-	rep := &Report{}
-
-	r.surveyStacks(context.Background(), cfg, Options{}, true, rep)
-
-	if got := rep.Stacks[0].State; got != "degraded" {
-		t.Errorf("State = %q, want %q", got, "degraded")
-	}
-}
-
 func TestRunWarnsMissingDNSToken(t *testing.T) {
 	dir := t.TempDir()
 	cfg := &config.Config{Server: config.Server{ServicesDir: dir, TLS: &config.TLSConfig{DNS: "hetzner"}}}
 	r := &Runner{Config: config.NewLive(cfg), Reload: func() (*config.Config, error) { return cfg, nil }, DataDir: dir, Secrets: secrets.NewStore(dir), Logger: discardLogger(t)}
 	rep := r.Run(context.Background(), Options{})
-	var out strings.Builder
-	rep.Render(&out)
-	if !strings.Contains(out.String(), "DNS-01 is inactive") || !strings.Contains(out.String(), "herald/hetzner_token") {
-		t.Fatalf("missing DNS warning: %s", out.String())
+	if !strings.Contains(rep.DNSWarning, "DNS-01 is inactive") || !strings.Contains(rep.DNSWarning, "herald/hetzner_token") {
+		t.Fatalf("missing DNS warning: %q", rep.DNSWarning)
 	}
-	if rep.Failed() {
-		t.Fatal("missing DNS token blocked deployment")
+	if rc := rep.Receipt(""); rc.Outcome != OutcomeSuccess {
+		t.Fatalf("missing DNS token failed the sync: %+v", rc)
 	}
 }
 
@@ -479,69 +367,5 @@ func TestEnsureCaddy_NotNeededWithoutDomains(t *testing.T) {
 	}
 	if _, err := os.Stat(called); err == nil {
 		t.Error("docker ran although no proxy is needed")
-	}
-}
-
-// A repo stack pinned to a tag is released by a server-repo commit that changes
-// the pin. auto_deploy decides whether that deploys it, as for every stack.
-func TestSurveyStacksRepoStackRedeploysOnNewTag(t *testing.T) {
-	for _, tc := range []struct {
-		name       string
-		autoDeploy bool
-		wantAction string
-	}{
-		{"auto_deploy", true, "deploy queued"},
-		{"manual", false, "needs deploy"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			cfg, _, name := autoDeployConfig(t, false)
-			stack := config.Stack{Repo: "acme/app", Tag: "v1", AutoDeploy: tc.autoDeploy}
-			stamp := filepath.Join(deployer.StackInstance(cfg, name).Dir, "deployed_config")
-			if err := os.WriteFile(stamp, []byte(stack.Hash()), 0644); err != nil {
-				t.Fatal(err)
-			}
-			survey := func() StackReport {
-				cfg.Stacks[name] = stack
-				rep := &Report{}
-				newTestRunner(t, cfg, &fakeDeployer{}).surveyStacks(t.Context(), cfg, Options{RedeployChanged: true}, true, rep)
-				return rep.Stacks[0]
-			}
-
-			if got := survey().Action; got != "none" {
-				t.Errorf("unchanged pin: Action = %q, want none", got)
-			}
-			stack.Tag = "v2"
-			if got := survey().Action; got != tc.wantAction {
-				t.Errorf("new pin: Action = %q, want %q", got, tc.wantAction)
-			}
-		})
-	}
-}
-
-// A native stack lives in config.yml alone: a new release pin is config
-// drift, and an auto_deploy native stack redeploys on it; without drift it
-// stays as it is.
-func TestSurveyStacksNativeRedeploysOnNewPin(t *testing.T) {
-	for _, drifted := range []bool{true, false} {
-		cfg, _, name := autoDeployConfig(t, drifted)
-		stack := config.Stack{Runtime: config.RuntimeNative, AutoDeploy: true,
-			Native: &config.NativeConfig{URL: "https://example.com/x", SHA256: strings.Repeat("a", 64)}}
-		cfg.Stacks[name] = stack
-		if !drifted {
-			inst := deployer.StackInstance(cfg, name)
-			if err := os.WriteFile(filepath.Join(inst.Dir, "deployed_config"), []byte(stack.Hash()), 0644); err != nil {
-				t.Fatal(err)
-			}
-		}
-		fd := &fakeDeployer{}
-		r := &Runner{DataDir: t.TempDir(), Logger: discardLogger(t), Secrets: secrets.NewStore(t.TempDir()), Deployer: fd}
-		rep := &Report{}
-		r.surveyStacks(context.Background(), cfg, Options{RedeployChanged: true, BlockOnDeploys: true}, true, rep)
-		if got := len(fd.deployCalls); got != map[bool]int{true: 1, false: 0}[drifted] {
-			t.Errorf("drifted=%v: deploys = %d", drifted, got)
-		}
-		if rep.Stacks[0].Source != "native" {
-			t.Errorf("source = %q, want native", rep.Stacks[0].Source)
-		}
 	}
 }

@@ -58,13 +58,12 @@ func (t *ttyUI) StreamWriter() io.Writer {
 	return t.stream
 }
 
-func (t *ttyUI) Done(name string, err error, dur time.Duration) {
-	d := fmtDuration(dur)
-	if err != nil {
-		fmt.Fprintf(t.w, "\n%s✗ %s failed%s %s(%s)%s\n", red, name, reset, dim, d, reset)
-	} else {
-		fmt.Fprintf(t.w, "\n%s✓ %s complete%s %s(%s)%s\n", green, name, reset, dim, d, reset)
+func (t *ttyUI) Done(summary string, ok bool, dur time.Duration) {
+	color, glyph := green, "✓"
+	if !ok {
+		color, glyph = red, "✗"
 	}
+	fmt.Fprintf(t.w, "\n%s%s %s%s %s(%s)%s\n", color, glyph, summary, reset, dim, fmtDuration(dur), reset)
 }
 
 func fmtDuration(d time.Duration) string {

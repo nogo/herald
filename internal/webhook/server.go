@@ -134,7 +134,7 @@ type Server struct {
 	IaCRepo   string              // GitHub full name of the server IaC repo, e.g. "nogo/srv2"
 	OnIaCPush func()              // called when a push to IaCRepo is received; may be nil
 
-	// OnSync runs a maintenance pass for POST /sync and returns the reply's
+	// OnSync runs a sync for POST /sync and returns the reply's
 	// JSON body: what became of the push. Nil refuses the route.
 	OnSync func() any
 
@@ -167,7 +167,7 @@ func (s *Server) Handler() http.Handler {
 }
 
 // ControlHandler serves the operator's control routes: POST /sync, which the
-// bare repo's post-receive hook calls through `herald signal`. Serve it only on
+// bare repo's post-receive hook calls through `herald sync`. Serve it only on
 // the control socket (ListenControl), never on the public listener: the socket's
 // file mode is the whole access check, so nothing here inspects the caller.
 func (s *Server) ControlHandler() http.Handler {
@@ -176,8 +176,8 @@ func (s *Server) ControlHandler() http.Handler {
 	return mux
 }
 
-// handleSync answers once the pass has ended, deploys included, so `git push` can
-// show their result. The pass outlives the request: a pusher who gives up
+// handleSync answers once the sync has ended, deploys included, so `git push` can
+// show their result. The sync outlives the request: a pusher who gives up
 // waiting does not stop a deploy halfway.
 func (s *Server) handleSync(w http.ResponseWriter, r *http.Request) {
 	if s.OnSync == nil {
@@ -308,20 +308,20 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request, failedSig
 		}
 	}
 
-	// Check for IaC repo push (stacks auto-deploy).
+	// Check for server push (stacks auto-deploy).
 	iacPush := s.IaCRepo != "" && strings.EqualFold(repo, s.IaCRepo) && s.OnIaCPush != nil
 	if iacPush {
 		slog.Info("webhook",
 			"event", eventType,
 			"repo", repo,
-			"result", "accepted: IaC repo push",
+			"result", "accepted: server push",
 		)
 		s.dispatch(s.OnIaCPush)
 	}
 
 	if len(matchedNames) == 0 {
 		if iacPush {
-			writeJSON(w, http.StatusOK, map[string]string{"message": "accepted: IaC repo push"})
+			writeJSON(w, http.StatusOK, map[string]string{"message": "accepted: server push"})
 			return
 		}
 		slog.Info("webhook",

@@ -26,7 +26,7 @@ func writeTempConfig(t *testing.T, yaml string) string {
 func TestLoad_Valid(t *testing.T) {
 	t.Setenv("GITHUB_TOKEN", "ghp_test123")
 
-	cfg, err := config.Load("testdata/valid.yml")
+	cfg, err := loadAll("testdata/valid.yml")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -78,7 +78,7 @@ stacks:
     repo: owner/repo
     domain: myapp.example.com
 `)
-	cfg, err := config.Load(tmp)
+	cfg, err := loadAll(tmp)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -106,7 +106,7 @@ stacks:
     auto_deploy: true
     update: stacks/myservice/update.sh
 `)
-	cfg, err := config.Load(tmp)
+	cfg, err := loadAll(tmp)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -138,7 +138,7 @@ server:
   acme_email: ops@example.com
   services_dir: /opt
 `)
-	cfg, err := config.Load(tmp)
+	cfg, err := loadAll(tmp)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -157,7 +157,7 @@ server:
   deploy_domain: deploy.example.com
   services_dir: /opt
 `)
-	_, err := config.Load(tmp)
+	_, err := loadAll(tmp)
 	if err == nil {
 		t.Fatal("expected an error when acme_email is missing")
 	}
@@ -173,7 +173,7 @@ server:
   acme_email: ops@example.com
   services_dir: /opt
 `)
-	_, err := config.Load(tmp)
+	_, err := loadAll(tmp)
 	if err == nil {
 		t.Fatal("expected error, got nil")
 	}
@@ -181,7 +181,7 @@ server:
 }
 
 func TestLoad_MissingDomain(t *testing.T) {
-	_, err := config.Load("testdata/invalid_missing_domain.yml")
+	_, err := loadAll("testdata/invalid_missing_domain.yml")
 	if err == nil {
 		t.Fatal("expected error, got nil")
 	}
@@ -190,7 +190,7 @@ func TestLoad_MissingDomain(t *testing.T) {
 }
 
 func TestLoad_DuplicateDomain(t *testing.T) {
-	_, err := config.Load("testdata/invalid_duplicate_domain.yml")
+	_, err := loadAll("testdata/invalid_duplicate_domain.yml")
 	if err == nil {
 		t.Fatal("expected error, got nil")
 	}
@@ -209,7 +209,7 @@ stacks:
     path: ../../etc/secrets
     domain: myapp.example.com
 `)
-	_, err := config.Load(tmp)
+	_, err := loadAll(tmp)
 	if err == nil {
 		t.Fatal("expected error for path with .. traversal")
 	}
@@ -228,7 +228,7 @@ stacks:
     path: stacks/x
     domain: myapp.example.com
 `)
-	_, err := config.Load(tmp)
+	_, err := loadAll(tmp)
 	if err == nil {
 		t.Fatal("expected error for invalid stack name")
 	}
@@ -246,7 +246,7 @@ stacks:
   myapp:
     domain: myapp.example.com
 `)
-	_, err := config.Load(tmp)
+	_, err := loadAll(tmp)
 	if err == nil {
 		t.Fatal("expected error for stack with no repo or path")
 	}
@@ -266,7 +266,7 @@ stacks:
     path: stacks/myapp
     domain: myapp.example.com
 `)
-	_, err := config.Load(tmp)
+	_, err := loadAll(tmp)
 	if err == nil {
 		t.Fatal("expected error for stack with both repo and path")
 	}
@@ -290,7 +290,7 @@ stacks:
         type: invalid-type
         target: MY_SECRET
 `)
-	_, err := config.Load(tmp)
+	_, err := loadAll(tmp)
 	if err == nil {
 		t.Fatal("expected error, got nil")
 	}
@@ -319,7 +319,7 @@ stacks:
       enabled: true
       domain: "*.preview.example.com"
 `)
-	if _, err := config.Load(tmp); err != nil {
+	if _, err := loadAll(tmp); err != nil {
 		t.Fatalf("a leftover preview: key stopped the config from loading: %v", err)
 	}
 	if !strings.Contains(logs.String(), "preview") || !strings.Contains(logs.String(), "stack=myapp") {
@@ -340,7 +340,7 @@ stacks:
     domain: svc.example.com
     branch: main
 `)
-	_, err := config.Load(tmp)
+	_, err := loadAll(tmp)
 	if err == nil {
 		t.Fatal("expected error for path stack with branch")
 	}
@@ -360,7 +360,7 @@ stacks:
     domain: svc.example.com
     tag: v1.0.0
 `)
-	_, err := config.Load(tmp)
+	_, err := loadAll(tmp)
 	if err == nil {
 		t.Fatal("expected error for path stack with tag")
 	}
@@ -380,7 +380,7 @@ stacks:
     domain: svc.example.com
     compose: compose.yml
 `)
-	_, err := config.Load(tmp)
+	_, err := loadAll(tmp)
 	if err == nil {
 		t.Fatal("expected error for path stack with compose")
 	}
@@ -401,7 +401,7 @@ stacks:
     tag: v1.0.0
     domain: myapp.example.com
 `)
-	_, err := config.Load(tmp)
+	_, err := loadAll(tmp)
 	if err == nil {
 		t.Fatal("expected error for tag+branch set")
 	}
@@ -422,7 +422,7 @@ stacks:
     tag_pattern: "v*"
     domain: myapp.example.com
 `)
-	_, err := config.Load(tmp)
+	_, err := loadAll(tmp)
 	if err == nil {
 		t.Fatal("expected error for tag_pattern with tag")
 	}
@@ -447,7 +447,7 @@ stacks:
         target: MY_SECRET
         generate: invalid-algo
 `)
-	_, err := config.Load(tmp)
+	_, err := loadAll(tmp)
 	if err == nil {
 		t.Fatal("expected error for invalid generate value")
 	}
@@ -457,7 +457,7 @@ stacks:
 func TestLoad_GithubTokenEnvVar(t *testing.T) {
 	t.Setenv("GITHUB_TOKEN", "ghp_test123")
 
-	cfg, err := config.Load("testdata/valid.yml")
+	cfg, err := loadAll("testdata/valid.yml")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -469,7 +469,7 @@ func TestLoad_GithubTokenEnvVar(t *testing.T) {
 func TestLoad_GithubTokenUnsetWarning(t *testing.T) {
 	t.Setenv("GITHUB_TOKEN", "")
 
-	cfg, err := config.Load("testdata/valid.yml")
+	cfg, err := loadAll("testdata/valid.yml")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -479,7 +479,7 @@ func TestLoad_GithubTokenUnsetWarning(t *testing.T) {
 }
 
 func TestLoad_FileNotFound(t *testing.T) {
-	_, err := config.Load("testdata/nonexistent.yml")
+	_, err := loadAll("testdata/nonexistent.yml")
 	if err == nil {
 		t.Fatal("expected error, got nil")
 	}
@@ -508,7 +508,7 @@ stacks:
             EXTRA: value
     env_file: .env.prod
 `)
-	cfg, err := config.Load(tmp)
+	cfg, err := loadAll(tmp)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -543,7 +543,7 @@ stacks:
     tag: v1.2.3
     domain: myapp.example.com
 `)
-	cfg, err := config.Load(tmp)
+	cfg, err := loadAll(tmp)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -580,7 +580,7 @@ stacks:
         type: docker-secret
         target: tls_cert
 `)
-	cfg, err := config.Load(tmp)
+	cfg, err := loadAll(tmp)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -616,7 +616,7 @@ server:
   services_dir: /opt/deploy
 stacks: {}
 `)
-	cfg, err := config.Load(tmp)
+	cfg, err := loadAll(tmp)
 	if err != nil {
 		t.Fatalf("empty stacks should be valid: %v", err)
 	}
@@ -640,7 +640,7 @@ stacks:
     path: stacks/my_service
     domain: my-service.example.com
 `)
-	cfg, err := config.Load(tmp)
+	cfg, err := loadAll(tmp)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -845,7 +845,7 @@ stacks:
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			tmp := writeTempConfig(t, tc.yaml)
-			_, err := config.Load(tmp)
+			_, err := loadAll(tmp)
 			if err == nil {
 				t.Fatalf("expected error containing %q, got nil", tc.wantErr)
 			}
@@ -877,7 +877,7 @@ func TestLoadTLS(t *testing.T) {
 		{"  tls:\n    dns: hetzner\n    propagation_delay: -5s\n", "server.tls.propagation_delay"},
 	} {
 		t.Run(tc.tls, func(t *testing.T) {
-			_, err := config.Load(writeTempConfig(t, "server:\n  name: test\n  deploy_domain: deploy.example.com\n  services_dir: /srv\n  acme_email: ops@example.com\n"+tc.tls))
+			_, err := loadAll(writeTempConfig(t, "server:\n  name: test\n  deploy_domain: deploy.example.com\n  services_dir: /srv\n  acme_email: ops@example.com\n"+tc.tls))
 			if tc.want == "" {
 				if err != nil {
 					t.Fatal(err)
@@ -896,7 +896,7 @@ server:
   services_dir: /opt/deploy
   acme_email: ops@example.com
 `)
-	if _, err := config.Load(path); err != nil {
+	if _, err := loadAll(path); err != nil {
 		t.Fatalf("config without deploy_domain and github_token should validate: %v", err)
 	}
 }
@@ -951,12 +951,12 @@ stacks:
 		{"invalid upstream", "routes:\n  sidenote:\n    domain: note.example.com\n    upstream: friday:7300\n", `route "sidenote"`},
 		{"bad port", "routes:\n  sidenote:\n    domain: note.example.com\n    upstream: 192.168.42.12:99999\n", `route "sidenote"`},
 		{"host upstream", "routes:\n  sidenote:\n    domain: note.example.com\n    upstream: host:7300\n", `route "sidenote"`},
-		{"domain of a stack", "routes:\n  sidenote:\n    domain: app.example.com\n    upstream: 192.168.42.12:7300\n", `route "sidenote": domain "app.example.com" already used by stack:app`},
-		{"domain of a route", "routes:\n  a:\n    domain: x.example.com\n    upstream: 192.168.42.12:1\n  b:\n    domain: x.example.com\n    upstream: 192.168.42.12:2\n", `route "b": domain "x.example.com" already used by route:a`},
+		{"domain of a stack", "routes:\n  sidenote:\n    domain: app.example.com\n    upstream: 192.168.42.12:7300\n", `route "sidenote": domain "app.example.com" already used by stack "app"`},
+		{"domain of a route", "routes:\n  a:\n    domain: x.example.com\n    upstream: 192.168.42.12:1\n  b:\n    domain: x.example.com\n    upstream: 192.168.42.12:2\n", `route "b": domain "x.example.com" already used by route "a"`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			cfg, err := config.Load(writeTempConfig(t, head+tt.routes))
+			cfg, err := loadAll(writeTempConfig(t, head+tt.routes))
 			if tt.wantErr == "" {
 				if err != nil {
 					t.Fatal(err)
@@ -1011,7 +1011,7 @@ stacks:
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := config.Load(writeTempConfig(t, head+tt.stack))
+			_, err := loadAll(writeTempConfig(t, head+tt.stack))
 			if tt.wantErr == "" {
 				if err != nil {
 					t.Fatalf("Load: %v", err)
@@ -1027,7 +1027,7 @@ stacks:
 }
 
 func TestLoad_QuadletDomainStaysUnique(t *testing.T) {
-	_, err := config.Load(writeTempConfig(t, `
+	_, err := loadAll(writeTempConfig(t, `
 server:
   name: test
   acme_email: ops@example.com
@@ -1045,7 +1045,7 @@ stacks:
 	if err == nil {
 		t.Fatal("Load succeeded, want duplicate domain error")
 	}
-	assertContains(t, err.Error(), "already used by stack:mail")
+	assertContains(t, err.Error(), "already used by stack \"mail\"")
 }
 
 // NeedsProxy is true for anything Caddy serves, and false for a server whose
@@ -1097,7 +1097,7 @@ func TestLoad_ServerProxy(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := config.Load(writeTempConfig(t, tt.yaml))
+			_, err := loadAll(writeTempConfig(t, tt.yaml))
 			if tt.wantErr == "" {
 				if err != nil {
 					t.Fatalf("Load: %v", err)
@@ -1140,13 +1140,13 @@ func TestLoad_ReservedStackNames(t *testing.T) {
 	for _, name := range []string{"caddy", "herald", "herald-caddy"} {
 		t.Run(name, func(t *testing.T) {
 			yaml := head + "  " + name + ":\n    path: stacks/x\n    runtime: quadlet\n"
-			_, err := config.Load(writeTempConfig(t, yaml))
+			_, err := loadAll(writeTempConfig(t, yaml))
 			if err == nil || !strings.Contains(err.Error(), "name is reserved") {
 				t.Fatalf("Load error = %v, want a reserved-name refusal", err)
 			}
 		})
 	}
-	if _, err := config.Load(writeTempConfig(t, head+"  heraldry:\n    path: stacks/x\n    runtime: quadlet\n")); err != nil {
+	if _, err := loadAll(writeTempConfig(t, head+"  heraldry:\n    path: stacks/x\n    runtime: quadlet\n")); err != nil {
 		t.Errorf("a name merely starting with herald was refused: %v", err)
 	}
 }

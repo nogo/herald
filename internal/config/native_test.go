@@ -3,8 +3,6 @@ package config_test
 import (
 	"strings"
 	"testing"
-
-	"github.com/nogo/herald/internal/config"
 )
 
 func TestLoad_NativeStack(t *testing.T) {
@@ -47,7 +45,7 @@ stacks:
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := config.Load(writeTempConfig(t, head+tt.stack))
+			_, err := loadAll(writeTempConfig(t, head+tt.stack))
 			if tt.wantErr == "" {
 				if err != nil {
 					t.Fatalf("Load: %v", err)
@@ -63,7 +61,7 @@ stacks:
 }
 
 func TestLoad_NativeBlockNeedsNativeRuntime(t *testing.T) {
-	_, err := config.Load(writeTempConfig(t, `
+	_, err := loadAll(writeTempConfig(t, `
 server:
   name: test
   acme_email: ops@example.com
@@ -81,7 +79,7 @@ stacks:
 }
 
 func TestLoad_HelperNameReserved(t *testing.T) {
-	_, err := config.Load(writeTempConfig(t, `
+	_, err := loadAll(writeTempConfig(t, `
 server:
   name: test
   acme_email: ops@example.com
@@ -115,7 +113,7 @@ stacks:
 		{"compose", "  wiki:\n    path: stacks/wiki\n    domain: w.example.com\n    limits: {memory: 1G}\n", "compose file sets its own"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := config.Load(writeTempConfig(t, head+tt.stack))
+			_, err := loadAll(writeTempConfig(t, head+tt.stack))
 			if tt.wantErr == "" {
 				if err != nil {
 					t.Fatal(err)

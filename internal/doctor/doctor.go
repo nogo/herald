@@ -1,13 +1,9 @@
-// Package doctor runs Herald's operator-facing diagnosis. It answers one question
-// — "why is this server not deploying itself correctly?" — with actionable output
-// grouped by category, plus the operational inventory that the public status page
-// must not expose.
+// Package doctor runs the checks behind `herald status`: what is wrong on this
+// server, and the command that fixes it.
 //
-// Unlike the maintenance pass, doctor gathers everything live (including live
-// GitHub token/webhook verification). It is run rarely and deliberately, so the
-// cost of live checks is acceptable; it does not lean on last-sync.json for
-// freshness. It is read-only: it never pulls, deploys, creates the Caddy network,
-// or generates secrets.
+// It gathers everything live, GitHub's token and webhooks included. It is
+// read-only: it never pulls, deploys, creates the Caddy network, or generates
+// secrets.
 package doctor
 
 import (
@@ -23,6 +19,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	bootstrap "github.com/nogo/herald/internal/init"
@@ -32,14 +29,13 @@ import (
 	"github.com/nogo/herald/internal/deployer"
 	githelper "github.com/nogo/herald/internal/git"
 	"github.com/nogo/herald/internal/github"
-	"github.com/nogo/herald/internal/helper"
 	"github.com/nogo/herald/internal/maintenance"
 	"github.com/nogo/herald/internal/secrets"
 	"github.com/nogo/herald/internal/status"
 	"github.com/nogo/herald/internal/systemd"
 )
 
-// Check categories, in display order.
+// Check categories.
 const (
 	catSystem   = "System"
 	catRepo     = "Repo & config"
@@ -50,7 +46,8 @@ const (
 	catRoutes   = "Routes"
 )
 
-var categoryOrder = []string{catSystem, catRepo, catGitHub, catWebhooks, catCaddy, catRoutes, catStacks}
+// categoryOrder is the display order: a stack that failed comes first.
+var categoryOrder = []string{catStacks, catRepo, catRoutes, catCaddy, catSystem, catGitHub, catWebhooks}
 
 // Severity orders checks from healthy to broken.
 type Severity int
@@ -61,14 +58,19 @@ const (
 	SeverityWarning                   // suspicious but not necessarily wrong
 )
 
+// MarshalText names the severity in JSON.
+func (s Severity) MarshalText() ([]byte, error) {
+	return []byte([]string{"ok", "attention", "warning"}[s]), nil
+}
+
 // Check is a single diagnosis result. Label is a short name used both in the
 // grouped healthy view and the problem list; Detail/Fix appear only for problems.
 type Check struct {
-	Category string
-	Label    string
-	Severity Severity
-	Detail   string
-	Fix      string
+	Category string   `json:"category"`
+	Label    string   `json:"label"`
+	Severity Severity `json:"severity"`
+	Detail   string   `json:"detail,omitempty"`
+	Fix      string   `json:"fix,omitempty"`
 }
 
 // StackInventory is the operational record for one stack (admin-only data).
@@ -76,7 +78,7 @@ type StackInventory struct {
 	Name       string
 	Source     string // "owner/repo@ref" or "path:<dir>"
 	Domain     string
-	DeployRef  string   // raw deployed_ref stamp, or "" if never deployed
+	DeployRef  string   // the last version that worked, or ""
 	Secrets    []string // "key → type:target" (names only, never values)
 	AutoDeploy bool
 	Update     string
@@ -90,12 +92,10 @@ type WebhookInventory struct {
 
 // Diagnosis is the full doctor result: checks plus operational inventory.
 type Diagnosis struct {
-	Server    string
-	StatusURL string // public status page URL, or "" if no deploy domain
-	Checks    []Check
-	Stacks    []StackInventory
-	Webhooks  []WebhookInventory
-	LastPass  *maintenance.Report
+	Checks   []Check
+	Stacks   []StackInventory
+	Webhooks []WebhookInventory
+	LastSync *maintenance.Report
 }
 
 // Deps are the inputs doctor needs. Config may be nil when the config failed to
@@ -115,9 +115,7 @@ type Deps struct {
 // each check records its own outcome so one failure does not abort the rest.
 func Run(ctx context.Context, d Deps) *Diagnosis {
 	di := &Diagnosis{}
-	if d.Config != nil {
-		di.Server = d.Config.Server.Name
-	}
+	di.LastSync, _ = maintenance.LoadReport(d.DataDir)
 
 	di.checkEnvironment(ctx, d)
 	di.checkConfigAndRepo(ctx, d)
@@ -130,7 +128,6 @@ func Run(ctx context.Context, d Deps) *Diagnosis {
 	di.checkOrphans(ctx, d)
 
 	di.buildInventory(d)
-	di.LastPass, _ = maintenance.LoadReport(d.DataDir)
 	return di
 }
 
@@ -232,6 +229,10 @@ func (di *Diagnosis) checkConfigAndRepo(ctx context.Context, d Deps) {
 			"check network and credentials for the server repo")
 	} else {
 		di.pass(catRepo, "server repo")
+	}
+	if last := di.LastSync; last != nil && last.IaC.Error != "" {
+		di.fail(catRepo, "server repo: the last pull failed, nothing was deployed", last.IaC.Error,
+			"repair the clone at "+repoDir+", then: sudo -iu herald herald sync")
 	}
 
 	if d.ConfigErr != nil {
@@ -371,15 +372,15 @@ func (di *Diagnosis) checkCaddy(ctx context.Context, d Deps) {
 	}
 }
 
-// deployedStackCount counts stacks with a deploy directory, i.e. stacks that
-// should already have a certificate.
+// deployedStackCount counts the stacks that were deployed and so should already
+// have a certificate.
 func deployedStackCount(d Deps) int {
 	if d.Config == nil {
 		return 0
 	}
 	n := 0
 	for name := range d.Config.Stacks {
-		if deployer.StackInstance(d.Config, name).Exists() {
+		if rec, err := deployer.StackInstance(d.Config, name).Record(); err == nil && rec.Deployed != nil {
 			n++
 		}
 	}
@@ -473,6 +474,9 @@ func (di *Diagnosis) checkRoutes(ctx context.Context, d Deps) {
 	if d.Config == nil {
 		return
 	}
+	for _, name := range slices.Sorted(maps.Keys(d.Config.InvalidRoutes)) {
+		di.fail(catRoutes, name+": blocked", d.Config.InvalidRoutes[name].Error(), "fix the route in config.yml and push")
+	}
 	dialer := net.Dialer{Timeout: routeDialTimeout}
 	for _, name := range slices.Sorted(maps.Keys(d.Config.Routes)) {
 		route := d.Config.Routes[name]
@@ -493,55 +497,123 @@ func (di *Diagnosis) checkStacks(ctx context.Context, d Deps) {
 		return
 	}
 	di.checkLinger(ctx, d.Config)
+	for _, name := range slices.Sorted(maps.Keys(d.Config.InvalidStacks)) {
+		di.fail(catStacks, name+": blocked", d.Config.InvalidStacks[name].Error(), "fix its entry in config.yml and push")
+	}
+	heads := remoteHeads(ctx, d)
 	for _, name := range slices.Sorted(maps.Keys(d.Config.Stacks)) {
-		stack := d.Config.Stacks[name]
+		di.checkStack(ctx, d, name, heads[name])
+	}
+}
 
-		// Required secrets — checked even when undeployed, so a stack blocked on
-		// secrets surfaces its fix before first deploy.
-		if missing, err := d.Secrets.MissingRequired(stack.Secrets); err != nil {
-			di.warn(catStacks, name+": secrets", "could not check: "+err.Error(), "")
-		} else if len(missing) > 0 {
-			di.fail(catStacks, name+": missing required secret",
-				strings.Join(missing, ", "), "herald secret set "+missing[0])
+// checkStack reports one stack: first how its last deploy ended, then whether it
+// waits for a person, then what the runtime says.
+func (di *Diagnosis) checkStack(ctx context.Context, d Deps, name, remoteHead string) {
+	stack, inst := d.Config.Stacks[name], deployer.StackInstance(d.Config, name)
+	deploy := deployer.DeployCommand(name)
+	rec, err := inst.Record()
+	if err != nil {
+		di.fail(catStacks, name+": record not readable", err.Error(), "")
+		return
+	}
+	if rec.Stopped() {
+		di.pass(catStacks, name+" (stopped with herald down)")
+		return
+	}
+
+	if missing, err := d.Secrets.MissingRequired(stack.Secrets); err != nil {
+		di.warn(catStacks, name+": secrets", "could not check: "+err.Error(), "")
+	} else if len(missing) > 0 {
+		di.fail(catStacks, name+": missing required secret",
+			strings.Join(missing, ", "), "sudo herald secret set "+missing[0])
+	}
+	if inst.Deploying() {
+		di.pass(catStacks, name+" (deploying)")
+		return
+	}
+
+	_, invalid := d.Config.InvalidStacks[name]
+	// An error counts as changed, which is what the next sync makes of it.
+	compared, _ := deployer.Compare(ctx, config.DataDir(d.DataDir).Repo(), stack, rec)
+	switch last := rec.Attempt; {
+	case last != nil && last.Ended.IsZero():
+		di.fail(catStacks, name+": failed at "+last.Step, "Herald stopped during this step", deploy)
+	case rec.Pending(stack, compared):
+		label := name + ": " + string(last.Outcome)
+		if last.Step != "" {
+			label += " at " + last.Step
 		}
+		di.fail(catStacks, label, fmt.Sprintf("%s, %s: %s", last.Trigger, last.Ended.Local().Format("2006-01-02 15:04"), last.Message), deploy)
+	case invalid: // reported above; the entry here is the one it runs with
+	default:
+		di.checkUpToDate(d, name, rec, compared, remoteHead)
+	}
+	if rec.Deployed != nil || rec.Attempt != nil {
+		di.checkState(ctx, stack, inst, name)
+	}
+}
 
-		inst := deployer.StackInstance(d.Config, name)
-		if !inst.Exists() {
-			di.fail(catStacks, name+": not deployed",
-				"no deploy directory — first deploy is manual", "herald deploy "+name)
+// checkUpToDate reports a stack that waits for a person, and one whose push never
+// arrived: GitHub does not repeat a webhook that found no daemon.
+func (di *Diagnosis) checkUpToDate(d Deps, name string, rec *deployer.Record, compared deployer.Comparison, remoteHead string) {
+	stack, deploy := d.Config.Stacks[name], deployer.DeployCommand(name)
+	switch {
+	case compared == deployer.New:
+		di.fail(catStacks, name+": needs deploy", "a first deploy is manual", deploy)
+		return
+	case compared == deployer.Changed && stack.AutoDeploy:
+		di.fail(catStacks, name+": needs deploy", "it changed since its last deploy, and no sync has deployed it yet", "sudo -iu herald herald sync")
+		return
+	case compared == deployer.Changed:
+		di.fail(catStacks, name+": needs deploy", "it changed since its last deploy, and auto_deploy is off", deploy)
+		return
+	}
+	_, commit, ok := strings.Cut(rec.Deployed.Version, "@")
+	if ok && commit != "" && remoteHead != "" && !strings.HasPrefix(remoteHead, commit) {
+		di.fail(catStacks, name+": behind "+stack.Branch,
+			fmt.Sprintf("GitHub has %.7s, deployed is %s; the push did not arrive here", remoteHead, commit), deploy)
+	}
+}
+
+// remoteHeads asks GitHub for the head of each branch that a stack follows. A
+// stack with a tag or a tag_pattern does not deploy its branch, so its head says
+// nothing. Best-effort: checkGitHub reports a GitHub that does not answer.
+func remoteHeads(ctx context.Context, d Deps) map[string]string {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	heads := map[string]string{}
+	var mu sync.Mutex // guards heads
+	var wg sync.WaitGroup
+	for name, stack := range d.Config.Stacks {
+		if stack.Repo == "" || stack.Branch == "" || stack.TagPattern != "" {
 			continue
 		}
-		// config.yml edited since the last deploy. A domain change is the case that
-		// matters: the container keeps its old caddy label until it is redeployed,
-		// so the new domain never gets a certificate.
-		if inst.ConfigDrifted(stack) {
-			di.fail(catStacks, name+": config drift",
-				"config.yml changed this stack since its last deploy", "herald deploy "+name)
-		}
+		wg.Go(func() {
+			head, err := githelper.RemoteHead(ctx, d.Token, githelper.RepoURL(stack.Repo), stack.Branch)
+			if err != nil {
+				d.Logger.Warn("could not read the branch from GitHub", "stack", name, "error", err)
+				return
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			heads[name] = head
+		})
+	}
+	wg.Wait()
+	return heads
+}
 
-		inspect, what := "docker compose -p "+inst.Project+" ps", "containers"
-		switch {
-		case stack.IsQuadlet():
-			what = "services"
-			services, _ := deployer.QuadletServices(name)
-			inspect = "systemctl status " + strings.Join(services, " ")
-		case stack.IsNative():
-			what = "services"
-			inspect = "systemctl status " + helper.NativeService(name) + "; journalctl -u " + helper.NativeService(name)
-		}
-		switch up, total, state, _ := status.StackState(ctx, stack, inst, name); state {
-		case "running":
-			di.pass(catStacks, name)
-		case "degraded":
-			di.warn(catStacks, name+": degraded",
-				fmt.Sprintf("%d of %d %s running", up, total, what), inspect)
-		case "stopped":
-			di.warn(catStacks, name+": stopped",
-				"deploy directory exists but no "+what+" are running", inspect)
-		default:
-			di.warn(catStacks, name+": state unknown",
-				"could not read the stack's "+what, inspect)
-		}
+func (di *Diagnosis) checkState(ctx context.Context, stack config.Stack, inst deployer.Instance, name string) {
+	inspect := deployer.InspectCommand(stack, name)
+	switch up, total, state, _ := status.StackState(ctx, stack, inst, name); state {
+	case "running":
+		di.pass(catStacks, name)
+	case "degraded":
+		di.fail(catStacks, name+": degraded", fmt.Sprintf("%d of %d running", up, total), inspect)
+	case "stopped":
+		di.fail(catStacks, name+": stopped", "it was deployed and nothing of it runs", inspect)
+	default:
+		di.warn(catStacks, name+": state unknown", "could not ask its runtime", inspect)
 	}
 }
 
@@ -570,10 +642,9 @@ func (di *Diagnosis) checkOrphans(ctx context.Context, d Deps) {
 	if d.Config == nil {
 		return
 	}
-	for _, project := range maintenance.DetectOrphans(ctx, d.Config) {
-		name, _ := deployer.StackNameOf(project)
-		di.warn(catStacks, project+": orphan", "running but not present in config",
-			"inspect: docker compose -p "+project+" ps  ·  remove: herald down "+name)
+	for _, o := range deployer.Orphans(ctx, d.Config) {
+		di.warn(catStacks, o.Name+": orphan", "on this server as a "+o.Runtime+" stack, but not in config.yml",
+			"remove it: sudo -iu herald herald down "+o.Name)
 	}
 }
 
@@ -597,7 +668,9 @@ func (di *Diagnosis) buildInventory(d Deps) {
 			inv.AutoDeploy = stack.AutoDeploy
 			inv.Update = stack.UpdateScript
 		}
-		inv.DeployRef = deployer.StackInstance(d.Config, name).DeployedRef()
+		if rec, err := deployer.StackInstance(d.Config, name).Record(); err == nil && rec.Deployed != nil {
+			inv.DeployRef = rec.Deployed.Version
+		}
 		for _, s := range stack.Secrets {
 			inv.Secrets = append(inv.Secrets, s.Key+" → "+s.Type+":"+s.Target)
 		}

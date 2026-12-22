@@ -259,53 +259,6 @@ func TestWriteDockerSecrets(t *testing.T) {
 	})
 }
 
-func TestConfigDrifted(t *testing.T) {
-	stack := config.Stack{
-		Repo:   "acme/app",
-		Branch: "main",
-		Domain: "app.example.com",
-	}
-
-	dir := t.TempDir()
-
-	// No stamp at all: a stack deployed before Herald recorded fingerprints must
-	// not be reported as drifted, or an upgrade flags every stack at once.
-	if (Instance{Dir: dir}).ConfigDrifted(stack) {
-		t.Error("ConfigDrifted = true with no stamp, want false")
-	}
-
-	stamp := func(s config.Stack) {
-		t.Helper()
-		if err := os.WriteFile(filepath.Join(dir, "deployed_config"), []byte(s.Hash()), 0644); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	stamp(stack)
-	if (Instance{Dir: dir}).ConfigDrifted(stack) {
-		t.Error("ConfigDrifted = true for an unchanged stack, want false")
-	}
-
-	// The case that silently broke TLS: domain edited, source untouched.
-	moved := stack
-	moved.Domain = "new.example.com"
-	if !(Instance{Dir: dir}).ConfigDrifted(moved) {
-		t.Error("ConfigDrifted = false after a domain change, want true")
-	}
-
-	// Non-routing fields count too — any config.yml edit needs a redeploy to apply.
-	renamed := stack
-	renamed.Branch = "release"
-	if !(Instance{Dir: dir}).ConfigDrifted(renamed) {
-		t.Error("ConfigDrifted = false after a branch change, want true")
-	}
-
-	stamp(moved)
-	if (Instance{Dir: dir}).ConfigDrifted(moved) {
-		t.Error("ConfigDrifted = true right after redeploying the changed stack, want false")
-	}
-}
-
 func TestStackHashStable(t *testing.T) {
 	s := config.Stack{Repo: "acme/app", Domain: "app.example.com", Secrets: []config.SecretRef{
 		{Key: "db/password", Type: "env", Target: "DB_PASSWORD"},

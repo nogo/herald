@@ -20,7 +20,6 @@ import (
 
 	"github.com/nogo/herald/internal/config"
 	"github.com/nogo/herald/internal/helper"
-	"github.com/nogo/herald/internal/ui"
 )
 
 // A native stack is a released binary that runs as the system service
@@ -31,6 +30,7 @@ import (
 // NativeRuntime is the helper's part of a native deploy. *helper.Client
 // implements it.
 type NativeRuntime interface {
+	MayDeploy(ctx context.Context, stack string) error
 	UploadNative(ctx context.Context, stack string, binary io.Reader) (string, error)
 	ApplyNative(ctx context.Context, in helper.NativeApply) error
 	DownNative(ctx context.Context, stack string) error
@@ -54,49 +54,57 @@ func (d *Deployer) nativeRuntime() (NativeRuntime, error) {
 	return d.Native, nil
 }
 
-// upNative is the native runtime's deploy: fetch and verify the release,
-// pick the binary, hand it to the helper with the unit's values.
-func (d *Deployer) upNative(ctx context.Context, u ui.UI, stackName string, stack config.Stack, inst Instance) error {
-	rt, err := d.nativeRuntime()
+// checkNative fetches and verifies the release and finds its binary, while the
+// installed one runs.
+func (r *deployment) checkNative(ctx context.Context) (func(context.Context) error, error) {
+	rt, err := r.d.nativeRuntime()
 	if err != nil {
-		return err
+		return nil, err
 	}
-	n := stack.Native
+	n := r.stack.Native
 	var release string
-	if err := runStep(u, "Download release", func() error {
-		release, err = fetchRelease(ctx, inst.Dir, releaseURL(n), n.SHA256)
-		return err
-	}); err != nil {
-		return err
-	}
-	var sum string
-	if err := runStep(u, "Hand binary to helper", func() error {
-		bin, closeBin, err := openBinary(release, n.Binary)
-		if err != nil {
+	if err := r.step("Download release", func() (err error) {
+		if release, err = fetchRelease(ctx, r.inst.Dir, releaseURL(n), n.SHA256); err != nil {
 			return err
 		}
-		defer closeBin()
-		sum, err = rt.UploadNative(ctx, stackName, bin)
+		_, closeBin, err := openBinary(release, n.Binary)
+		if err == nil {
+			closeBin()
+		}
 		return err
 	}); err != nil {
-		return err
+		return nil, err
 	}
 	allow := append([]string(nil), n.Allow...)
-	if stack.Domain != "" && !d.Config.Load().Server.ProxyIsQuadlet() {
+	if r.stack.Domain != "" && !r.cfg.Server.ProxyIsQuadlet() {
 		// The Docker Caddy reaches the host from its bridge network, which the
 		// service's address filter would otherwise drop.
 		subnet, err := caddySubnet(ctx)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		allow = append(allow, subnet)
 	}
-	return runStep(u, "Apply as "+helper.NativeService(stackName), func() error {
-		return rt.ApplyNative(ctx, helper.NativeApply{
-			Stack: stackName, Binary: sum, Args: n.Args, Env: n.Env,
-			Allow: allow, Interfaces: n.Interfaces, Secrets: stack.Secrets, Limits: stack.Limits,
+	return func(ctx context.Context) error {
+		var sum string
+		if err := r.step("Hand binary to helper", func() error {
+			bin, closeBin, err := openBinary(release, n.Binary)
+			if err != nil {
+				return err
+			}
+			defer closeBin()
+			sum, err = rt.UploadNative(ctx, r.name, bin)
+			return err
+		}); err != nil {
+			return err
+		}
+		return r.step("Apply as "+helper.NativeService(r.name), func() error {
+			return rt.ApplyNative(ctx, helper.NativeApply{
+				Stack: r.name, Binary: sum, Args: n.Args, Env: n.Env,
+				Allow: allow, Interfaces: n.Interfaces, Secrets: r.stack.Secrets, Limits: r.stack.Limits,
+			})
 		})
-	})
+	}, nil
 }
 
 // fetchRelease downloads url into dir as release-<sha256> and checks its
@@ -200,13 +208,4 @@ func caddySubnet(ctx context.Context) (string, error) {
 		}
 	}
 	return "", errors.New("the caddy network has no IPv4 subnet")
-}
-
-// downNative stops the stack's service and removes its unit.
-func (d *Deployer) downNative(ctx context.Context, u ui.UI, stackName string) error {
-	rt, err := d.nativeRuntime()
-	if err != nil {
-		return err
-	}
-	return runStep(u, "Stop service", func() error { return rt.DownNative(ctx, stackName) })
 }

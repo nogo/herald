@@ -28,34 +28,23 @@ stacks:
 
 ## Deploy Pipeline
 
-Every deploy, regardless of source, follows the same stages:
+[deploy.md](deploy.md) defines the terms and the flow. Every trigger builds a `deployer.Request` and every deploy runs through `Deployer.Deploy`, in two phases:
 
-```
-                                         ┌→ secrets → env + override → compose up             (compose)
-resolve source → preflight ──────────────┼→ check + stage → helper: user, firewall, secrets, units, restart   (quadlet)
-(native: none)                           └→ download + verify → helper: binary, credentials, unit, restart  (native)
-```
+| Phase | Compose | Quadlet | Native | An error is |
+|---|---|---|---|---|
+| Check | quick checks, then source, `.env` and override in `next/`, pull, build | quick checks, then Quadlet's dry run; the helper checks the units and pulls | quick checks, then download, SHA-256, find the binary | `blocked` |
+| Deploy | place files, compose up, `update:` hook | link the source; the helper installs secrets and units and restarts | the helper installs binary, credentials and unit and restarts | `failed` |
+| Look | still running 10 seconds later | the same | the same | `failed` |
 
-1. **Resolve source** — Clone/fetch from GitHub (`repo:`) or symlink from IaC repo (`path:`). A native stack has no source tree: its release is the source.
-2. **Preflight** — Verify required secrets exist (names only: the helper answers without values). Fail fast with actionable error.
+A runtime's check returns the function that deploys what it checked, so nothing can be deployed that was not checked. Each step writes the stack's record before it starts.
 
-A compose stack continues in the daemon:
+- **Compose** prepares the new version completely in `<stack>/next/`. A repo stack's commit is fetched in the live clone, which changes no files, and checked out from a copy of its `.git`. Images are pulled and built there under the same project name. The live clone then gets `git reset --hard`. It is never swapped for another directory, because a container keeps the directory it mounted.
+- **Quadlet** (path stacks only) sends the unit contents to the helper twice: once to check them and pull the images, outside the helper's lock, and once to apply them. The helper checks both times. It renders the units with the stack user's uid and gid, no capabilities, no user namespace and the stack's slice, applies the egress firewall and the limits, stores each secret as root's Podman secret `<stack>.<target>`, swaps the root-owned units and restarts the stack. systemd owns the runtime, including ordering on host units.
+- **Native** streams the binary to the helper, which stores it root-owned under its own SHA-256, seals each secret with `systemd-creds` for this machine, and writes and restarts `herald-<stack>.service` (DynamicUser, sandbox, address allow list).
 
-3. **Secrets** — Resolve secret refs from the store. Auto-generate any with `generate:` set. Split into env vars and Docker secret files. The helper hands the daemon these values only when the herald user is in the `docker` group, which is root-equivalent anyway.
-4. **Env + Override** — Merge config file base with resolved secrets into `.env`. Generate `compose.override.yml` with caddy labels, network isolation, secret mounts, and env file references.
-5. **Compose up** — `docker compose up -d --build --remove-orphans`. Herald's job ends here.
+The daemon gets a compose stack's secret values from the helper only when the herald user is in the `docker` group, which is root-equivalent anyway. For the other runtimes it handles names only.
 
-A Quadlet stack (path stacks only) forks after preflight. It writes no `.env` and no override:
-
-3. **Check** — every Quadlet file is a `.container`, `.network` or `.volume` named `<stack>` or `<stack>-*`, every `.container` has an `[Install]` section, Quadlet's own dry run over a staged copy accepts the files, and the helper's unit checks (`helper.CheckQuadlet`) pass. A rejected file fails the deploy before anything changes.
-4. **Apply** — the daemon sends the unit contents, secret references and `allow_private` to the helper. The helper checks the units again and renders them with the stack user's uid and gid, no capabilities, no user namespace and the stack's slice. It creates `herald-<stack>` on first deploy (a system user without home), applies the egress firewall on the stack's bridges, caps the slice, stores each secret as root's Podman secret `<stack>.<target>`, swaps the root-owned units in `/etc/containers/systemd/herald/<stack>/`, stops removed services, reloads systemd and restarts the stack. Herald's job ends here; systemd owns the runtime, including ordering on host units (`Requires=`, `BindsTo=`).
-
-A native stack forks after preflight too:
-
-3. **Download** — the release from `native.url` into the deploy directory, checked against `native.sha256`, reused while the pin stays.
-4. **Apply** — the daemon streams the binary to the helper, which stores it root-owned under its own SHA-256, seals each secret with `systemd-creds` for this machine, writes `herald-<stack>.service` (DynamicUser, sandbox, address allow list) and restarts it.
-
-Post-deploy hooks (`update:`) run after compose up for stacks that need custom migration or restart logic.
+One deploy per stack runs at a time: a queue in the daemon, and a `flock` on `<stack>/deploy.lock` between the daemon and a command. The kernel drops the lock with the process, so an attempt without an end and without a lock was interrupted.
 
 ## Domain Map
 
@@ -63,11 +52,11 @@ Post-deploy hooks (`update:`) run after compose up for stacks that need custom m
 
 **`config`** — The domain model. Defines stacks, secrets, routes, server identity. Innermost package, no outward imports. This is the language of herald.
 
-**`deployer`** — The single deploy orchestrator. Owns the pipeline above. Source resolution is a strategy fork within one `Deploy()` function, not separate packages. Handles deploy serialization (per-stack locking, drop excess). Owns a deployment's on-disk layout, compose project name and deploy stamps (`Instance`): other packages ask it instead of joining paths or `herald-` prefixes themselves.
+**`deployer`** — The single deploy orchestrator. Owns the pipeline above. Source resolution is a strategy fork within one `Deploy()` function, not separate packages. Handles deploy serialization. Owns a deployment's on-disk layout and compose project name (`Instance`), its record (`Record`), how a stack compares with it (`Compare`) and the orphans: other packages ask it instead of joining paths or `herald-` prefixes themselves.
 
 **`webhook`** — Translates GitHub events into deploy intents. Matches repo+branch+tag to stacks, verifies HMAC signatures. Herald-specific matching logic that no external tool provides.
 
-**`maintenance`** — The one maintenance pass behind `herald sync`, daemon startup and IaC pushes: pull, reload and validate config, ensure Caddy, reconcile webhooks, survey stacks. Reports everything; the only thing it deploys is a changed `auto_deploy` stack.
+**`maintenance`** — The one sync behind `herald sync`, daemon startup and server pushes: pull, read the config, ensure Caddy, reconcile webhooks, compare every stack with its record and hand the new and changed ones to the deployer. Turns the results into the receipt.
 
 ### Supporting — enables core, swappable
 
@@ -85,7 +74,7 @@ Post-deploy hooks (`update:`) run after compose up for stacks that need custom m
 
 **`status`** / **`web`** — Read-side observability. Collects state from Docker, git, and config into a unified view. No write-side effects. `status` owns what "running" means for a compose project.
 
-**`doctor`** — Live, read-only diagnosis for `herald doctor`, with a fix for every failing check.
+**`doctor`** — The live, read-only checks behind `herald status`, with a fix for every failing one.
 
 ### Generic — could be libraries
 
@@ -134,14 +123,14 @@ Commands exist only when herald adds value beyond `docker compose`:
 | Command | Value |
 |---------|-------|
 | `herald serve` | Webhook daemon — the core product |
-| `herald deploy <stack>` | Full pipeline: source sync + secrets + override + compose up |
+| `herald deploy <stack>` | Check and deploy; the first time also the approval |
 | `herald deploy --all` | Reproduce entire server from config |
-| `herald down <stack>` | Resolve project name + teardown (convenience) |
-| `herald status` | Cross-stack view impossible without herald's model |
+| `herald down <stack>` | Stop a stack of any runtime, or an orphan, and take the approval back |
+| `herald status` | What needs action and how to fix it, across all stacks |
 | `herald secret set/list` | Encrypted store, held by the helper |
 | `herald helper seal-key/pin/unpin/migrate` | Root-side administration of the helper |
 | `herald init/install/auth` | One-time setup |
-| `herald sync` | Pull IaC repo + reconcile config + sync webhooks |
+| `herald sync` | Have the daemon pull the server repo and deploy what changed; prints the receipt |
 
 Not included: `logs`, `exec`, or anything that's just `docker compose <cmd>` with a project name lookup. Herald's naming convention (`herald-<name>`) is documented in `status` output.
 
@@ -149,7 +138,8 @@ Not included: `logs`, `exec`, or anything that's just `docker compose <cmd>` wit
 
 ```
 /etc/herald/                  herald data (owner herald)
-  herald.sock                 control socket (POST /sync from herald signal)
+  herald.sock                 control socket (POST /sync from herald sync)
+  routes.json                 the routes in use, for when an entry breaks
   server.git/                 bare server repo, when there is no GitHub
   repo/                       cloned IaC repo
     config.yml                server configuration
@@ -160,9 +150,9 @@ Not included: `logs`, `exec`, or anything that's just `docker compose <cmd>` wit
   .env                        generated: config base merged with secrets
   secrets/<name>              docker secret files
   compose.override.yml        generated: caddy labels, networks, secret mounts
-  deployed_ref                last deployed ref: <ref>@<commit>, or path@<IaC commit>
-  deployed_config             config fingerprint of the last deploy (drift detection)
-  quadlet/                    Quadlet stacks: staged units, checked before install
+  record.json                 approval, deployed version and last attempt, see deploy.md
+  deploy.lock                 held while a deploy of the stack runs
+  next/                       the version being checked, only during a deploy
 
 /opt/deploy/caddy/            caddy-docker-proxy, or the Caddyfile (and DNS-01 Dockerfile) of the Quadlet Caddy
 

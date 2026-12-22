@@ -3,42 +3,36 @@ package doctor
 import (
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"time"
 )
 
-// Render writes the diagnosis: a one-line verdict, then healthy checks grouped by
-// category, then any problems with their fixes, then the admin-only operational
-// inventory and a summary of the last maintenance pass. Layout only — no color.
-func (di *Diagnosis) Render(w io.Writer) {
-	server := di.Server
-	if server == "" {
-		server = "unknown"
-	}
-	fmt.Fprintf(w, "Herald doctor — %s\n\n", server)
+// NeedsAction reports whether somebody has to do something. A warning does not
+// count.
+func (di *Diagnosis) NeedsAction() bool { return len(di.problems(SeverityAttention)) > 0 }
 
-	var okN, attnN, warnN int
-	for _, c := range di.Checks {
-		switch c.Severity {
-		case SeverityOK:
-			okN++
-		case SeverityAttention:
-			attnN++
-		case SeverityWarning:
-			warnN++
-		}
-	}
-	fmt.Fprintf(w, "%s\n", verdict(okN, attnN, warnN))
-	if di.StatusURL != "" {
-		fmt.Fprintf(w, "Status page: %s\n", di.StatusURL)
-	}
-	fmt.Fprintln(w)
+// Problems lists everything that is not healthy: what needs action first, and
+// within that the stacks first.
+func (di *Diagnosis) Problems() []Check {
+	return append(di.problems(SeverityAttention), di.problems(SeverityWarning)...)
+}
 
+// RenderProblems writes a one-line verdict and every problem with its fix.
+func (di *Diagnosis) RenderProblems(w io.Writer) {
+	attention, warnings := di.problems(SeverityAttention), di.problems(SeverityWarning)
+	fmt.Fprintln(w, verdict(len(di.Checks)-len(attention)-len(warnings), len(attention), len(warnings)))
+	renderProblems(w, "Needs attention", attention)
+	renderProblems(w, "Warnings", warnings)
+}
+
+// RenderDetails writes the healthy checks, how each stack is wired and what the
+// last sync did. Layout only — no color.
+func (di *Diagnosis) RenderDetails(w io.Writer) {
+	fmt.Fprintln(w, "\nHealthy")
 	di.renderGroupedOK(w)
-	renderProblems(w, "Needs attention", di.problems(SeverityAttention))
-	renderProblems(w, "Warnings", di.problems(SeverityWarning))
 	di.renderInventory(w)
-	di.renderLastPass(w)
+	di.renderLastSync(w)
 }
 
 func verdict(ok, attn, warn int) string {
@@ -79,12 +73,9 @@ func (di *Diagnosis) renderGroupedOK(w io.Writer) {
 		if len(labels) == 0 {
 			continue
 		}
-		// Stacks and webhooks are enumerated in the Inventory below, so don't repeat
-		// their names here — show only the health signal the inventory lacks.
+		// The inventory below lists the webhooks by name.
 		var summary string
 		switch cat {
-		case catStacks:
-			summary = fmt.Sprintf("%d/%d running", len(labels), len(di.Stacks))
 		case catWebhooks:
 			summary = fmt.Sprintf("%d/%d active", len(labels), len(di.Webhooks))
 		default:
@@ -101,6 +92,9 @@ func (di *Diagnosis) problems(sev Severity) []Check {
 			out = append(out, c)
 		}
 	}
+	slices.SortStableFunc(out, func(a, b Check) int {
+		return slices.Index(categoryOrder, a.Category) - slices.Index(categoryOrder, b.Category)
+	})
 	return out
 }
 
@@ -112,7 +106,7 @@ func renderProblems(w io.Writer, heading string, checks []Check) {
 	for _, c := range checks {
 		fmt.Fprintf(w, "  %s\n", c.Label)
 		if c.Detail != "" {
-			fmt.Fprintf(w, "      %s\n", c.Detail)
+			fmt.Fprintf(w, "      %s\n", strings.ReplaceAll(c.Detail, "\n", "\n      "))
 		}
 		if c.Fix != "" {
 			fmt.Fprintf(w, "      → %s\n", c.Fix)
@@ -188,12 +182,12 @@ func (di *Diagnosis) renderInventory(w io.Writer) {
 	}
 }
 
-func (di *Diagnosis) renderLastPass(w io.Writer) {
-	if di.LastPass == nil {
+func (di *Diagnosis) renderLastSync(w io.Writer) {
+	if di.LastSync == nil {
 		return
 	}
-	r := di.LastPass
-	fmt.Fprintf(w, "\nLast maintenance pass\n")
+	r := di.LastSync
+	fmt.Fprintf(w, "\nLast sync\n")
 	if !r.FinishedAt.IsZero() {
 		fmt.Fprintf(w, "  finished: %s\n", r.FinishedAt.Local().Format(time.RFC3339))
 	}

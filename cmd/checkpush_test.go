@@ -13,9 +13,9 @@ import (
 	bootstrap "github.com/nogo/herald/internal/init"
 )
 
-// TestCheckPush_RejectsUnroutablePush pushes through the real hooks of a bare
+// TestCheckPush pushes through the real hooks of a bare
 // server repo, with this test binary standing in for herald.
-func TestCheckPush_RejectsUnroutablePush(t *testing.T) {
+func TestCheckPush(t *testing.T) {
 	dir := t.TempDir()
 	herald := filepath.Join(t.TempDir(), "herald")
 	wrapper := "#!/bin/sh\nHERALD_TEST_PROCESS=1 exec " + os.Args[0] + " -test.run='^TestHeraldProcess$' -- \"$@\"\n"
@@ -52,11 +52,16 @@ func TestCheckPush_RejectsUnroutablePush(t *testing.T) {
 		}
 	}
 
+	// What stops every deploy is rejected before it lands.
+	write("config.yml", strings.Replace(cfg, "  services_dir: /srv\n", "", 1))
+	if out, err := git("commit", "-q", "-am", "no services_dir"); err != nil {
+		t.Fatalf("git commit: %v: %s", err, out)
+	}
 	out, err := git("push", bare, "main")
 	if err == nil {
-		t.Fatalf("unroutable push was accepted:\n%s", out)
+		t.Fatalf("a push without services_dir was accepted:\n%s", out)
 	}
-	for _, want := range []string{"push rejected", `stack "shop"`, "shop/compose.yml", "set `service:`"} {
+	for _, want := range []string{"push rejected", "server.services_dir is required"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("push output lacks %q:\n%s", want, out)
 		}
@@ -68,12 +73,13 @@ func TestCheckPush_RejectsUnroutablePush(t *testing.T) {
 		t.Fatal("rejected push still landed in the bare repo")
 	}
 
-	write("config.yml", strings.Replace(cfg, "path: shop\n", "path: shop\n    service: web\n", 1))
-	if out, err := git("commit", "-q", "-am", "route shop to web"); err != nil {
+	// A mistake in one entry lands, as it does on GitHub: it blocks its stack only.
+	write("config.yml", strings.Replace(cfg, "domain:", "domian:", 1))
+	if out, err := git("commit", "-q", "-am", "a typo"); err != nil {
 		t.Fatalf("git commit: %v: %s", err, out)
 	}
 	if out, err := git("push", bare, "main"); err != nil {
-		t.Fatalf("routable push was rejected: %v:\n%s", err, out)
+		t.Fatalf("a push with one broken entry was rejected: %v:\n%s", err, out)
 	}
 
 	// Only the deployed branch is checked: a broken experiment elsewhere lands.

@@ -392,8 +392,8 @@
           <dd>Deploy one repo several times under different names, branches, tags or domains.</dd>
           <dt>public status page</dt>
           <dd>Opted-in stacks show up, degraded or down, with 90 days of history. Nothing else is public.</dd>
-          <dt>herald doctor</dt>
-          <dd>Diagnoses deploy and wiring problems and prints the command that fixes them.</dd>
+          <dt>herald status</dt>
+          <dd>Shows what needs action first and prints the command that fixes them.</dd>
           <dt>Docker, Podman or native</dt>
           <dd>A stack runs as a compose project, as Podman Quadlet units under systemd, or as one released binary in a systemd sandbox. They run side by side, so an app can move from one to another on its own. Without Docker, the daemon that faces the network is not root-equivalent.</dd>
           <dt>stack isolation</dt>
@@ -578,7 +578,7 @@ sudo systemctl enable --now herald</code></pre>
     await wait(1900, id);
     logLine("19.871", '"deploy complete"', "stack=shop duration=7.84s");
     await wait(300, id);
-    logLine("19.902", '"IaC push: maintenance pass complete"', 'outcome=success message="deployed shop"');
+    logLine("19.902", '"server push: sync ended"', 'outcome=success message="deployed shop"');
     await wait(400, id);
 
     stage(3);

@@ -2,8 +2,6 @@
 
 What happens between a push and a running app, and the words Herald uses for it. Docs, code, command output and commit messages use these words and no others.
 
-This is the agreed design for 6.0. The code does not do all of it yet: see [Not built yet](#not-built-yet).
-
 ## Four rules
 
 1. **Every stack is a unit.** What is wrong with one stack never stops another.
@@ -49,7 +47,7 @@ This is the agreed design for 6.0. The code does not do all of it yet: see [Not 
 | Term | Meaning |
 |---|---|
 | **new** | It has an entry, and no human has approved it. |
-| **changed** | Its entry or its directory differs from the last version that was deployed. |
+| **changed** | Its entry or its directory differs from the last version that was deployed, or that version was never reached: the last deploy `failed`. A failed app push does not count, because only an app push may deploy an app repo's code. |
 | **same** | Nothing to do. |
 | **orphan** | It has no entry any more. |
 
@@ -100,7 +98,9 @@ The quick checks all run before Herald reports, so one push shows every reason a
 
 Only a real start shows a crash, a port in use or a broken migration. Everything else belongs in the check.
 
-A stack has at most one deploy at a time, whoever started it. While one runs, the newest request waits and replaces an older one that waits.
+A stack has at most one deploy at a time, whoever started it. In the daemon, the newest request waits and replaces an older one that waits. A command waits for the daemon and the other way round: they share a lock file in the stack's directory.
+
+A stack with a `tag_pattern` stays on its tag. When a server push or a person deploys it, it gets the last tag that a push asked for, not the head of its branch.
 
 ### What each runtime checks
 
@@ -108,7 +108,7 @@ A stack has at most one deploy at a time, whoever started it. While one runs, th
 |---|---|---|---|
 | Source | `repo:` fetched beside the running one; `path:` exists | `path:` exists | release downloaded, SHA-256 matches |
 | Files allowed | an app repo's compose file does not reach the host | the helper accepts every unit, bind-mount paths are safe | |
-| Image | pulled or built | pulled | |
+| Image | pulled if it is not here, or built | pulled if it is not here | |
 | Pin | cannot be pinned | asked | asked |
 
 ## Flows
@@ -139,15 +139,15 @@ The pull is fast-forward only. After a force-push it fails: the push is `blocked
 2. It deploys each of them. `auto_deploy` does not matter here: it is about server pushes.
 3. The answer is the commit status `herald/<server>/<stack>`. An app repo can be public, so the status names the step and not the error.
 
-GitHub does not repeat a webhook that found no daemon. That push deploys nothing, and `herald status` shows that the branch is ahead.
+GitHub does not repeat a webhook that found no daemon. That push deploys nothing, and `herald status` shows that the stack is behind its branch. It cannot tell for a stack with a `tag_pattern`: push the tag again under a new name, or deploy by hand.
 
 ### Daemon start
 
-A sync, the same as after a server push. A deploy that the last stop interrupted counts as `failed`, and its commit on GitHub gets its ✗.
+A sync, the same as after a server push. A deploy that the last stop interrupted counts as `failed`, and its commit on GitHub gets its ✗. If it came from the server repo, the sync deploys it again and its result replaces the ✗.
 
 ### Stop
 
-`herald down <stack>` stops the app and takes the approval back. No push starts it again; `herald deploy <stack>` does.
+`herald down <stack>` stops the app and takes the approval back. No push starts it again; `herald deploy <stack>` does. It stops what runs, even if `config.yml` already names another runtime for the stack.
 
 ### Rename and remove
 
@@ -170,6 +170,8 @@ Secrets are not in git, so a new value triggers nothing. It takes effect with th
 
 A broken entry is never treated as a missing one: that would make the app an orphan and take its domain away.
 
+A route has no record. Its last working version is in `<data_dir>/routes.json`, so a broken route keeps its domain too.
+
 The hook of a bare server repo rejects a push only in the cases that stop every deploy. Any other push lands, and its receipt says what is blocked. GitHub and a bare repo then behave the same.
 
 ## The record
@@ -187,6 +189,7 @@ One file per stack, `<services_dir>/<stack>/record.json`. No database.
   "attempt": {
     "trigger": "app push",
     "version": "main@def5678",
+    "commit": "def5678…",
     "step": "Compose up",
     "outcome": "failed",
     "message": "no such image",
@@ -198,7 +201,7 @@ One file per stack, `<services_dir>/<stack>/record.json`. No database.
 
 - **`approved`**: when a human approved the stack. Missing after `herald down`.
 - **`deployed`**: the last version that worked, with the entry it used. The entry names secrets and never holds a value.
-- **`attempt`**: the last try. Herald writes it before each step, so an attempt without `ended` was interrupted.
+- **`attempt`**: the last try. Herald writes it before each step, so an attempt without `ended` runs or was interrupted. `commit` is the pushed commit that waits for the answer.
 
 It holds one attempt and no history, so it never grows. Only the herald user can read it, because an error can contain output of the app. If the file is lost, the app keeps running and the stack waits for a human again.
 
@@ -212,30 +215,10 @@ It holds one attempt and no history, so it never grows. Only the herald user can
 | command | the terminal, and exit code 1 for `blocked` and `failed` |
 | daemon start | `herald status`; the commit status, if the start brought a new commit or ended an interrupted deploy |
 
-In every case the record keeps the outcome, and `herald status` lists `failed` and `blocked` stacks first, each with the command that fixes it.
+In every case the record keeps the outcome, and `herald status` lists `failed` and `blocked` stacks first, each with the command that fixes it. It exits 1 while something needs action. A version that was `blocked` and then reverted in the server repo needs none: the app never left the old one.
 
 ## Open
 
 - **Files of a path stack.** Its directory is a link into the server's clone, so the pull changes files that a container mounts from there, even if the stack is then `blocked`. A copy would fix that and break stacks that keep data beside their compose file.
-- **A changed entry on a `tag_pattern` stack.** Today it deploys the branch, even if a tag runs. It should deploy the tag that runs.
-- **A broken route.** A route has no record, so it is open where Herald keeps the last one that worked.
-
-## Not built yet
-
-Delete each line when the code does it, and this section with the last one.
-
-- An app push deploys a stack that no human approved.
-- One invalid entry rejects the whole `config.yml`.
-- The record: today there are only `deployed_ref` and `deployed_config`. A stack that has `deployed_ref` counts as approved, so an upgrade stops nothing.
-- A failed first deploy of a repo or native stack is forgotten by the next push.
-- The receipt does not name a missing secret of a new stack.
-- Quadlet pulls the image after it replaced the units, so a wrong tag takes the app down.
-- An app repo's files replace the running ones before they are checked. For the same reason, a stack cannot change from `repo:` to `path:`.
-- Pull, build and pin are not checked before the deploy.
-- Nothing looks at the app again after the start.
-- An interrupted deploy leaves its commit on `pending`.
-- `herald deploy` and the daemon can deploy one stack at the same time.
-- `herald down` does not take the approval back.
-- `herald status` shows no outcomes, and nothing reports a missed app push.
-- Orphans are found for Compose only.
-- The receipt says `stage` where this page says step.
+- **The domain of a Quadlet or native stack.** Caddy follows `config.yml` at once, even if the stack is then `blocked` or waits for a person. A Compose stack's domain moves with its deploy.
+- **A missed tag push.** Nothing reports it, see [App push](#app-push).

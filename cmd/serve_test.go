@@ -31,6 +31,7 @@ func TestHeraldProcess(t *testing.T) {
 	if os.Getenv("HERALD_TEST_PROCESS") != "1" {
 		return
 	}
+	settleTime = 0 // docker is fake: there is no app to wait for
 	for i, arg := range os.Args {
 		if arg == "--" {
 			rootCmd.SetArgs(os.Args[i+1:])
@@ -148,18 +149,22 @@ esac
 				return err == nil && rep != nil && rep.IaC.NewHEAD == "bbbbbbb" && rep.Config.Loaded
 			})
 			output, err = heraldProcess(t, "status", "--data-dir", dir, "--json").Output()
-			if err != nil {
-				t.Fatalf("status: %s, %v", output, err)
+			if err == nil {
+				t.Fatal("status exits 0 although Caddy, which this server needs, does not run")
 			}
-			var snapshot status.ServerStatus
+			var snapshot struct {
+				status.ServerStatus
+				NeedsAction bool `json:"needs_action"`
+				Problems    []struct{ Label, Severity, Fix string }
+			}
 			if err := json.Unmarshal(output, &snapshot); err != nil {
 				t.Fatalf("status JSON: %s: %v", output, err)
 			}
-			if snapshot.IaCCommit != "bbbbbbb" || snapshot.ServerName != "updated" {
+			if snapshot.IaCCommit != "bbbbbbb" || snapshot.ServerName != "updated" || !snapshot.NeedsAction || len(snapshot.Problems) == 0 || snapshot.Problems[0].Severity != "attention" {
 				t.Fatalf("status = %+v", snapshot)
 			}
 			output, err = heraldProcess(t, "status", "--data-dir", dir).CombinedOutput()
-			if err != nil || !bytes.Contains(output, []byte("Server repo  bbbbbbb")) {
+			if err == nil || !bytes.Contains(output, []byte("Server repo  bbbbbbb")) {
 				t.Fatalf("status: %s, %v", output, err)
 			}
 			write(filepath.Join(repo, "upstream-head"), "ccccccc\n", 0644)
@@ -256,7 +261,7 @@ func TestServeEmptyBareRepo(t *testing.T) {
 			t.Fatalf("git %v: %s, %v", args, out, err)
 		}
 	}
-	if out, err := heraldProcess(t, "signal", "--data-dir", dir).CombinedOutput(); err == nil || !bytes.Contains(out, []byte("config rejected")) {
+	if out, err := heraldProcess(t, "signal", "--data-dir", dir).CombinedOutput(); err == nil || !bytes.Contains(out, []byte("nothing deployed")) {
 		t.Fatalf("signal: %s, %v; want a receipt that rejects the missing config", out, err)
 	}
 	waitFor(t, func() bool {
@@ -313,8 +318,10 @@ func TestPushPrintsDeployResult(t *testing.T) {
 	writeExecutable(herald, fmt.Sprintf("#!/bin/sh\nHERALD_TEST_PROCESS=1 exec '%s' -test.run='^TestHeraldProcess$' -- \"$@\"\n", os.Args[0]))
 	writeExecutable(filepath.Join(bin, "docker"), `#!/bin/sh
 case " $* " in
+*" config "*) echo '{"services":{"web":{"image":"x"}}}' ;;
+*" image inspect "*) exit 1 ;;
 *" ps "*) echo '{"Service":"web","State":"running"}' ;;
-*" up "*) if grep -q broken compose.yml; then echo "no such image: broken" >&2; exit 1; fi ;;
+*" up "*|*" pull "*) if grep -q broken compose.yml; then echo "no such image: broken" >&2; exit 1; fi ;;
 esac
 `)
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
@@ -327,10 +334,6 @@ esac
 	}
 	defer func() { daemon.Process.Kill(); daemon.Wait() }()
 	waitFor(t, func() bool { _, err := os.Stat(config.DataDir(dir).ControlSocket()); return err == nil })
-	// The stack exists on the server: a first deploy is manual.
-	if err := os.MkdirAll(filepath.Join(services, "web"), 0755); err != nil {
-		t.Fatal(err)
-	}
 
 	work := t.TempDir()
 	git := func(args ...string) string {
@@ -375,35 +378,82 @@ esac
 	}
 
 	git("init", "-b", "main")
-	out, rc := push("good")
+	out, rc := push("first")
+	if rc.Outcome != maintenance.OutcomeSuccess || rc.Stacks[0].Outcome != deployer.NeedsDeploy || !strings.Contains(out, "sudo -iu herald herald deploy web") {
+		t.Errorf("first push: %+v\n%s", rc, out)
+	}
+	deployed, err := heraldProcess(t, "deploy", "web", "--data-dir", dir, "--json").Output()
+	var result struct{ Stacks []deployer.Result }
+	if err != nil || json.Unmarshal(deployed, &result) != nil || result.Stacks[0].Outcome != deployer.Deployed {
+		t.Fatalf("herald deploy --json: %s, %v", deployed, err)
+	}
+	out, rc = push("good")
 	if rc.Outcome != maintenance.OutcomeSuccess || len(rc.Stacks) != 1 || rc.Stacks[0].State != "running" || !strings.Contains(out, "web: deployed, now running") {
 		t.Errorf("good push: %+v\n%s", rc, out)
 	}
 	out, rc = push("broken")
-	if rc.Outcome != maintenance.OutcomeFailure || rc.Stacks[0].Stage != "Compose up" || !strings.Contains(rc.Stacks[0].Message, "no such image: broken") {
+	if rc.Outcome != maintenance.OutcomeFailure || rc.Stacks[0].Outcome != deployer.Blocked || rc.Stacks[0].Step != "Pull images" || !strings.Contains(rc.Stacks[0].Message, "no such image: broken") {
 		t.Errorf("broken push: %+v\n%s", rc, out)
 	}
-	t.Logf("a failed push looks like this:\n%s", out)
+	t.Logf("a blocked push looks like this:\n%s", out)
+
+	// The problem stays visible after the push is gone.
+	status, err := heraldProcess(t, "status", "--data-dir", dir).CombinedOutput()
+	if err == nil || !strings.Contains(string(status), "web: blocked at Pull images") || !strings.Contains(string(status), "no such image: broken") {
+		t.Errorf("status after a blocked push: %v\n%s", err, status)
+	}
 }
 
 func TestReportAppDeploy(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		err  error
-		want []string
+		name   string
+		result deployer.Result
+		want   []string
 	}{
-		{"success", nil, []string{"pending deploying", "success deployed"}},
-		{"failure keeps the error private", &deployer.StageError{Stage: "Compose up", Err: errors.New("password=hunter2")},
-			[]string{"pending deploying", "failure deploy failed at Compose up; the error is in the server's journal"}},
+		{"success", deployer.Result{Outcome: deployer.Deployed}, []string{"pending deploying", "success deployed"}},
+		{"failure keeps the error private", deployer.Result{Outcome: deployer.Failed, Step: "Compose up", Message: "password=hunter2"},
+			[]string{"pending deploying", "failure failed at Compose up; herald status on the server says why"}},
+		{"nobody approved the stack", deployer.Result{Outcome: deployer.NeedsDeploy},
+			[]string{"pending deploying", "success needs deploy: a person has to start it on the server"}},
+		{"no result yet", deployer.Result{Outcome: deployer.Deploying}, []string{"pending deploying"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var posted []string
-			reportAppDeploy(t.Context(), func(context.Context) error { return tc.err }, func(state, description string) {
+			reportAppDeploy(t.Context(), func(context.Context) deployer.Result { return tc.result }, func(state, description string) {
 				posted = append(posted, state+" "+description)
 			})
 			if !slices.Equal(posted, tc.want) {
 				t.Errorf("posted %q, want %q", posted, tc.want)
 			}
 		})
+	}
+}
+
+// A commit whose deploy was cut off must not stay on pending.
+func TestAnswerInterrupted(t *testing.T) {
+	cfg := &config.Config{Stacks: map[string]config.Stack{"app": {Repo: "me/app"}}}
+	var posted []string
+	post := func(_ context.Context, _ *config.Config, repo, sha, stack, state, description string) error {
+		posted = append(posted, strings.Join([]string{repo, sha, stack, state, description}, " | "))
+		return nil
+	}
+	cut := func(stack string, trigger deployer.Trigger, sha string) deployer.Interrupted {
+		return deployer.Interrupted{Stack: stack, Attempt: deployer.Attempt{Trigger: trigger, Commit: sha, Step: "Compose up", Message: "Herald stopped during this step"}}
+	}
+
+	if answerInterrupted(t.Context(), cfg, "me/server", []deployer.Interrupted{
+		cut("app", deployer.TriggerAppPush, "a1"), cut("app", deployer.TriggerCommand, ""),
+	}, post) {
+		t.Error("an app push was taken for a server push")
+	}
+	if !answerInterrupted(t.Context(), cfg, "me/server", []deployer.Interrupted{cut("wiki", deployer.TriggerServerPush, "b2")}, post) {
+		t.Error("the sync does not learn that a server push still waits")
+	}
+	want := []string{
+		"me/app | a1 | app | failure | failed at Compose up; herald status on the server says why",
+		"me/server | b2 |  | failure | wiki: failed at Compose up: Herald stopped during this step",
+	}
+	if !slices.Equal(posted, want) {
+		t.Errorf("posted %q\nwant %q", posted, want)
 	}
 }

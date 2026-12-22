@@ -24,6 +24,8 @@ type fakeNative struct {
 	downed   []string
 }
 
+func (f *fakeNative) MayDeploy(context.Context, string) error { return nil }
+
 func (f *fakeNative) UploadNative(_ context.Context, _ string, r io.Reader) (string, error) {
 	data, err := io.ReadAll(r)
 	f.uploaded = data
@@ -98,7 +100,7 @@ func TestDeploy_NativeStack(t *testing.T) {
 	release := targz(t, map[string]string{"README.md": "x", "anvil": "ELF anvil v1"})
 	d, fn, hits := nativeEnv(t, release, sha(release))
 
-	if err := d.Deploy(context.Background(), "anvil", ""); err != nil {
+	if err := deploy(d, "anvil"); err != nil {
 		t.Fatalf("Deploy: %v", err)
 	}
 	if string(fn.uploaded) != "ELF anvil v1" {
@@ -116,7 +118,7 @@ func TestDeploy_NativeStack(t *testing.T) {
 	}
 
 	// A redeploy of the same pin reuses the downloaded release.
-	if err := d.Deploy(context.Background(), "anvil", ""); err != nil {
+	if err := deploy(d, "anvil"); err != nil {
 		t.Fatalf("second Deploy: %v", err)
 	}
 	if *hits != 1 {
@@ -127,7 +129,7 @@ func TestDeploy_NativeStack(t *testing.T) {
 func TestDeploy_NativeChecksumMismatchNeverReachesHelper(t *testing.T) {
 	release := targz(t, map[string]string{"anvil": "tampered"})
 	d, fn, _ := nativeEnv(t, release, strings.Repeat("0", 64))
-	err := d.Deploy(context.Background(), "anvil", "")
+	err := deploy(d, "anvil")
 	if err == nil || !strings.Contains(err.Error(), "config.yml pins") {
 		t.Fatalf("Deploy error = %v, want a checksum mismatch", err)
 	}
@@ -139,7 +141,7 @@ func TestDeploy_NativeChecksumMismatchNeverReachesHelper(t *testing.T) {
 func TestDeploy_NativeMissingBinaryInArchive(t *testing.T) {
 	release := targz(t, map[string]string{"other": "x"})
 	d, fn, _ := nativeEnv(t, release, sha(release))
-	err := d.Deploy(context.Background(), "anvil", "")
+	err := deploy(d, "anvil")
 	if err == nil || !strings.Contains(err.Error(), `no file "anvil"`) {
 		t.Fatalf("Deploy error = %v", err)
 	}
@@ -152,7 +154,7 @@ func TestDeploy_NativeWithoutHelperFails(t *testing.T) {
 	release := targz(t, map[string]string{"anvil": "x"})
 	d, _, _ := nativeEnv(t, release, sha(release))
 	d.Native = nil
-	if err := d.Deploy(context.Background(), "anvil", ""); !errors.Is(err, helper.ErrNoHelper) {
+	if err := deploy(d, "anvil"); !errors.Is(err, helper.ErrNoHelper) {
 		t.Fatalf("Deploy error = %v, want ErrNoHelper", err)
 	}
 }

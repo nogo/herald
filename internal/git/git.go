@@ -68,42 +68,62 @@ func ValidateRef(ref string) error {
 	return nil
 }
 
-// CloneOrFetch clones the repo if dir does not exist, or fetches and hard-resets to
-// FETCH_HEAD if it does. ref may be a branch name ("main") or full tag refspec
-// ("refs/tags/v1.2.3"). Uses token-based auth.
-func CloneOrFetch(ctx context.Context, token, dir, url, ref string) error {
+// Clone clones the head of ref into dir, which must not exist. ref may be a branch
+// ("main") or a full tag ref ("refs/tags/v1.2.3").
+func Clone(ctx context.Context, token, dir, url, ref string) error {
 	if err := ValidateRef(ref); err != nil {
 		return err
 	}
-	_, err := os.Stat(dir)
-	if os.IsNotExist(err) {
-		// git clone --branch accepts branch names and tag names, not full refspecs.
-		cloneRef := ref
-		if strings.HasPrefix(ref, "refs/tags/") {
-			cloneRef = strings.TrimPrefix(ref, "refs/tags/")
-		}
-		cmd := CmdWithAuth(ctx, token, "", "clone",
-			"--branch", cloneRef, "--single-branch", "--depth", "1",
-			url, dir,
-		)
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			return fmt.Errorf("git clone: %w: %s", err, strings.TrimSpace(string(out)))
-		}
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("stat repo dir: %w", err)
-	}
+	// git clone --branch takes branch and tag names, not full refs.
+	return run(CmdWithAuth(ctx, token, "", "clone",
+		"--branch", strings.TrimPrefix(ref, "refs/tags/"), "--single-branch", "--depth", "1", url, dir), "git clone")
+}
 
-	// git fetch origin <ref> works for both branch names and refs/tags/v1.2.3.
-	fetchCmd := CmdWithAuth(ctx, token, dir, "fetch", "origin", ref)
-	if out, err := fetchCmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("git fetch: %w: %s", err, strings.TrimSpace(string(out)))
+// Fetch brings the head of ref from url into the clone at dir as FETCH_HEAD. It
+// changes no file of the working tree. git's cleanup, when it is due, ends before
+// Fetch does, so the caller can copy the repository.
+func Fetch(ctx context.Context, token, dir, url, ref string) error {
+	if err := ValidateRef(ref); err != nil {
+		return err
 	}
-	resetCmd := CmdWithAuth(ctx, token, dir, "reset", "--hard", "FETCH_HEAD")
-	if out, err := resetCmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("git reset: %w: %s", err, strings.TrimSpace(string(out)))
+	return run(CmdWithAuth(ctx, token, dir, "-c", "gc.autoDetach=false", "-c", "maintenance.autoDetach=false",
+		"fetch", url, ref), "git fetch")
+}
+
+// ResetHard makes the working tree at dir the tree of commit.
+func ResetHard(ctx context.Context, dir, commit string) error {
+	return run(CmdWithAuth(ctx, "", dir, "reset", "--hard", commit), "git reset")
+}
+
+// Head returns the full hash of HEAD in dir.
+func Head(ctx context.Context, dir string) (string, error) {
+	out, err := CmdWithAuth(ctx, "", dir, "rev-parse", "HEAD").Output()
+	if err != nil {
+		return "", fmt.Errorf("reading HEAD of %s: %w", dir, err)
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+// RemoteHead returns the commit a remote branch or tag points to, or "" when it
+// does not exist.
+func RemoteHead(ctx context.Context, token, url, ref string) (string, error) {
+	if err := ValidateRef(ref); err != nil {
+		return "", err
+	}
+	if !strings.HasPrefix(ref, "refs/") {
+		ref = "refs/heads/" + ref
+	}
+	out, err := CmdWithAuth(ctx, token, "", "ls-remote", url, ref).Output()
+	if err != nil {
+		return "", fmt.Errorf("git ls-remote: %w", err)
+	}
+	hash, _, _ := strings.Cut(string(out), "\t")
+	return strings.TrimSpace(hash), nil
+}
+
+func run(cmd *exec.Cmd, what string) error {
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("%s: %w: %s", what, err, strings.TrimSpace(string(out)))
 	}
 	return nil
 }
