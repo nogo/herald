@@ -243,7 +243,6 @@ func Bootstrap(ctx context.Context, w io.Writer, opts Options) error {
 	fmt.Fprintln(w, "\nCreating directories...")
 	dirs := []string{
 		cfg.Server.ServicesDir,
-		filepath.Join(cfg.Server.ServicesDir, "previews"),
 		filepath.Join(cfg.Server.ServicesDir, "caddy"),
 	}
 	for _, d := range dirs {

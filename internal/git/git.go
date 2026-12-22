@@ -48,8 +48,8 @@ func RepoURL(repo string) string {
 // ValidateRef rejects git refs that could be misinterpreted as command-line
 // options (argument injection, e.g. "--upload-pack=...") or that contain unsafe
 // characters. It allows branch names, tag names, and full refspecs such as
-// "refs/tags/v1.2.3". Refs reaching git from webhooks (preview branches) are
-// partly attacker-influenced, so they are validated before use.
+// "refs/tags/v1.2.3". Refs reaching git from webhooks are partly
+// attacker-influenced, so they are validated before use.
 func ValidateRef(ref string) error {
 	if ref == "" {
 		return fmt.Errorf("empty git ref")

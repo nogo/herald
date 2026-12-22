@@ -93,7 +93,7 @@ Omitting `server.tls` preserves the existing Caddy setup.
 
 Each stack has a domain, secrets, and a source — a GitHub repo (`repo:`), a directory in the IaC repo (`path:`), or, for `runtime: native`, a released binary (`native:`). The runtime decides how it runs: a compose project (the default), [Quadlet units under its own user](#runtime-quadlet--stacks-as-podman-units), or [a sandboxed system service](#runtime-native--a-released-binary-as-a-sandboxed-service).
 
-Each key under `stacks:` is the stack name used in CLI commands (`herald deploy <name>`). The names `caddy`, `helper` and `herald`, and names starting with `herald-` or `preview-`, are reserved: they would collide with Caddy's compose project or Quadlet unit, the helper's service, or preview projects.
+Each key under `stacks:` is the stack name used in CLI commands (`herald deploy <name>`). The names `caddy`, `helper` and `herald`, and names starting with `herald-`, are reserved: they would collide with Caddy's compose project or Quadlet unit, or the helper's service.
 
 | Field | Applies to | Required | Default | Description |
 |---|---|---|---|---|
@@ -112,7 +112,6 @@ Each key under `stacks:` is the stack name used in CLI commands (`herald deploy 
 | `auto_deploy` | path stacks | no | `false` | Whether to redeploy automatically when the IaC repo is updated via `herald sync`. |
 | `update` | path stacks | no | — | Path to a shell script run as a post-deploy hook, relative to the IaC repo root. Receives `STACK_NAME` and `STACK_DIR` as environment variables. |
 | `secrets` | both | no | — | List of secrets to inject. See [Secrets](#secrets). |
-| `preview` | repo stacks | no | — | Preview deployment config. See [Preview deployments](#preview-deployments). |
 | `runtime` | all | no | `compose` | `compose`, `quadlet` or `native`. |
 | `allow_private` | quadlet stacks | no | — | Private addresses the stack's containers may reach. See [runtime: quadlet](#runtime-quadlet--stacks-as-podman-units). |
 | `limits` | quadlet, native | no | `memory: 2G`, `tasks: 1024` | Caps the stack's memory (`512M`, `2G`, at least `16M`; no swap) and its processes and threads (16–65536). A Quadlet stack's limit covers its whole user: every container together. Compose stacks set limits in their compose file. |
@@ -177,7 +176,7 @@ Without `service`, herald routes to the only service. With several — say `web`
 
 Without `port`, herald uses the service's `expose` / `ports` container port. If the service declares none, or several distinct ones, the deploy fails and asks for `port`; herald assumes no port. Port entries that are ranges or use `${VAR}` are not read; set `port` for those.
 
-A compose file herald cannot read or parse fails the deploy with the file's name; it is never replaced with a guessed `app` service. Previews use the same `service` and `port` as their stack.
+A compose file herald cannot read or parse fails the deploy with the file's name; it is never replaced with a guessed `app` service.
 
 **Migrating:** earlier versions guessed: they preferred a service named `app` or named after the stack, picked the alphabetically first service when nothing matched, fell back to `app` on a bad compose file, and assumed port 3000 (`repo` stacks) or 80 (`path` stacks) when the service declared none. If a deploy now fails with "set `service:`" or "set `port:`", add that field to the stack.
 
@@ -229,7 +228,7 @@ At deploy time herald reads this file, then overlays all `type: env` secrets on 
 
 Raw YAML merged into the generated compose override. Use this to reach services that herald doesn't inject automatically (workers, migration runners, etc.).
 
-This is also the only place to grant host access. Herald refuses a repo stack or preview whose own compose file reaches the host: `privileged`, `cap_add`, `devices`, host `network_mode` or `pid`, or a bind mount or `env_file` outside the repo. Whoever can push to the app repo controls that file. Put such keys here instead, in the IaC repo. See [security.md](security.md).
+This is also the only place to grant host access. Herald refuses a repo stack whose own compose file reaches the host: `privileged`, `cap_add`, `devices`, host `network_mode` or `pid`, or a bind mount or `env_file` outside the repo. Whoever can push to the app repo controls that file. Put such keys here instead, in the IaC repo. See [security.md](security.md).
 
 ```yaml
 override: |
@@ -262,7 +261,7 @@ Without `!override`, the worker's `env_file` list would be appended to whatever 
 
 ## `routes`
 
-A route sends a domain through this server's Caddy to a service that runs on another machine of the network. A route deploys nothing: no container starts, and it has no secrets, previews or webhooks. Use a stack when herald should run the service.
+A route sends a domain through this server's Caddy to a service that runs on another machine of the network. A route deploys nothing: no container starts, and it has no secrets or webhooks. Use a stack when herald should run the service.
 
 ```yaml
 routes:
@@ -318,7 +317,7 @@ Rootful Podman runs whatever a unit says as root, so the helper accepts only key
 - `domain` is optional. Without it, Caddy is not involved. With it, `upstream` is required (`host:<port>` or `<ip>:<port>`), and the port must be published where Caddy reaches it. With `server.proxy: docker`, `host:` is the gateway of Docker's default bridge, usually `172.17.0.1`: publish there, `PublishPort=172.17.0.1:2368:2368`. With `server.proxy: quadlet`, `host:` is `127.0.0.1`.
 - `limits` caps the stack's slice, all its containers together: 2 GB of memory and 1024 tasks unless set.
 - The stack name has at most 25 characters, so `herald-<stack>` fits a Unix user name.
-- `service`, `port`, `compose`, `override`, `env_file`, `config`, `update` and `preview` are not valid.
+- `service`, `port`, `compose`, `override`, `env_file`, `config` and `update` are not valid.
 
 `herald deploy` checks the files, runs Quadlet's dry run on them and applies the helper's checks, so a refused key fails the deploy before anything changes. Then the [root helper](security.md#the-root-helper-highest-trust) checks every unit again and installs its own rendering of it, with `User=`, `Group=`, `UserNS=host`, `DropCapability=all`, `NoNewPrivileges=true`, the stack's slice and `RestrictNamespaces=~user` added. It creates the user on first deploy (a system user without home), applies the stack's egress firewall, caps the stack's slice, stores the secrets, installs the units root-owned in `/etc/containers/systemd/herald/<stack>/`, reloads systemd and restarts the stack's services. Units removed from the directory are stopped first. `herald down` stops the services and uninstalls the units. It never deletes the user, volumes or secrets.
 
@@ -372,7 +371,7 @@ stacks:
 - Routing: with `domain`, `upstream: host:<port>` names the port it listens on. Caddy reaches it over loopback (Quadlet Caddy) or from the Docker `caddy` network, whose range herald adds to `allow` for you, so the app must listen on `0.0.0.0` with the Docker Caddy.
 - `limits` sets the service's `MemoryMax` and `TasksMax`: 2 GB and 1024 unless set.
 - `auto_deploy: true` redeploys when `config.yml` changes the stack, a new `sha256` above all.
-- `repo`, `path`, `service`, `port`, `compose`, `override`, `env_file`, `config`, `update`, `preview`, `branch`, `tag` and `tag_pattern` are not valid.
+- `repo`, `path`, `service`, `port`, `compose`, `override`, `env_file`, `config`, `update`, `branch`, `tag` and `tag_pattern` are not valid.
 
 `herald deploy` downloads the release into the stack's deploy directory, checks the SHA-256, takes the binary out of the archive and hands it to the helper, which stores it root-owned under `/usr/local/lib/herald/native/<stack>/` (the current and the previous one), writes the unit, seals the credentials and restarts the service. `herald down` stops and disables the service; state, credentials and binaries stay. Logs: `journalctl -u herald-<stack>`.
 
@@ -488,72 +487,6 @@ Pattern syntax is stdlib glob (`path.Match`): `v*`, `v[0-9]*`, `release-*`. A ma
 
 ---
 
-## Preview deployments
-
-Preview deployments create an ephemeral environment for every feature branch or pull request, each at its own subdomain. No config change required per branch.
-
-### Setup
-
-```yaml
-stacks:
-  myapp:
-    repo: myorg/myapp
-    branch: main
-    domain: myapp.example.com
-    preview:
-      enabled: true
-      domain: "*.preview.myapp.example.com"  # wildcard — must contain *
-```
-
-**DNS requirement:** add a wildcard record pointing to the server IP:
-```
-*.preview.myapp.example.com → <server-ip>
-```
-Caddy provisions TLS per subdomain automatically.
-
-### Triggers
-
-| Event | Action |
-|---|---|
-| Push to any branch other than `branch` | Deploy preview for that branch |
-| Pull request `opened` or `synchronize` (same-repo only) | Deploy preview for PR head branch |
-| Push with branch deletion | Tear down preview |
-| Pull request `closed` | Tear down preview |
-
-Pull requests from **forks do not trigger previews** — only same-repo branches and PRs do.
-Preview environments also receive **no secrets**: only the non-secret `config`/`env_file`
-values are injected, never resolved `secrets`. An app that requires secrets at runtime may
-not come up fully in a preview.
-
-Branch names are slugified into DNS labels with a short hash suffix for uniqueness:
-`feature/auth-v2` → `feature-auth-v2-1a2b3c4d.preview.myapp.example.com`.
-
-### Managing previews
-
-```sh
-herald preview list           # show active previews (ID, domain, branch, age)
-herald preview remove <id>    # tear down a specific preview
-herald preview cleanup        # remove previews whose branches no longer exist on remote
-```
-
-`herald preview cleanup` checks each branch via `git ls-remote`. Run it periodically or after `herald sync`.
-
-### Limits and caveats
-
-- **Max 10 previews per stack.** Pushing to an existing preview branch updates it (no new slot used).
-- **Secrets are shared with production.** Previews resolve secrets from the same store using the same `secrets:` list. There is no per-preview secret isolation.
-- **No per-preview database.** Unless your compose file or `override:` provisions a separate database per environment, previews share state with whatever the compose file points to. Previews work best for stateless frontends or stacks that tolerate shared data.
-- **Volumes are wiped on teardown.** Preview `compose down` always passes `--volumes`.
-
-### `preview` fields
-
-| Field | Required | Default | Description |
-|---|---|---|---|
-| `enabled` | yes | — | Must be `true` to activate previews. |
-| `domain` | yes | — | Wildcard domain pattern. Must contain `*`. The `*` is replaced with the branch slug. |
-
----
-
 ## Multiple environments on one server
 
 Run dev and demo side-by-side by defining separate stack entries pointing to the same repo with different branches and config files:
@@ -589,12 +522,11 @@ Each entry gets its own deploy directory, Docker Compose project (`herald-<name>
 
 ## Networking
 
-Every stack and preview gets its own isolated Docker network. The main service (the one Caddy routes to) joins both the shared `caddy` network and the stack-specific internal network. All other services in the compose file (databases, caches, workers) only see the internal network.
+Every compose stack gets its own isolated Docker network. The main service (the one Caddy routes to) joins both the shared `caddy` network and the stack-specific internal network. All other services in the compose file (databases, caches, workers) only see the internal network.
 
 | Type | Network name | Cleaned up by |
 |---|---|---|
 | Stack | `herald-<name>-internal` | `herald down <name>` |
-| Preview | `herald-preview-<id>-internal` | `herald preview remove` / `herald preview cleanup` |
 
 The `caddy` network is a shared external network created once by herald. Stack-internal networks are project-scoped and removed automatically by `docker compose down`.
 
@@ -625,11 +557,6 @@ After deployment the directory structure under `services_dir` looks like:
     secrets/
       admin_password
     compose.override.yml
-  previews/
-    myapp-feature-auth/    # one directory per active preview (id = stackname-branchslug)
-      repo/
-      .env
-      compose.override.yml
 ```
 
 `<data_dir>/availability/<stack>.jsonl` holds the public availability history of each `availability.public` stack: one line per state change and one heartbeat line per day. These files are the one Herald record that cannot be rebuilt from git or Docker, so back them up if the history matters. Deleting them loses history only: the status page then shows today's state and "no data" for the past.

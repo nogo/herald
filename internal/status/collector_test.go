@@ -13,27 +13,6 @@ import (
 	"github.com/nogo/herald/internal/deployer"
 )
 
-func TestFormatAge(t *testing.T) {
-	tests := []struct {
-		d    time.Duration
-		want string
-	}{
-		{30 * time.Second, "1m"},
-		{2 * time.Minute, "2m"},
-		{59 * time.Minute, "59m"},
-		{time.Hour, "1h"},
-		{3 * time.Hour, "3h"},
-		{24 * time.Hour, "1d"},
-		{48 * time.Hour, "2d"},
-	}
-	for _, tt := range tests {
-		got := formatAge(tt.d)
-		if got != tt.want {
-			t.Errorf("formatAge(%v) = %q, want %q", tt.d, got, tt.want)
-		}
-	}
-}
-
 func TestParseComposePSOutput(t *testing.T) {
 	t.Run("empty", func(t *testing.T) {
 		cs, err := parseComposePSOutput([]byte(""))

@@ -54,7 +54,7 @@ The server repo (`config.yml`, compose files, Quadlet files, deploy scripts) has
 App repos contain Dockerfiles and application code. Herald clones and builds them. Mitigations:
 
 - **Git hooks are disabled** (`core.hooksPath=/dev/null`) on all clone/fetch operations, preventing code execution during git operations
-- **Host access is refused.** Before `compose up`, herald renders the app's compose file with `docker compose config` and refuses the deploy if it reaches the host or another stack: `privileged`, `cap_add`, `devices`, `use_api_socket`, any `security_opt` but `no-new-privileges`, host or foreign `network_mode`/`pid`/`ipc`/`uts`/`userns_mode`/`cgroup`, `volumes_from` another project's container, a published port not bound to `127.0.0.1` or `::1` (it would bypass Caddy), a privileged `post_start`/`pre_stop` hook, a build with host network, `ssh`, `entitlements` or `privileged`, an external or foreign-named volume or network, or a bind mount, `env_file`, build context, dockerfile, volume device, secret or config file outside the repo (symlinks resolved). This covers production deploys of repo stacks and every preview. Path stacks live in the IaC repo and are not checked.
+- **Host access is refused.** Before `compose up`, herald renders the app's compose file with `docker compose config` and refuses the deploy if it reaches the host or another stack: `privileged`, `cap_add`, `devices`, `use_api_socket`, any `security_opt` but `no-new-privileges`, host or foreign `network_mode`/`pid`/`ipc`/`uts`/`userns_mode`/`cgroup`, `volumes_from` another project's container, a published port not bound to `127.0.0.1` or `::1` (it would bypass Caddy), a privileged `post_start`/`pre_stop` hook, a build with host network, `ssh`, `entitlements` or `privileged`, an external or foreign-named volume or network, or a bind mount, `env_file`, build context, dockerfile, volume device, secret or config file outside the repo (symlinks resolved). This covers every deploy of a repo stack. Path stacks live in the IaC repo and are not checked.
 - **Host access is granted only in the IaC repo**, through the stack's `override` in `config.yml`. The check runs on the app's file alone, so the override is not refused.
 
 A compromised app repo can run arbitrary code **inside its container** but cannot reach the host through its compose file (assuming no Docker vulnerabilities).
@@ -118,8 +118,7 @@ Exclude `services_dir` and `/var/lib/herald-stacks` from backups, or encrypt tho
 - Payload repo names are matched against config (case-insensitive) — unknown repos are ignored
 - Webhook payloads cannot trigger arbitrary commands; only configured apps/stacks are deployable
 - Git refs from webhooks are validated (no leading `-`, restricted charset) to prevent argument injection
-- **Preview environments receive no secrets**, and previews are only triggered by same-repo
-  pushes/PRs — a pull request from a fork cannot spin up a preview
+- Only `push` events deploy. A pull request deploys nothing, from a fork or not
 
 ### Control socket
 
@@ -137,7 +136,7 @@ Exclude `services_dir` and `/var/lib/herald-stacks` from backups, or encrypt tho
 
 - `GET /` is a **public, unauthenticated** availability page
 - It shows only stacks that opt in with `availability.public`: name, up/degraded/down, uptime and day bars
-- It carries no domain, repo, ref, commit, preview, webhook or path information; that lives in the CLI (`herald status`, `herald doctor`)
+- It carries no domain, repo, ref, commit, webhook or path information; that lives in the CLI (`herald status`, `herald doctor`)
 - Error responses never expose Docker internals
 
 ### Health endpoint

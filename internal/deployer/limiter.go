@@ -6,9 +6,9 @@ import (
 	"sync"
 )
 
-// MaxConcurrentDeployments bounds how many actual production and preview
-// deployments may run at once across the daemon, so a burst of matched stacks
-// or preview branches cannot spawn unbounded concurrent compose/git runs.
+// MaxConcurrentDeployments bounds how many actual deployments may run at once
+// across the daemon, so a burst of matched stacks cannot spawn unbounded
+// concurrent compose/git runs.
 const MaxConcurrentDeployments = 4
 
 // ErrLimiterClosed is returned by Acquire once the daemon has stopped
@@ -17,8 +17,7 @@ var ErrLimiterClosed = errors.New("deploy limiter closed")
 
 // Limiter bounds simultaneous actual deployment work (as opposed to the
 // webhook callbacks that trigger it) and tracks it so shutdown can wait for
-// admitted work to drain. It is shared by production deploys and preview
-// deploys so the two compete for the same fixed pool of capacity.
+// admitted work to drain.
 type Limiter struct {
 	sem chan struct{}
 	wg  sync.WaitGroup

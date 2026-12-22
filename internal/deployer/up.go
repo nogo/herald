@@ -16,8 +16,8 @@ import (
 	"github.com/nogo/herald/internal/ui"
 )
 
-// UpSpec is what Up needs to know about the stack beyond the instance itself.
-type UpSpec struct {
+// upSpec is what up needs to know about the stack beyond the instance itself.
+type upSpec struct {
 	StackName      string            // names the main service when no service is explicit and none is named app
 	Domain         string            // routed to the main service by Caddy
 	ComposeFile    string            // absolute path
@@ -28,19 +28,15 @@ type UpSpec struct {
 	Upstream       string            // fixed host:port or ip:port instead of the caddy network
 	InlineOverride string            // raw YAML deep-merged into the generated override
 	// FromAppRepo marks a compose file cloned from an app repo. Whoever can
-	// push there controls it, so Up refuses it if it reaches the host. Path
+	// push there controls it, so up refuses it if it reaches the host. Path
 	// stacks live in the IaC repo, which is trusted like root, and skip this.
 	FromAppRepo bool
 }
 
-// Up is the last stage every deploy shares, production or preview: it writes
-// the instance's compose override, ensures the caddy network, and runs
-// docker compose up. The instance's source and .env must already be in place.
-// u may be nil; without a UI stream, compose output goes to logger.
-func Up(ctx context.Context, inst Instance, spec UpSpec, logger *slog.Logger, u ui.UI) error {
-	if u == nil {
-		u = ui.Nop()
-	}
+// up is the last stage of a compose deploy: it writes the instance's compose
+// override, ensures the caddy network, and runs docker compose up. The instance's source and .env must already be in place.
+// Without a UI stream, compose output goes to logger.
+func up(ctx context.Context, inst Instance, spec upSpec, logger *slog.Logger, u ui.UI) error {
 	if spec.FromAppRepo {
 		if err := runStep(u, "Host access check", func() error { return checkHostAccess(ctx, inst, spec.ComposeFile) }); err != nil {
 			return err
@@ -66,7 +62,7 @@ func runStep(u ui.UI, name string, fn func() error) error {
 	return nil
 }
 
-func writeOverride(inst Instance, spec UpSpec) error {
+func writeOverride(inst Instance, spec upSpec) error {
 	envFiles := []string{inst.EnvFile()}
 	if spec.EnvFile != "" {
 		envFiles = append(envFiles, spec.EnvFile)

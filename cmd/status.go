@@ -13,7 +13,6 @@ import (
 	"github.com/nogo/herald/internal/caddy"
 	"github.com/nogo/herald/internal/config"
 	"github.com/nogo/herald/internal/deployer"
-	"github.com/nogo/herald/internal/preview"
 	"github.com/nogo/herald/internal/status"
 	"github.com/nogo/herald/internal/ui"
 	"github.com/spf13/cobra"
@@ -34,18 +33,11 @@ var statusCmd = &cobra.Command{
 			HeraldPort: port,
 		}
 
-		previewMgr := &preview.PreviewManager{
-			Config:  config.NewLive(Cfg),
-			DataDir: dataDir,
-			Logger:  slog.Default(),
-		}
-
 		collector := &status.StatusCollector{
 			Config:  config.NewLive(Cfg),
 			DataDir: dataDir,
 			Logger:  slog.Default(),
 			Caddy:   caddyMgr,
-			Preview: previewMgr,
 		}
 
 		ctx := context.Background()
@@ -270,16 +262,6 @@ func printStatus(w io.Writer, s *status.ServerStatus, stats map[string]container
 				}
 			}
 			tbl.Row(st.Name, stackGlyph(st.State)+" "+st.State, cont, cpu, mem, st.Domain, st.Source, ref)
-		}
-		tbl.Render(w)
-	}
-
-	// Previews.
-	if len(s.Previews) > 0 {
-		fmt.Fprintf(w, "\nPreviews\n")
-		tbl := ui.NewTable("  ", "APP", "DOMAIN", "BRANCH", "AGE")
-		for _, p := range s.Previews {
-			tbl.Row(p.AppName, p.Domain, p.Branch, p.Age)
 		}
 		tbl.Render(w)
 	}

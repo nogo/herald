@@ -237,17 +237,6 @@ func webhookURL(cfg *config.Config) string {
 	return "https://" + cfg.Server.DeployDomain + "/webhook"
 }
 
-// eventsForRepo returns the events to subscribe to for a repo.
-// Subscribes to pull_request if any stack referencing the repo has preview enabled.
-func eventsForRepo(cfg *config.Config, repo string) []string {
-	for _, stack := range cfg.Stacks {
-		if strings.EqualFold(stack.Repo, repo) && stack.Preview != nil && stack.Preview.Enabled {
-			return []string{"push", "pull_request"}
-		}
-	}
-	return []string{"push"}
-}
-
 // formatAPIError wraps a GitHub API error with actionable messaging.
 func formatAPIError(repo string, err error) error {
 	var ghErr *GitHubError
@@ -358,7 +347,7 @@ func syncRepo(ctx context.Context, cfg *config.Config, client *GitHubClient, rep
 	hook, err := client.CreateWebhook(ctx, owner, repoName, CreateWebhookRequest{
 		URL:    targetURL,
 		Secret: webhookSecret,
-		Events: eventsForRepo(cfg, repoFull),
+		Events: []string{"push"},
 	})
 	if err != nil {
 		return errResult(repoFull, formatAPIError(repoFull, err))

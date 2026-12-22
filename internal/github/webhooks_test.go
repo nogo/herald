@@ -8,8 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
-
-	"github.com/nogo/herald/internal/config"
 )
 
 func newTestClient(t *testing.T, handler http.Handler) *GitHubClient {
@@ -191,28 +189,6 @@ func TestDeleteWebhook_Error(t *testing.T) {
 	err := client.DeleteWebhook(context.Background(), "owner", "repo", 99)
 	if err == nil {
 		t.Fatal("expected error, got nil")
-	}
-}
-
-func TestEventsForRepo(t *testing.T) {
-	cfg := &config.Config{
-		Stacks: map[string]config.Stack{
-			"no-preview": {Repo: "nogo/plain"},
-			"with-preview": {
-				Repo:    "nogo/preview-app",
-				Preview: &config.PreviewConfig{Enabled: true, Domain: "*.preview.example.com"},
-			},
-		},
-	}
-
-	got := eventsForRepo(cfg, "nogo/plain")
-	if len(got) != 1 || got[0] != "push" {
-		t.Errorf("plain repo: got %v, want [push]", got)
-	}
-
-	got = eventsForRepo(cfg, "nogo/preview-app")
-	if len(got) != 2 {
-		t.Errorf("preview repo: got %v, want [push pull_request]", got)
 	}
 }
 

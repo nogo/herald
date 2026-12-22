@@ -20,15 +20,14 @@ const (
 )
 
 // Instance is one deployment of a stack on this server: its directory and its
-// compose project. A production stack and each of its previews are separate
-// instances. Instance owns the directory layout, so nothing else joins
+// compose project. Instance owns the directory layout, so nothing else joins
 // "repo", ".env" or "compose.override.yml" onto a deploy dir.
 type Instance struct {
 	Dir     string // deploy dir holding repo/, .env, secrets/, compose.override.yml
 	Project string // docker compose project name
 }
 
-// StackInstance returns the production instance of the named stack.
+// StackInstance returns the instance of the named stack.
 func StackInstance(cfg *config.Config, name string) Instance {
 	return Instance{
 		Dir:     filepath.Join(cfg.Server.ServicesDir, name),
@@ -36,21 +35,12 @@ func StackInstance(cfg *config.Config, name string) Instance {
 	}
 }
 
-// PreviewInstance returns the instance of the preview with the given ID.
-func PreviewInstance(cfg *config.Config, id string) Instance {
-	return Instance{
-		Dir:     filepath.Join(cfg.Server.ServicesDir, "previews", id),
-		Project: projectPrefix + "preview-" + id,
-	}
-}
-
-// StackNameOf returns the production stack a compose project belongs to. It
-// reports false for projects Herald did not create for a production stack:
-// previews and everything outside the herald- prefix. Herald's own caddy
-// project carries the prefix too; see caddy.ProjectName.
+// StackNameOf returns the stack a compose project belongs to. It reports false
+// for projects outside the herald- prefix. Herald's own caddy project carries
+// the prefix too; see caddy.ProjectName.
 func StackNameOf(project string) (string, bool) {
 	name, ok := strings.CutPrefix(project, projectPrefix)
-	if !ok || name == "" || strings.HasPrefix(name, "preview-") {
+	if !ok || name == "" {
 		return "", false
 	}
 	return name, true
@@ -94,12 +84,6 @@ func (i Instance) ComposeFile(stack config.Stack) (string, error) {
 		return "", err
 	}
 	return filepath.Join(i.RepoDir(), name), nil
-}
-
-// ComposeArgs returns the docker compose arguments that address this instance,
-// ready for a subcommand to be appended. Run them from RepoDir.
-func (i Instance) ComposeArgs(composeFile string) []string {
-	return i.composeContext(composeFile).BaseArgs()
 }
 
 // composeContext returns the docker compose invocation for the instance. The

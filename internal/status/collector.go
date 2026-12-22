@@ -19,7 +19,6 @@ import (
 	"github.com/nogo/herald/internal/deployer"
 	githelper "github.com/nogo/herald/internal/git"
 	"github.com/nogo/herald/internal/helper"
-	"github.com/nogo/herald/internal/preview"
 )
 
 // StatusCollector gathers live status from Docker, config, and state files.
@@ -28,7 +27,6 @@ type StatusCollector struct {
 	DataDir string
 	Logger  *slog.Logger
 	Caddy   *caddy.CaddyManager
-	Preview *preview.PreviewManager
 }
 
 // ServerStatus holds a complete snapshot of the server's runtime state.
@@ -37,7 +35,6 @@ type ServerStatus struct {
 	ServerName      string          `json:"server_name"`
 	Caddy           CaddyStatus     `json:"caddy"`
 	Stacks          []StackStatus   `json:"stacks,omitempty"`
-	Previews        []PreviewStatus `json:"previews,omitempty"`
 	Webhooks        []WebhookStatus `json:"webhooks,omitempty"`
 	WebhookSyncedAt time.Time       `json:"webhook_synced_at,omitzero"`
 }
@@ -63,16 +60,6 @@ type StackStatus struct {
 	State           string `json:"state"` // "running", "degraded", "stopped", "not deployed", "error"
 	ContainersUp    int    `json:"containers_up,omitzero"`
 	ContainersTotal int    `json:"containers_total,omitzero"`
-}
-
-// PreviewStatus describes an active preview deployment.
-type PreviewStatus struct {
-	AppName   string    `json:"app_name"`
-	Domain    string    `json:"domain"`
-	Branch    string    `json:"branch"`
-	Age       string    `json:"age"`
-	Commit    string    `json:"commit,omitzero"`
-	CreatedAt time.Time `json:"created_at"`
 }
 
 // WebhookStatus describes the webhook registration state for a repo.
@@ -177,27 +164,6 @@ func (c *StatusCollector) Collect(ctx context.Context) (*ServerStatus, error) {
 	}
 	wg.Wait()
 	s.Stacks = stackStatuses
-
-	// Preview statuses.
-	if c.Preview != nil {
-		previews, err := c.Preview.List()
-		if err != nil {
-			c.Logger.Warn("could not list previews", "error", err)
-		} else {
-			ps := make([]PreviewStatus, len(previews))
-			for i, p := range previews {
-				ps[i] = PreviewStatus{
-					AppName:   p.AppName,
-					Domain:    p.Domain,
-					Branch:    p.Branch,
-					Age:       formatAge(time.Since(p.CreatedAt)),
-					Commit:    p.Commit,
-					CreatedAt: p.CreatedAt,
-				}
-			}
-			s.Previews = ps
-		}
-	}
 
 	// Webhook statuses.
 	s.Webhooks, s.WebhookSyncedAt = c.collectWebhookStatuses()
@@ -432,28 +398,4 @@ func readGitHead(ctx context.Context, repoDir string) (string, error) {
 		return "", err
 	}
 	return strings.TrimSpace(string(out)), nil
-}
-
-// formatAge formats a duration as a short human-readable age string.
-func formatAge(d time.Duration) string {
-	switch {
-	case d >= 24*time.Hour:
-		days := int(d.Hours() / 24)
-		if days == 1 {
-			return "1d"
-		}
-		return fmt.Sprintf("%dd", days)
-	case d >= time.Hour:
-		hours := int(d.Hours())
-		if hours == 1 {
-			return "1h"
-		}
-		return fmt.Sprintf("%dh", hours)
-	default:
-		mins := int(d.Minutes())
-		if mins <= 1 {
-			return "1m"
-		}
-		return fmt.Sprintf("%dm", mins)
-	}
 }

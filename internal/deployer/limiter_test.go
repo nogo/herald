@@ -8,15 +8,12 @@ import (
 	"time"
 )
 
-// TestLimiter_BoundsProductionAndPreviewTogether submits more fake deployment
-// requests than the limit, split across "production" and "preview" callers
-// sharing one Limiter (mirroring DeployAsync and PreviewManager.Deploy in the
-// real daemon), and proves the number of concurrently active fake deployments
-// never exceeds the limit while still reaching it.
-func TestLimiter_BoundsProductionAndPreviewTogether(t *testing.T) {
+// TestLimiter_BoundsConcurrentDeployments submits more fake deployment requests
+// than the limit and proves the number of concurrently active ones never
+// exceeds the limit while still reaching it.
+func TestLimiter_BoundsConcurrentDeployments(t *testing.T) {
 	const limit = 4
-	const productionRequests = 12
-	const previewRequests = 12
+	const requests = 24
 
 	l := NewLimiter(limit)
 
@@ -59,11 +56,7 @@ func TestLimiter_BoundsProductionAndPreviewTogether(t *testing.T) {
 	}
 
 	var wg sync.WaitGroup
-	for range productionRequests {
-		wg.Add(1)
-		go submit(&wg)
-	}
-	for range previewRequests {
+	for range requests {
 		wg.Add(1)
 		go submit(&wg)
 	}

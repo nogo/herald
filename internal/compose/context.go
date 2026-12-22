@@ -7,7 +7,7 @@ import (
 )
 
 // Context holds the resolved paths needed to run docker compose commands
-// for a stack or preview.
+// for a stack.
 type Context struct {
 	ProjectName  string
 	ComposeFile  string

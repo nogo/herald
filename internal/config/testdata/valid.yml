@@ -21,9 +21,6 @@ stacks:
       - key: budget/db_password
         type: env
         target: DB_PASSWORD
-    preview:
-      enabled: false
-      domain: "*.preview.example.com"
 
   tracker:
     repo: nogo/budget-app

@@ -22,30 +22,30 @@ Tools run through `go run` at a pinned version, so nothing needs installing.
 
 ### Structure
 - A package belongs to one layer in docs/architecture.md: core, supporting or generic. Supporting packages (`compose`, `caddy`, `secrets`, `github`) never import each other, except `github` → `secrets`. Generic packages (`runner`, `git`, `ui`) import nothing from `internal/`.
-- The deploy pipeline lives once, in `deployer`. Preview, webhook and maintenance call into it; they never repeat a stage.
+- The deploy pipeline lives once, in `deployer`. Webhook and maintenance call into it; they never repeat a stage.
 - A deployment's paths, compose project name and stamps come from `deployer.Instance`. Nothing else joins `"repo"`, `".env"` or `"herald-"`.
 - The data dir's paths (server repo clone, its `config.yml`, bare repo, post-receive hook) come from `config.DataDir`. Nothing else joins `"repo"` or `"server.git"` onto the data dir.
-- `cmd/` parses flags, wires dependencies and prints output. Rules about stacks, previews or secrets go in `internal/`.
+- `cmd/` parses flags, wires dependencies and prints output. Rules about stacks, routes or secrets go in `internal/`.
 - Concrete types by default. An interface is declared by its consumer, holds only the methods that consumer calls, and exists only once a second implementation exists. A test fake counts (`maintenance.stackDeployer`).
 - Dependencies arrive as exported struct fields or constructor arguments. A field that may be nil is documented on the field and falls back in one accessor (`Deployer.ui()` returns `ui.Nop()`).
 - Logic reads no environment variables. The config loader resolves env references; everything else gets its values from `config.Config`.
 
 ### Naming
-- Packages: one short lowercase word, named for what they provide (`secrets`, `preview`), never `util` or `common`.
+- Packages: one short lowercase word, named for what they provide (`secrets`, `status`), never `util` or `common`.
 - Name the domain, not the mechanism: a stack is a stack in every package. Herald dropped app/service once; don't bring back synonyms.
 - Test names: `TestThing` or `TestThing_Condition` for one behaviour (`TestRemove_ComposeDownFailurePreservesState`). The name says what must hold.
 
 ### Errors
 - Wrap with `%w` and a lowercase gerund for the step that failed: `fmt.Errorf("loading config: %w", err)`. Never `%v` on an error.
 - Errors the operator sees say what to do next (`"docker is not installed or not accessible; install Docker and …"`). Config validation errors name the key.
-- A failure that would leave state inconsistent is returned, not logged. A step that may fail without harm is logged at Warn, with a comment saying why it is best-effort (see `preview.Remove`).
+- A failure that would leave state inconsistent is returned, not logged. A step that may fail without harm is logged at Warn, with a comment saying why it is best-effort (see `Runner.postCommitStatus`).
 - An async API reports "submitted", not "succeeded". `DeployAsync` returning true doesn't mean the deploy worked; callers don't report it as success.
 - Sentinel errors (`ErrLimiterClosed`) and error types (`GitHubError`) only when a caller branches on them. Compare with `errors.Is` / `errors.As`.
 - No `panic` except for programmer errors at init: a broken embedded template, a bad `regexp.MustCompile`.
 
 ### Concurrency and state
 - A long-running component takes its config as a `*config.Live` and calls `Load()` on every use. Never keep a `*config.Config` that outlives one request or deploy: a reload must reach every component without a restart.
-- Per-key serialisation uses one `sync.Map` of `*sync.Mutex` and `LoadOrStore` (stack locks, preview op locks). A mutex field carries a comment saying what it guards.
+- Per-key serialisation uses one `sync.Map` of `*sync.Mutex` and `LoadOrStore` (`Deployer.getStackLock`). A mutex field carries a comment saying what it guards.
 - State files are written to a temp file in the same directory, then `os.Rename`d. Never write the target in place.
 - Every external command gets a context: `exec.CommandContext`. Use `runner.RunCmd` / `RunCmdStream` when output goes to logs or the UI.
 - An `io.Writer` from `ui.UI` may be nil (`ui.Nop`). Code that writes to one checks for nil first.
@@ -57,7 +57,7 @@ Tools run through `go run` at a pinned version, so nothing needs installing.
 - External binaries (`docker`, `git`) are faked by putting a script on `PATH` (`installFakeDocker`), not by putting a Go interface in front of `exec`.
 - Fixtures live in `testdata/` next to the test (`internal/config/testdata/`).
 - stdlib `testing` only: `t.Errorf` / `t.Fatalf` with got/want messages. No testify, no mock generators.
-- A bug fix starts with a test that fails for that bug's reason: the recent preview, limiter and sync fixes each landed with one.
+- A bug fix starts with a test that fails for that bug's reason: the limiter and sync fixes each landed with one.
 - Never a fixed `time.Sleep` as the wait. Wait on a channel or `WaitGroup`, or poll a condition until a deadline and fail with a message (`waitForFile`).
 
 ### Dependencies

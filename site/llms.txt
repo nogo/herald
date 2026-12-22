@@ -11,11 +11,10 @@ Herald is a single Go binary that runs as a systemd service. It has no database 
 - Native stacks live in `config.yml` alone: `native:` names the release URL and its SHA-256. The binary runs as a `DynamicUser` service; it reaches localhost and its `native.allow` addresses only.
 - A root helper (`herald-helper`) holds the secret store and installs Quadlet and native stacks. Each Quadlet stack runs as its own user `herald-<stack>` behind an egress firewall that blocks private ranges except `allow_private`. `limits` caps a Quadlet or native stack (default 2G memory, no swap, 1024 tasks). `sudo herald helper pin <stack>` lets only root deploy it.
 - `server.proxy: docker` (default) runs Caddy as caddy-docker-proxy; `quadlet` runs it as a rootless Quadlet unit and refuses compose stacks. Nothing with a domain means no Caddy at all.
-- Stack names `caddy`, `helper`, `herald`, `herald-*` and `preview-*` are reserved.
+- Stack names `caddy`, `helper`, `herald` and `herald-*` are reserved.
 - The source is either `repo:` (a GitHub repo, `owner/name`) or `path:` (a directory in the server repo that contains a `compose.yml`, or Quadlet files). Never both.
 - Repo stacks track `branch:` (default `main`) or a fixed `tag:`, never both. `tag_pattern:` auto-deploys matching tag pushes and needs `branch:`.
 - Path stacks redeploy on a server repo push only with `auto_deploy: true`, and only when their directory changed. `update:` runs a script after `compose up`.
-- `preview:` works on repo stacks only and needs a wildcard domain. Previews get no secrets. Pull requests from forks never start a preview.
 - The same repo can be deployed several times under different stack names, branches, tags, or domains.
 - Compose projects are named `herald-<stack>`. Use plain `docker compose` / `docker logs`, `sudo systemctl --user -M herald-<stack>@ status <stack>.service` for Quadlet stacks, `journalctl -u herald-<stack>` for native stacks; Herald does not wrap them.
 
@@ -38,9 +37,6 @@ stacks:
         target: DB_PASSWORD
         type: env
         generate: alphanumeric        # created on the server at first deploy
-    preview:
-      enabled: true
-      domain: "*.preview.myapp.example.com"
 
   nextcloud:
     path: stacks/nextcloud
@@ -78,13 +74,12 @@ herald doctor               Diagnose problems, print fix commands
 herald secret set|list      Manage secrets (set with sudo)
 herald helper seal-key      Seal the master key to this machine
 herald helper pin <stack>   Let only root deploy a stack
-herald preview list|remove|cleanup
 ```
 
 ## Docs
 
 - [README](https://raw.githubusercontent.com/nogo/herald/main/README.md): install, setup, commands, comparison
-- [Config reference](https://raw.githubusercontent.com/nogo/herald/main/docs/config.md): every field, routing, secrets, previews
+- [Config reference](https://raw.githubusercontent.com/nogo/herald/main/docs/config.md): every field, routing, secrets
 - [Security model](https://raw.githubusercontent.com/nogo/herald/main/SECURITY.md): what is encrypted, isolated, and exposed
 
 ## Optional

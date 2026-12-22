@@ -39,8 +39,8 @@ type Deployer struct {
 	// stacks the same way.
 	Native NativeRuntime
 
-	// Limiter bounds actual concurrent deployment work, shared with preview
-	// deploys and with production deploys dispatched by maintenance. Daemon
+	// Limiter bounds actual concurrent deployment work, whether a webhook or
+	// the maintenance pass dispatched it. Daemon
 	// callers set it; CLI callers (herald deploy/sync, which never run deploys
 	// concurrently) leave it nil and DeployAsync runs unbounded.
 	Limiter *Limiter
@@ -262,7 +262,7 @@ func (d *Deployer) Deploy(ctx context.Context, stackName, ref string) error {
 		return deployErr
 	}
 
-	deployErr = Up(ctx, inst, UpSpec{
+	deployErr = up(ctx, inst, upSpec{
 		StackName:      stackName,
 		Domain:         stack.Domain,
 		ComposeFile:    composeFile,

@@ -91,7 +91,7 @@ type publicService struct {
 }
 
 // publicStatus is the entire public page data. It deliberately carries no domain,
-// server name, source, ref, commit, preview, or webhook information.
+// server name, source, ref, commit, or webhook information.
 type publicStatus struct {
 	Overall   string // "operational", "degraded" or "down"; "" when no stack is public
 	Services  []publicService

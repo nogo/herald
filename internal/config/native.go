@@ -123,7 +123,7 @@ func validateNativeStack(name string, stack Stack) error {
 	}{
 		{"service", stack.Service != ""}, {"port", stack.Port != ""}, {"compose", stack.Compose != ""},
 		{"override", stack.Override != ""}, {"env_file", stack.EnvFile != ""}, {"config", stack.ConfigFile != ""},
-		{"update", stack.UpdateScript != ""}, {"preview", stack.Preview != nil}, {"branch", stack.Branch != ""},
+		{"update", stack.UpdateScript != ""}, {"branch", stack.Branch != ""},
 		{"tag", stack.Tag != ""}, {"tag_pattern", stack.TagPattern != ""},
 	} {
 		if k.set {

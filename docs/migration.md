@@ -2,7 +2,7 @@
 
 ## Moving a server to Podman
 
-A server can move to Podman one stack at a time. Compose, Quadlet and native stacks run side by side until the last compose stack is gone. Repo stacks and previews run on compose only, so a server that needs them keeps Docker; a single-binary app can move to `runtime: native` instead.
+A server can move to Podman one stack at a time. Compose, Quadlet and native stacks run side by side until the last compose stack is gone. Repo stacks run on compose only, so a server that needs them keeps Docker; a single-binary app can move to `runtime: native` instead.
 
 ### Prepare the server
 
@@ -23,6 +23,10 @@ Once no compose stack remains, set `server.proxy: quadlet` and push. The next ma
 The Quadlet Caddy starts with an empty certificate store. The maintenance pass restores the ACME account from its backup in the secrets store, so the account stays the same, but Caddy issues every certificate again. On a server with many domains, mind the Let's Encrypt rate limits. Setting `server.proxy` back to `docker` starts the old container with its certificates.
 
 When Docker is no longer needed, uninstall it and run the installer again: the unit then drops `docker.service` and the Docker socket.
+
+## 5.1 to 6.0
+
+**Preview environments are gone.** Delete `preview:` from `config.yml`; until then Herald ignores it and logs a warning. If previews are running, remove them **before** the upgrade with `herald preview remove <id>`. After it, `herald sync` reports a leftover one as the orphan `herald-preview-<id>`; remove that with `docker compose -p herald-preview-<id> down --volumes` and delete `<services_dir>/previews/`.
 
 ## 5.0 to 5.1
 

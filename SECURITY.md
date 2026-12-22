@@ -26,8 +26,6 @@ details live in [docs/security.md](docs/security.md). Key points:
   without. Pin high-value stacks with `sudo herald helper pin <stack>`.
 - Compose deploy directories under `services_dir` hold **cleartext** `.env` and
   Docker secret files (mode 0600). Exclude them from backups or protect those backups.
-- Preview environments receive **no secrets**, and pull requests from forks cannot
-  trigger them.
 
 ## Supported Versions
 

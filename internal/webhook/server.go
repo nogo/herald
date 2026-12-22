@@ -126,15 +126,13 @@ type DeployRequest struct {
 
 // Server is the webhook HTTP server.
 type Server struct {
-	Config            *config.Live
-	Secret            string
-	Verbose           bool
-	Web               *web.WebHandler                      // optional status page handler; nil disables status page
-	OnDeploy          func(DeployRequest)                  // called for each matched app; must be non-nil
-	IaCRepo           string                               // GitHub full name of the server IaC repo, e.g. "nogo/srv2"
-	OnIaCPush         func()                               // called when a push to IaCRepo is received; may be nil
-	OnPreviewDeploy   func(appName, branch, commit string) // called for preview-enabled apps on non-default branches
-	OnPreviewTeardown func(appName, branch string)         // called when a preview branch is deleted or PR closed
+	Config    *config.Live
+	Secret    string
+	Verbose   bool
+	Web       *web.WebHandler     // optional status page handler; nil disables status page
+	OnDeploy  func(DeployRequest) // called for each matched app; must be non-nil
+	IaCRepo   string              // GitHub full name of the server IaC repo, e.g. "nogo/srv2"
+	OnIaCPush func()              // called when a push to IaCRepo is received; may be nil
 
 	seen seenBodies // signed bodies already handled; a repeat is a replay
 }
@@ -250,9 +248,6 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request, failedSig
 	}
 
 	var repo, branch, commit, cloneURL string
-	var isDelete bool     // true when a push event deletes a branch
-	var prAction string   // pull_request action: "opened", "closed", "synchronize"
-	var prHeadRepo string // pull_request head repo full name; differs from base on fork PRs
 
 	switch eventType {
 	case "push":
@@ -265,7 +260,7 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request, failedSig
 		repo = p.Repository.FullName
 		commit = p.After
 		cloneURL = p.Repository.CloneURL
-		isDelete = p.Deleted || strings.HasPrefix(p.After, "000000")
+		isDelete := p.Deleted || strings.HasPrefix(p.After, "000000")
 
 		if strings.HasPrefix(p.Ref, "refs/tags/") {
 			tagName := strings.TrimPrefix(p.Ref, "refs/tags/")
@@ -276,22 +271,6 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request, failedSig
 			return
 		}
 		branch = strings.TrimPrefix(p.Ref, "refs/heads/")
-
-	case "pull_request":
-		var p PullRequestPayload
-		if err := json.Unmarshal(body, &p); err != nil {
-			slog.Error("parsing pull_request payload", "error", err)
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid payload"})
-			return
-		}
-		repo = p.Repository.FullName
-		branch = p.PullRequest.Head.Ref
-		commit = p.PullRequest.Head.SHA
-		cloneURL = p.Repository.CloneURL
-		prAction = p.Action
-		if p.PullRequest.Head.Repo != nil {
-			prHeadRepo = p.PullRequest.Head.Repo.FullName
-		}
 
 	default:
 		slog.Info("webhook", "event", eventType, "result", "event ignored")
@@ -317,7 +296,7 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request, failedSig
 
 	// Check for IaC repo push (stacks auto-deploy).
 	iacPush := s.IaCRepo != "" && strings.EqualFold(repo, s.IaCRepo) && s.OnIaCPush != nil
-	if eventType == "push" && iacPush {
+	if iacPush {
 		slog.Info("webhook",
 			"event", eventType,
 			"repo", repo,
@@ -326,28 +305,9 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request, failedSig
 		s.dispatch(s.OnIaCPush)
 	}
 
-	// Trigger preview deploy/teardown for preview-enabled apps. For pull_request
-	// events, only same-repo PRs are eligible: a fork PR's head ref/commit is
-	// attacker-controlled, so it must not spin up an environment.
-	previewTriggered := false
-	if eventType == "pull_request" && !strings.EqualFold(prHeadRepo, repo) {
-		slog.Info("webhook",
-			"event", eventType,
-			"repo", repo,
-			"head_repo", prHeadRepo,
-			"result", "ignored: preview skipped for fork PR",
-		)
-	} else {
-		previewTriggered = s.handlePreviewEvent(repo, branch, commit, eventType, isDelete, prAction)
-	}
-
 	if len(matchedNames) == 0 {
 		if iacPush {
 			writeJSON(w, http.StatusOK, map[string]string{"message": "accepted: IaC repo push"})
-			return
-		}
-		if previewTriggered {
-			writeJSON(w, http.StatusOK, map[string]string{"message": "accepted: preview"})
 			return
 		}
 		slog.Info("webhook",
@@ -423,56 +383,6 @@ func (s *Server) handleTagPush(repo, tag, commit, cloneURL string) {
 		}
 		s.dispatch(func() { s.OnDeploy(req) })
 	}
-}
-
-// handlePreviewEvent dispatches preview deploy or teardown for preview-enabled apps.
-// Returns true if any preview action was triggered.
-func (s *Server) handlePreviewEvent(repo, branch, commit, eventType string, isDelete bool, prAction string) bool {
-	if s.OnPreviewDeploy == nil && s.OnPreviewTeardown == nil {
-		return false
-	}
-	triggered := false
-	for name, stack := range s.Config.Load().Stacks {
-		if stack.Repo == "" || stack.Preview == nil || !stack.Preview.Enabled || !strings.EqualFold(stack.Repo, repo) {
-			continue
-		}
-		switch eventType {
-		case "push":
-			if branch == stack.Branch {
-				// Default branch push → production deploy, not a preview.
-				continue
-			}
-			if isDelete {
-				if s.OnPreviewTeardown != nil {
-					triggered = true
-					nm := name
-					s.dispatch(func() { s.OnPreviewTeardown(nm, branch) })
-				}
-			} else {
-				if s.OnPreviewDeploy != nil {
-					triggered = true
-					nm := name
-					s.dispatch(func() { s.OnPreviewDeploy(nm, branch, commit) })
-				}
-			}
-		case "pull_request":
-			switch prAction {
-			case "opened", "synchronize":
-				if s.OnPreviewDeploy != nil {
-					triggered = true
-					nm := name
-					s.dispatch(func() { s.OnPreviewDeploy(nm, branch, commit) })
-				}
-			case "closed":
-				if s.OnPreviewTeardown != nil {
-					triggered = true
-					nm := name
-					s.dispatch(func() { s.OnPreviewTeardown(nm, branch) })
-				}
-			}
-		}
-	}
-	return triggered
 }
 
 func (s *Server) verifySignature(body []byte, sigHeader string) bool {

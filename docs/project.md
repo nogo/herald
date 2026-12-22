@@ -4,7 +4,7 @@
 
 Your repo. Your server. Herald in between.
 
-Herald turns a single server into a GitHub-driven deploy target for Docker Compose stacks and rootless Podman Quadlet stacks. App repo pushes deploy stacks. Server repo pushes update deployment wiring. Herald handles the glue between GitHub, Docker Compose or Podman, Caddy TLS, encrypted secrets, preview environments, and operational status.
+Herald turns a single server into a GitHub-driven deploy target for Docker Compose stacks and rootless Podman Quadlet stacks. App repo pushes deploy stacks. Server repo pushes update deployment wiring. Herald handles the glue between GitHub, Docker Compose or Podman, Caddy TLS, encrypted secrets, and operational status.
 
 Without GitHub, the server repo is a bare repo on the server itself (`herald init` with no argument). The operator's `git push` over SSH is the deploy path; no GitHub token or `deploy_domain` is needed.
 
@@ -28,11 +28,9 @@ Herald's value is the wiring you'd never want to do by hand:
 
 5. **Automatic TLS** — Caddy provisions certificates for every domain declared in config. Adding a domain is one line in YAML.
 
-6. **Preview environments** — Push a branch, get an isolated deployment with its own subdomain. Merge or close the PR, it tears down. Zero config beyond enabling it.
+6. **Private operations, public availability** — Detailed status and diagnosis are for the admin. Public badges/status pages should expose only whether opted-in services are up, degraded, or down.
 
-7. **Private operations, public availability** — Detailed status and diagnosis are for the admin. Public badges/status pages should expose only whether opted-in services are up, degraded, or down.
-
-8. **Same repo, N deploys** — One GitHub repo can be deployed multiple times under different names, branches, tags, or domains. No other self-hosted tool does this cleanly.
+7. **Same repo, N deploys** — One GitHub repo can be deployed multiple times under different names, branches, tags, or domains. No other self-hosted tool does this cleanly.
 
 Herald is **not** a Docker Compose wrapper. If the user is running `herald` commands that they could run with `docker compose` directly, herald is failing at its job. Every command should do something the user can't trivially do themselves.
 

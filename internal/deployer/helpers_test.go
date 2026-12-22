@@ -333,8 +333,6 @@ func writeTestCompose(t *testing.T, dir, content string) string {
 	return path
 }
 
-// Production and previews both reach GenerateOverride through Up, so the
-// routing decision is tested here once for the shared path.
 func TestGenerateOverrideRouting(t *testing.T) {
 	const webAndDB = "services:\n  db:\n    image: postgres\n  web:\n    ports:\n      - \"8080:8080\"\n"
 	gen := func(t *testing.T, compose, service, port string) ([]byte, error) {

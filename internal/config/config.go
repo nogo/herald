@@ -156,8 +156,9 @@ type Stack struct {
 	// Secrets
 	Secrets []SecretRef `yaml:"secrets,omitempty" json:"secrets,omitzero"`
 
-	// Preview (repo: stacks only)
-	Preview *PreviewConfig `yaml:"preview,omitempty" json:"preview,omitzero"`
+	// Preview catches the key of the preview environments Herald 5 had, so a
+	// leftover is named in a warning instead of being ignored in silence.
+	Preview any `yaml:"preview,omitempty" json:"-"`
 
 	// Path-stack specific
 	AutoDeploy   bool   `yaml:"auto_deploy,omitempty" json:"auto_deploy,omitzero"`
@@ -274,11 +275,6 @@ type SecretRef struct {
 	Length   int    `yaml:"length,omitempty"   json:"length,omitzero"`
 }
 
-type PreviewConfig struct {
-	Enabled bool   `yaml:"enabled"          json:"enabled,omitzero"`
-	Domain  string `yaml:"domain,omitempty" json:"domain,omitzero"`
-}
-
 // DefaultPort is where herald serve listens when server.port is unset, and
 // where the CLI commands that talk to the daemon look for it.
 const DefaultPort = 9483
@@ -319,6 +315,9 @@ func Load(path string) (*Config, error) {
 
 	// Apply defaults for repo stacks.
 	for name, stack := range cfg.Stacks {
+		if stack.Preview != nil {
+			slog.Warn("herald no longer has preview environments; delete the preview: key", "stack", name)
+		}
 		if stack.Repo != "" {
 			if stack.Branch == "" && stack.Tag == "" {
 				stack.Branch = "main"
@@ -396,7 +395,6 @@ func validateQuadletStack(name string, stack Stack) error {
 		{"env_file", stack.EnvFile != ""},
 		{"config", stack.ConfigFile != ""},
 		{"update", stack.UpdateScript != ""},
-		{"preview", stack.Preview != nil},
 	}
 	for _, k := range composeOnly {
 		if k.set {
@@ -434,16 +432,14 @@ func validateQuadletStack(name string, stack Stack) error {
 
 // reservedStackName says why a stack name would collide with something
 // herald runs itself, or "" when the name is free. A stack's compose project
-// is herald-<name>, its preview projects are herald-preview-<id>, and its
-// Quadlet units are <name> or <name>-*, next to Caddy's herald-caddy units.
+// is herald-<name> and its Quadlet units are <name> or <name>-*, next to
+// Caddy's herald-caddy units.
 func reservedStackName(name string) string {
 	switch {
 	case name == "caddy":
 		return "its compose project herald-caddy is Caddy's"
 	case name == "herald", strings.HasPrefix(name, "herald-"):
 		return "its Quadlet units could be named herald-caddy, which is Caddy's"
-	case strings.HasPrefix(name, "preview-"):
-		return "compose projects herald-preview-* belong to preview environments"
 	case name == "helper":
 		return "a native stack's service would be herald-helper.service, the helper's"
 	}
@@ -616,14 +612,6 @@ func validate(cfg *Config) error {
 					return err
 				}
 			}
-			if stack.Preview != nil && stack.Preview.Enabled {
-				if stack.Preview.Domain == "" {
-					return fmt.Errorf("stack %q: preview.domain is required when preview.enabled is true", name)
-				}
-				if !strings.Contains(stack.Preview.Domain, "*") {
-					return fmt.Errorf("stack %q: preview.domain must contain a wildcard (*)", name)
-				}
-			}
 		}
 
 		if stack.Path != "" {
@@ -632,9 +620,6 @@ func validate(cfg *Config) error {
 			}
 			if stack.Branch != "" || stack.Tag != "" || stack.TagPattern != "" {
 				return fmt.Errorf("stack %q: branch, tag, and tag_pattern are not valid for path stacks", name)
-			}
-			if stack.Preview != nil {
-				return fmt.Errorf("stack %q: preview is not valid for path stacks", name)
 			}
 			if stack.Compose != "" {
 				return fmt.Errorf("stack %q: compose is not valid for path stacks", name)

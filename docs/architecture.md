@@ -10,7 +10,7 @@ Herald is two processes. The daemon (`herald serve`, user `herald`) faces the ne
 
 ## Domain Model
 
-One entity: the **stack**. A stack is anything herald deploys — your app from GitHub, a Nextcloud instance from your IaC repo, a preview environment for a feature branch. The only difference is where the source lives and what triggers a deploy.
+One entity: the **stack**. A stack is anything herald deploys — your app from GitHub, a Nextcloud instance from your IaC repo. The only difference is where the source lives and what triggers a deploy.
 
 ```yaml
 stacks:
@@ -55,21 +55,17 @@ A native stack forks after preflight too:
 3. **Download** — the release from `native.url` into the deploy directory, checked against `native.sha256`, reused while the pin stays.
 4. **Apply** — the daemon streams the binary to the helper, which stores it root-owned under its own SHA-256, seals each secret with `systemd-creds` for this machine, writes `herald-<stack>.service` (DynamicUser, sandbox, address allow list) and restarts it.
 
-Preview environments are the same pipeline with an ephemeral lifecycle: deploy on branch push, teardown on merge/delete.
-
 Post-deploy hooks (`update:`) run after compose up for stacks that need custom migration or restart logic.
 
 ## Domain Map
 
 ### Core — what only herald knows
 
-**`config`** — The domain model. Defines stacks, secrets, previews, server identity. Innermost package, no outward imports. This is the language of herald.
+**`config`** — The domain model. Defines stacks, secrets, routes, server identity. Innermost package, no outward imports. This is the language of herald.
 
 **`deployer`** — The single deploy orchestrator. Owns the pipeline above. Source resolution is a strategy fork within one `Deploy()` function, not separate packages. Handles deploy serialization (per-stack locking, drop excess). Owns a deployment's on-disk layout, compose project name and deploy stamps (`Instance`): other packages ask it instead of joining paths or `herald-` prefixes themselves.
 
-**`webhook`** — Translates GitHub events into deploy intents. Matches repo+branch+tag to stacks, routes preview events, verifies HMAC signatures. Herald-specific matching logic that no external tool provides.
-
-**`preview`** — Preview environment lifecycle management. State tracking, subdomain derivation, cleanup of stale environments. Uses deployer for the actual deploy (`deployer.Up`) — does not duplicate the pipeline. Previews get no secrets.
+**`webhook`** — Translates GitHub events into deploy intents. Matches repo+branch+tag to stacks, verifies HMAC signatures. Herald-specific matching logic that no external tool provides.
 
 **`maintenance`** — The one maintenance pass behind `herald sync`, daemon startup and IaC pushes: pull, reload and validate config, ensure Caddy, reconcile webhooks, survey stacks. Reports everything; the only thing it acts on is a changed `auto_deploy` path stack.
 
@@ -124,13 +120,12 @@ Post-deploy hooks (`update:`) run after compose up for stacks that need custom m
      │  caddy  │   │  runner   │  │   ui    │
      └─────────┘   └───────────┘  └─────────┘
 
-     preview uses deployer (does not duplicate it)
-     webhook dispatches to deployer and preview
+     webhook dispatches to deployer
      deployer reaches the helper (helper.Client, through sockhttp) for Quadlet and native stacks
      caddy reaches the herald user's systemd manager through systemd
 ```
 
-One orchestrator. Supporting packages are leaves. No circular dependencies. Preview delegates to deployer instead of reimplementing the pipeline.
+One orchestrator. Supporting packages are leaves. No circular dependencies.
 
 ## Command Surface
 
@@ -145,7 +140,6 @@ Commands exist only when herald adds value beyond `docker compose`:
 | `herald status` | Cross-stack view impossible without herald's model |
 | `herald secret set/list` | Encrypted store, held by the helper |
 | `herald helper seal-key/pin/unpin/migrate` | Root-side administration of the helper |
-| `herald preview list/remove/cleanup` | Ephemeral lifecycle management |
 | `herald init/install/auth` | One-time setup |
 | `herald sync` | Pull IaC repo + reconcile config + sync webhooks |
 
@@ -169,9 +163,6 @@ Not included: `logs`, `exec`, or anything that's just `docker compose <cmd>` wit
   deployed_ref                last deployed ref: <ref>@<commit>, or path@<IaC commit>
   deployed_config             config fingerprint of the last deploy (drift detection)
   quadlet/                    Quadlet stacks: staged units, checked before install
-
-/opt/deploy/previews/
-  <stack>-<branch>/           ephemeral preview environments (same structure)
 
 /opt/deploy/caddy/            caddy-docker-proxy, or the Caddyfile (and DNS-01 Dockerfile) of the Quadlet Caddy
 

@@ -20,7 +20,6 @@ import (
 	githelper "github.com/nogo/herald/internal/git"
 	"github.com/nogo/herald/internal/github"
 	"github.com/nogo/herald/internal/maintenance"
-	"github.com/nogo/herald/internal/preview"
 	"github.com/nogo/herald/internal/status"
 	"github.com/nogo/herald/internal/web"
 	"github.com/nogo/herald/internal/webhook"
@@ -60,10 +59,8 @@ var serveCmd = &cobra.Command{
 		// maintenance pass publishes reloads here so handlers never race a swap.
 		live := config.NewLive(Cfg)
 
-		// deployLimiter bounds actual simultaneous production and preview
-		// deployments (unlike the webhook dispatch below, which returns
-		// immediately). It is shared by the deployer and preview manager so the
-		// two compete for one fixed pool of capacity.
+		// deployLimiter bounds actual simultaneous deployments (unlike the
+		// webhook dispatch below, which returns immediately).
 		deployLimiter := deployer.NewLimiter(deployer.MaxConcurrentDeployments)
 
 		d := &deployer.Deployer{
@@ -73,14 +70,6 @@ var serveCmd = &cobra.Command{
 			Secrets: store,
 			Logger:  slog.Default(),
 			DataDir: dataDir,
-			Limiter: deployLimiter,
-		}
-
-		previewMgr := &preview.PreviewManager{
-			Config:  live,
-			Secrets: store,
-			DataDir: dataDir,
-			Logger:  slog.Default(),
 			Limiter: deployLimiter,
 		}
 
@@ -98,7 +87,6 @@ var serveCmd = &cobra.Command{
 			DataDir: dataDir,
 			Logger:  slog.Default(),
 			Caddy:   caddyMgr,
-			Preview: previewMgr,
 		}
 		webHandler := web.NewWebHandler(collector, live, slog.Default())
 		if !noHTTP && webHandler != nil {
@@ -153,20 +141,6 @@ var serveCmd = &cobra.Command{
 					"webhooks_created", rep.Webhooks.Created,
 					"webhooks_pruned", rep.Webhooks.Pruned,
 					"orphans", len(rep.Orphans))
-			},
-			OnPreviewDeploy: func(appName, branch, commit string) {
-				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
-				defer cancel()
-				if err := previewMgr.Deploy(ctx, appName, branch, commit); err != nil {
-					slog.Error("preview deploy failed", "app", appName, "branch", branch, "error", err)
-				}
-			},
-			OnPreviewTeardown: func(appName, branch string) {
-				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-				defer cancel()
-				if err := previewMgr.Teardown(ctx, appName, branch); err != nil {
-					slog.Error("preview teardown failed", "app", appName, "branch", branch, "error", err)
-				}
 			},
 		}
 

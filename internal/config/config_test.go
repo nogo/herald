@@ -1,6 +1,8 @@
 package config_test
 
 import (
+	"bytes"
+	"log/slog"
 	"os"
 	"slices"
 	"strings"
@@ -52,9 +54,6 @@ func TestLoad_Valid(t *testing.T) {
 	}
 	if len(budget.Secrets) != 1 || budget.Secrets[0].Type != "env" {
 		t.Errorf("budget secrets: %+v", budget.Secrets)
-	}
-	if budget.Preview == nil {
-		t.Error("budget.preview is nil")
 	}
 
 	nextcloud := cfg.Stacks["nextcloud"]
@@ -298,29 +297,14 @@ stacks:
 	assertContains(t, err.Error(), "invalid-type")
 }
 
-func TestLoad_PreviewEnabledWithoutDomain(t *testing.T) {
-	tmp := writeTempConfig(t, `
-server:
-  name: test
-  deploy_domain: deploy.example.com
-  acme_email: ops@example.com
-  services_dir: /opt
-stacks:
-  myapp:
-    repo: owner/repo
-    branch: main
-    domain: myapp.example.com
-    preview:
-      enabled: true
-`)
-	_, err := config.Load(tmp)
-	if err == nil {
-		t.Fatal("expected error, got nil")
-	}
-	assertContains(t, err.Error(), "preview.domain")
-}
+// Servers upgrading from Herald 5 may still carry preview:. It must not stop
+// the daemon, and must not be ignored in silence either.
+func TestLoad_LeftoverPreviewWarns(t *testing.T) {
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
 
-func TestLoad_PreviewDomainWithoutWildcard(t *testing.T) {
 	tmp := writeTempConfig(t, `
 server:
   name: test
@@ -330,17 +314,17 @@ server:
 stacks:
   myapp:
     repo: owner/repo
-    branch: main
     domain: myapp.example.com
     preview:
       enabled: true
-      domain: preview.example.com
+      domain: "*.preview.example.com"
 `)
-	_, err := config.Load(tmp)
-	if err == nil {
-		t.Fatal("expected error, got nil")
+	if _, err := config.Load(tmp); err != nil {
+		t.Fatalf("a leftover preview: key stopped the config from loading: %v", err)
 	}
-	assertContains(t, err.Error(), "wildcard")
+	if !strings.Contains(logs.String(), "preview") || !strings.Contains(logs.String(), "stack=myapp") {
+		t.Errorf("logs = %q, want a warning naming preview and the stack", logs.String())
+	}
 }
 
 func TestLoad_PathStackWithBranch(t *testing.T) {
@@ -381,27 +365,6 @@ stacks:
 		t.Fatal("expected error for path stack with tag")
 	}
 	assertContains(t, err.Error(), "tag")
-}
-
-func TestLoad_PathStackWithPreview(t *testing.T) {
-	tmp := writeTempConfig(t, `
-server:
-  name: test
-  deploy_domain: deploy.example.com
-  acme_email: ops@example.com
-  services_dir: /opt
-stacks:
-  svc:
-    path: stacks/svc
-    domain: svc.example.com
-    preview:
-      enabled: false
-`)
-	_, err := config.Load(tmp)
-	if err == nil {
-		t.Fatal("expected error for path stack with preview")
-	}
-	assertContains(t, err.Error(), "preview")
 }
 
 func TestLoad_PathStackWithCompose(t *testing.T) {
@@ -1171,10 +1134,10 @@ func TestNeedsDocker(t *testing.T) {
 }
 
 // Stack names that would collide with Caddy's compose project or Quadlet
-// units, or with preview projects, are refused before anything deploys.
+// units, are refused before anything deploys.
 func TestLoad_ReservedStackNames(t *testing.T) {
 	const head = "server:\n  name: test\n  acme_email: ops@example.com\n  services_dir: /opt\nstacks:\n"
-	for _, name := range []string{"caddy", "herald", "herald-caddy", "preview-x"} {
+	for _, name := range []string{"caddy", "herald", "herald-caddy"} {
 		t.Run(name, func(t *testing.T) {
 			yaml := head + "  " + name + ":\n    path: stacks/x\n    runtime: quadlet\n"
 			_, err := config.Load(writeTempConfig(t, yaml))

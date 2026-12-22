@@ -34,7 +34,6 @@ Every stack has exactly one source. The two are mutually exclusive
 - Ref: `branch:` **xor** `tag:` required (`config.go:231-234`).
 - `tag_pattern:` — glob; requires `branch`, not compatible with fixed `tag`
   (`config.go:236`). Drives auto-deploy on matching tag pushes.
-- `preview:` — repo stacks only; wildcard domain required (`config.go:249-254`).
 - `compose:` / `override:`, `env_file`, `config`, `secrets`, `domain`.
 - On deploy, writes `<deployDir>/deployed_ref` = `ref@commit` (`deployer.go:315`).
 
@@ -45,7 +44,7 @@ Every stack has exactly one source. The two are mutually exclusive
 - `update:` — script run as a **post-deploy hook** after `compose up`
   (`deployer.go:306`). This is the migration hook (e.g. Nextcloud upgrade steps).
 - `override:`, `env_file`, `config`, `secrets`, `domain`.
-- **Not allowed:** `branch`/`tag`/`tag_pattern`, `preview`, `compose`
+- **Not allowed:** `branch`/`tag`/`tag_pattern`, `compose`
   (`config.go:263-271`).
 - Writes `<deployDir>/deployed_ref` = `path@<iacCommit>` recording the IaC commit
   it was deployed from, so a later pass can detect subtree changes. 🔧
@@ -60,12 +59,10 @@ What can cause Herald to act on a stack:
 |---|---------|--------|-------|
 | T1 | App repo push to tracked branch | webhook | `server.go:333` |
 | T2 | App repo tag push matching `tag_pattern` | webhook | `server.go:354` |
-| T3 | App repo non-default branch push / PR | webhook (preview) | `server.go:390` |
 | T4 | IaC repo push | webhook | `serve.go:180` |
 | T5 | `herald deploy <stack>` / `--all` | manual | `cmd/deploy.go` |
 | T6 | `herald sync` | manual | `cmd/sync.go` |
 | T7 | `herald down <stack>` [`--volumes`] | manual | `cmd/down.go` |
-| T8 | `herald preview cleanup` | manual | `cmd/preview.go` |
 | T9 | Daemon startup | — | **none yet** ❌ |
 
 ---
@@ -127,20 +124,7 @@ What can cause Herald to act on a stack:
 
 ---
 
-## 7. Preview scenarios (repo stacks only)
-
-| # | Scenario | Today | Status |
-|---|----------|-------|--------|
-| PV1 | PR opened / synchronize | Deploy preview subdomain | ✅ |
-| PV2 | PR closed | Teardown | ✅ |
-| PV3 | Non-default branch deleted | Teardown | ✅ |
-| PV4 | **Fork** PR | Skipped — head ref/commit is attacker-controlled (`server.go:294`) | ✅ security |
-| PV5 | Stale preview (branch gone, teardown missed) | `herald preview cleanup` | ✅ manual |
-| PV6 | Preview count vs configured limit | next.md references limits in doctor; enforcement not confirmed here | ❓ verify |
-
----
-
-## 8. Failure & recovery scenarios
+## 7. Failure & recovery scenarios
 
 | # | Scenario | Today | Status |
 |---|----------|-------|--------|
@@ -152,7 +136,7 @@ What can cause Herald to act on a stack:
 
 ---
 
-## 9. Gap summary
+## 8. Gap summary
 
 ### Resolved by the maintenance pass
 
@@ -182,7 +166,6 @@ single-flight `internal/maintenance` pass (validate-before-apply, per-context
    the cases. Revisit only if a deploy-*freeze* need appears (likely as `herald
    freeze`, not a config field). `auto_deploy` on a repo stack is currently a silent
    no-op.
-10. **❓ Preview count limit** (PV6) — enforcement unverified.
 
 Next up per `next.md`: read-side fixes (status reads `last-sync.json`, renders path
 stacks), the public availability badge, and `herald doctor` built on the report.
