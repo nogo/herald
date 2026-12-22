@@ -31,6 +31,8 @@ for target in $TARGETS; do
 	mkdir -p "$dir"
 	CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" \
 		go build -trimpath -ldflags "$LDFLAGS" -o "${dir}/herald" .
+	cp LICENSE "$dir/"
+	GOOS="$os" GOARCH="$arch" scripts/licenses.sh >"${dir}/THIRD_PARTY_LICENSES"
 	tar -czf "${DIST}/${name}.tar.gz" -C "$DIST" "$name"
 	rm -rf "$dir"
 done

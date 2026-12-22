@@ -361,4 +361,4 @@ Derived from letter shapes. Unregistered, above 1024.
 
 ## License
 
-BSD-3-Clause
+[Apache-2.0](LICENSE)
