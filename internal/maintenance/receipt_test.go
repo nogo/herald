@@ -30,7 +30,7 @@ func TestReceipt(t *testing.T) {
 			OutcomeFailure, "shop: failed at Compose up, now stopped: image not found", []string{"wiki deployed", "shop failed"}},
 		{"changed stack without its secret",
 			Report{Config: applied, Stacks: []StackReport{{Name: "shop", Action: "blocked", Changed: true, MissingSecrets: []string{"shop/key"}}}},
-			OutcomeFailure, "shop: blocked: missing secrets, set them on the server with: sudo herald secret set shop/key", []string{"shop blocked"}},
+			OutcomeFailure, "shop: blocked: missing secrets: shop/key; on the server, sudo herald secret set <key> for each, then sudo -iu herald herald signal", []string{"shop blocked"}},
 		{"unchanged stack without its secret is not this push's problem",
 			Report{Config: applied, Stacks: []StackReport{{Name: "shop", Action: "blocked", MissingSecrets: []string{"shop/key"}}}},
 			OutcomeSuccess, "config applied, nothing to deploy", nil},

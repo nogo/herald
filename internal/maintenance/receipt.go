@@ -50,13 +50,13 @@ func stackReceipt(s StackReport) (StackReceipt, bool) {
 		r.Outcome = "deploying"
 	case s.Action == "blocked" && s.Changed:
 		r.Outcome = "blocked"
-		r.Message = "missing secrets, set them on the server with: sudo herald secret set " + strings.Join(s.MissingSecrets, ", ")
+		r.Message = "missing secrets: " + strings.Join(s.MissingSecrets, ", ") + "; on the server, sudo herald secret set <key> for each, then sudo -iu herald herald signal"
 	case s.Action == "needs deploy":
 		r.Outcome = "needs deploy"
-		r.Message = "auto_deploy is off, run on the server: herald deploy " + s.Name
+		r.Message = "auto_deploy is off; on the server, sudo -iu herald herald deploy " + s.Name
 	case s.State == "not deployed":
 		r.Outcome = "needs deploy"
-		r.Message = "a first deploy is manual, run on the server: herald deploy " + s.Name
+		r.Message = "a first deploy is manual; on the server, sudo -iu herald herald deploy " + s.Name
 	default:
 		return r, false
 	}
