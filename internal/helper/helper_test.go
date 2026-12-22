@@ -211,7 +211,7 @@ func TestApplyQuadlet_CreatesUserInstallsUnitsDeliversSecrets(t *testing.T) {
 		"podman secret create --replace mail.admin -\nstdin=pw",
 		"podman secret create --replace mail.gen -",
 		"systemctl daemon-reload",
-		"systemctl restart mail.service",
+		"systemctl reset-failed mail.service\nsystemctl restart mail.service",
 	} {
 		if !strings.Contains(calls, want) {
 			t.Errorf("missing call %q in:\n%s", want, calls)

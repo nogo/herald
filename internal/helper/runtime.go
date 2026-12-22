@@ -598,6 +598,10 @@ func run(ctx context.Context, name string, args ...string) error {
 // restartServices restarts a stack's services. systemctl only says that one
 // failed, so the error adds what Podman said, or where the app's output is.
 func restartServices(ctx context.Context, services ...string) error {
+	// A broken version that kept restarting has used up systemd's start limit,
+	// and the version that fixes it would be refused. Fails on a unit that never
+	// ran, which has no limit to reset.
+	_ = run(ctx, "systemctl", append([]string{"reset-failed"}, services...)...)
 	since := time.Now()
 	err := run(ctx, "systemctl", append([]string{"restart"}, services...)...)
 	if err == nil {
