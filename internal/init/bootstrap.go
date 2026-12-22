@@ -304,12 +304,12 @@ func Bootstrap(ctx context.Context, w io.Writer, opts Options) error {
 			continue // path stacks don't need cloning
 		}
 		stackRepoDir := filepath.Join(cfg.Server.ServicesDir, stackName, "repo")
-		fmt.Fprintf(w, "  → %-10s %s:%s → %s\n", stackName, stack.Repo, stack.Branch, stackRepoDir)
+		fmt.Fprintf(w, "  → %-10s %s:%s → %s\n", stackName, stack.Repo, stack.Ref(), stackRepoDir)
 		if err := os.MkdirAll(filepath.Dir(stackRepoDir), 0755); err != nil {
 			fmt.Fprintf(w, "    ✗ %v\n", err)
 			continue
 		}
-		if err := git.CloneOrFetch(ctx, token, stackRepoDir, git.RepoURL(stack.Repo), stack.Branch); err != nil {
+		if err := git.CloneOrFetch(ctx, token, stackRepoDir, git.RepoURL(stack.Repo), stack.Ref()); err != nil {
 			fmt.Fprintf(w, "    ✗ %v\n", err)
 		} else {
 			cloned++
