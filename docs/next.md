@@ -14,6 +14,7 @@ The maintenance pass behind `herald sync`, daemon startup and server-repo pushes
 - **Custom `services_dir`** needs a hand edit of `ReadWritePaths` in the systemd unit. The installer could take the directory as an option.
 - **`runtime: unit`** ([#28](https://github.com/nogo/herald/issues/28)). Deliver a stack's secrets to a systemd user unit, on this server or another machine over SSH, with `systemd-creds encrypt --user` on the target, then restart the unit. Herald deploys nothing there. Tested by hand on systemd 262.
 - **Certificate migration between the two Caddy modes.** Switching `server.proxy` starts the other Caddy with an empty store. The maintenance pass restores the ACME account from its backup in the secrets store, so the account and CAA `accounturi` pins survive, but every certificate is issued again. Copying the certificates across would avoid that burst against the rate limits.
+- **Wait for a build that still runs.** A server push can name an image that GitHub Actions is still building. Today the stack is `blocked` until the next push or `herald sync`. Herald could ask GitHub whether the build of that commit runs, wait only then, and report a failed build at once. A plain timer cannot tell a running build from a typo; it is only for a server that cannot ask.
 - **Quadlet dry run on push.** The bare repo's `pre-receive` hook checks routes but not Quadlet files. Running Quadlet's dry run there would reject a bad unit in the pusher's terminal, not at deploy.
 - **Compose on rootless Podman, one user per stack.** Compose stays the format people know; running it with `DOCKER_HOST` set to the stack user's Podman socket would give compose stacks the Quadlet stacks' isolation. Needs a compatibility spike (builds, networks, labels) and Caddy routing without the Docker socket.
 - **Caddy without shared loopback ports.** Quadlet and native stacks are reached on `127.0.0.1:<port>`, which every local user can also connect to. Unix-socket upstreams with per-stack ACLs, and Caddy as its own user, would close that.
@@ -28,10 +29,12 @@ The maintenance pass behind `herald sync`, daemon startup and server-repo pushes
 
 ## Rules for automated maintenance
 
+[deploy.md](deploy.md) defines the terms and describes each flow.
+
 Automation may do Herald-owned wiring:
 
 - pull the server repo, fast-forward only
-- apply config only when it validates, routes included; a broken push keeps the previous config and deploys nothing
+- apply config per stack: an invalid entry blocks its own stack, an unreadable file or an invalid `server:` blocks every deploy
 - ensure Caddy runs when something has a domain: the Docker container and network, or the Quadlet unit
 - reconcile GitHub webhooks: create missing, prune stale
 - write the report files
@@ -39,7 +42,7 @@ Automation may do Herald-owned wiring:
 
 Automation must not:
 
-- first-deploy a stack (that needs secret setup the daemon cannot guess)
+- first-deploy a stack, whatever the trigger: a human approves each new app on the server
 - deploy a repo stack because its remote moved; app-repo webhooks do that
 - remove unknown containers, delete volumes, or remove deploy directories
 - edit config files or rotate secrets

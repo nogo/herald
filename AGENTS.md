@@ -8,6 +8,7 @@ This file is for work on Herald itself. To use Herald on a server, read `site/ll
 
 - `docs/project.md`: the goal and the non-goals. If a change doesn't serve it, it doesn't belong.
 - `docs/next.md`: open ideas, what automation may and must not do, and what is decided against. Don't reopen a decision in code; propose it.
+- `docs/deploy.md`: the glossary and every deploy flow. Use its terms in code, output, docs and commits.
 - `docs/architecture.md`: the packages and which may import which.
 - `docs/security.md`: who is trusted with what. Read it before any change to `internal/helper`, webhooks or secrets.
 - `CODING_STANDARDS.md`: how the Go is written and tested.
