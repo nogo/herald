@@ -1,0 +1,10 @@
+services:
+  vaultwarden:
+    image: docker.io/vaultwarden/server:1.38.0
+    restart: unless-stopped
+    environment:
+      DOMAIN: https://vault.example.com
+    volumes:
+      - /srv/vaultwarden:/data
+    expose:
+      - "80"

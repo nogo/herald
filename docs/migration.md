@@ -2,7 +2,7 @@
 
 ## Moving a server to Podman
 
-A server can move to Podman one stack at a time. Compose, Quadlet and native stacks run side by side until the last compose stack is gone. Repo stacks run on compose only, so a server that needs them keeps Docker; a single-binary app can move to `runtime: native` instead.
+A server can move to Podman one stack at a time. [examples/compose-to-podman](../examples/compose-to-podman/) shows one stack before and after, with every command. Compose, Quadlet and native stacks run side by side until the last compose stack is gone. Repo stacks run on compose only, so a server that needs them keeps Docker; a single-binary app can move to `runtime: native` instead.
 
 ### Prepare the server
 

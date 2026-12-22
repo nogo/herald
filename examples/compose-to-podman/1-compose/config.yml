@@ -1,0 +1,21 @@
+# Before: both stacks run on Docker Compose.
+server:
+  name: srv1
+  services_dir: /opt/deploy
+  acme_email: ops@example.com
+
+stacks:
+  vaultwarden:
+    path: vaultwarden
+    domain: vault.example.com
+    auto_deploy: true
+    secrets:
+      - key: vaultwarden/admin_token
+        type: env
+        target: ADMIN_TOKEN
+        generate: alphanumeric
+
+  hello:
+    path: hello
+    domain: hello.example.com
+    auto_deploy: true

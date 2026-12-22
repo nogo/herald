@@ -1,13 +1,13 @@
 # Herald
 
-> Herald turns one server (a VPS, a Raspberry Pi, any Linux box with Docker or Podman) into a git-driven host for Docker Compose stacks, rootless Podman Quadlet stacks and native stacks (one released binary in a systemd sandbox). A push to an app repo deploys its stack. A push to the server repo reloads config and redeploys what changed. One `config.yml` in git describes everything that runs on the server.
+> Herald turns one server (a VPS, a Raspberry Pi, any Linux box with Docker or Podman) into a git-driven host for Docker Compose stacks, Podman Quadlet stacks and native stacks (one released binary in a systemd sandbox). A push to an app repo deploys its stack. A push to the server repo reloads config and redeploys what changed. One `config.yml` in git describes everything that runs on the server.
 
-Herald is a single Go binary that runs as a systemd service. It has no database and no web UI for configuration. It reacts to GitHub webhooks, or to `git push` into a bare repo on the server. It wires Caddy for TLS and routing, resolves age-encrypted secrets, and runs `docker compose up`, or asks its root helper to install Quadlet units or a native service, each running as the stack's own user. Docker or systemd owns the runtime; Herald owns the path from push to running stacks. Docker is optional: a server with only Quadlet stacks and `server.proxy: quadlet` runs everything rootless.
+Herald is a single Go binary that runs as a systemd service. It has no database and no web UI for configuration. It reacts to GitHub webhooks, or to `git push` into a bare repo on the server. It wires Caddy for TLS and routing, resolves age-encrypted secrets, and runs `docker compose up`, or asks its root helper to install Quadlet units or a native service, each running as the stack's own user. Docker or systemd owns the runtime; Herald owns the path from push to running stacks. Docker is optional: a server with only Quadlet and native stacks sets `server.proxy: quadlet`. There is no dashboard, no HTTP API and no MCP server: git and the `herald` command are the interface.
 
 ## Model
 
-- Everything Herald manages is a **stack**: a Docker Compose project (default), rootless Podman Quadlet units (`runtime: quadlet`) or one released binary as a sandboxed system service (`runtime: native`). A stack has secrets, one source and usually a domain.
-- Quadlet stacks are path stacks. Their directory holds `.container`, `.volume`, `.network`, `.pod`, `.build`, `.image` or `.kube` files named `<stack>` or `<stack>-*`; each `.container` needs `[Install] WantedBy=default.target`. A domain on a Quadlet stack needs `upstream:` (`host:<port>` or `<ip>:<port>`); without a domain, no Caddy is involved.
+- Everything Herald manages is a **stack**: a Docker Compose project (default), Podman Quadlet units (`runtime: quadlet`) or one released binary as a sandboxed system service (`runtime: native`). A stack has secrets, one source and usually a domain.
+- Quadlet stacks are path stacks. They run under rootful Podman as the user `herald-<stack>`, without root in the container, capabilities or a user namespace. Their directory holds `.container`, `.volume` and `.network` files named `<stack>` or `<stack>-*`; other Quadlet types are refused. Each `.container` needs `[Install] WantedBy=default.target` and `Network=` set to one of the stack's own `.network` files or `none`. A domain on a Quadlet stack needs `upstream:` (`host:<port>` or `<ip>:<port>`); without a domain, no Caddy is involved.
 - Native stacks live in `config.yml` alone: `native:` names the release URL and its SHA-256. The binary runs as a `DynamicUser` service; it reaches localhost and its `native.allow` addresses only.
 - A root helper (`herald-helper`) holds the secret store and installs Quadlet and native stacks. Each Quadlet stack runs as its own user `herald-<stack>` behind an egress firewall that blocks private ranges except `allow_private`. `limits` caps a Quadlet or native stack (default 2G memory, no swap, 1024 tasks). `sudo herald helper pin <stack>` lets only root deploy it.
 - `server.proxy: docker` (default) runs Caddy as caddy-docker-proxy; `quadlet` runs it as a rootless Quadlet unit and refuses compose stacks. Nothing with a domain means no Caddy at all.
@@ -16,7 +16,7 @@ Herald is a single Go binary that runs as a systemd service. It has no database 
 - Repo stacks track `branch:` (default `main`) or a fixed `tag:`, never both. `tag_pattern:` auto-deploys matching tag pushes and needs `branch:`.
 - A server repo push deploys a stack only with `auto_deploy: true`, and only when it changed: its `config.yml` entry (a new `tag:` or `sha256`) or, for a path stack, its directory. The first deploy of a stack is manual: `herald deploy <stack>` on the server. `update:` runs a script after `compose up`.
 - The same repo can be deployed several times under different stack names, branches, tags, or domains.
-- Compose projects are named `herald-<stack>`. Use plain `docker compose` / `docker logs`, `sudo systemctl --user -M herald-<stack>@ status <stack>.service` for Quadlet stacks, `journalctl -u herald-<stack>` for native stacks; Herald does not wrap them.
+- Compose projects are named `herald-<stack>`. Use plain `docker compose` / `docker logs`, `systemctl status <stack>.service` and `sudo podman ps` for Quadlet stacks, `journalctl -u herald-<stack>` for native stacks; Herald does not wrap them.
 
 ## What a push answers
 
@@ -61,7 +61,7 @@ stacks:
 - Secrets live age-encrypted on the server, never in the repo. Config only names them by `key`.
 - `generate:` lets the server create a value on first deploy, so nobody has to see or type it.
 - Otherwise an operator sets it on the server, as root: `sudo herald secret set <key>`. A root helper holds the store; the daemon reads only its own `herald/*` secrets.
-- `type: env` puts the value in the stack's `.env`. `type: docker-secret` writes a Docker secret file. Quadlet stacks take no `type`: each secret becomes the Podman secret `<stack>.<target>` in the stack user's own store, and the unit's `Secret=` line picks env or mount. Native stacks use `type: env` or `type: credential` (a systemd credential file).
+- `type: env` puts the value in the stack's `.env`. `type: docker-secret` writes a Docker secret file. Quadlet stacks take no `type`: each secret becomes the Podman secret `<stack>.<target>` in root's Podman store, and the unit's `Secret=` line picks env or mount. Native stacks use `type: env` or `type: credential` (a systemd credential file).
 - A Quadlet or native stack's secret keys start with `<stack>/`.
 - `sudo herald helper seal-key` seals the master key with systemd-creds, bound to the machine (and its TPM when present). Back up `/var/lib/herald/age.key` offline first.
 
@@ -85,6 +85,7 @@ herald helper pin <stack>   Let only root deploy a stack
 
 - [README](https://raw.githubusercontent.com/nogo/herald/main/README.md): install, setup, commands, comparison
 - [Config reference](https://raw.githubusercontent.com/nogo/herald/main/docs/config.md): every field, routing, secrets
+- [Example: move an app from Compose to Podman](https://raw.githubusercontent.com/nogo/herald/main/examples/compose-to-podman/README.md): the server repo before and after, with every command
 - [Security model](https://raw.githubusercontent.com/nogo/herald/main/SECURITY.md): what is encrypted, isolated, and exposed
 
 ## Optional

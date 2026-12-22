@@ -1,0 +1,20 @@
+[Unit]
+Description=Vaultwarden
+
+[Container]
+Image=docker.io/vaultwarden/server:1.38.0
+Network=vaultwarden.network
+# 172.17.0.1 is the host as Docker's Caddy sees it: reachable for Caddy, not
+# from outside.
+PublishPort=172.17.0.1:8222:8080
+Volume=/srv/vaultwarden:/data
+Environment=DOMAIN=https://vault.example.com
+# The container has no root, and only root may listen on port 80.
+Environment=ROCKET_PORT=8080
+Secret=vaultwarden.admin_token,type=env,target=ADMIN_TOKEN
+
+[Service]
+Restart=always
+
+[Install]
+WantedBy=default.target

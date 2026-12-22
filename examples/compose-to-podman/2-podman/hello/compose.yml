@@ -1,0 +1,6 @@
+services:
+  hello:
+    image: docker.io/traefik/whoami:v1.11
+    restart: unless-stopped
+    expose:
+      - "80"

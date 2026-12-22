@@ -1,0 +1,21 @@
+# After: vaultwarden runs on Podman as its own user, hello stays as it was.
+server:
+  name: srv1
+  services_dir: /opt/deploy
+  acme_email: ops@example.com
+
+stacks:
+  vaultwarden:
+    path: vaultwarden
+    runtime: quadlet
+    domain: vault.example.com
+    upstream: host:8222              # the port vaultwarden.container publishes
+    auto_deploy: true
+    secrets:
+      - key: vaultwarden/admin_token # same key, so the token stays the same
+        target: admin_token          # becomes the Podman secret vaultwarden.admin_token
+
+  hello:
+    path: hello
+    domain: hello.example.com
+    auto_deploy: true
