@@ -60,8 +60,8 @@ func TestGenerateOverride_EnvFile(t *testing.T) {
 func TestRunPostDeployHook(t *testing.T) {
 	t.Run("executes script with correct env vars", func(t *testing.T) {
 		dataDir := t.TempDir()
-		iacRepo := filepath.Join(dataDir, "repo")
-		os.MkdirAll(iacRepo, 0755)
+		serverRepo := filepath.Join(dataDir, "repo")
+		os.MkdirAll(serverRepo, 0755)
 
 		outFile := filepath.Join(dataDir, "hook_output.txt")
 		script := "#!/bin/bash\n" +
@@ -71,7 +71,7 @@ func TestRunPostDeployHook(t *testing.T) {
 			`printf 'COMPOSE_FILE=%s\n' "$COMPOSE_FILE" >> ` + outFile + "\n" +
 			`printf 'COMPOSE_OVERRIDE_FILE=%s\n' "$COMPOSE_OVERRIDE_FILE" >> ` + outFile + "\n"
 
-		os.WriteFile(filepath.Join(iacRepo, "hook.sh"), []byte(script), 0755)
+		os.WriteFile(filepath.Join(serverRepo, "hook.sh"), []byte(script), 0755)
 
 		deployDir := t.TempDir()
 		composeFile := filepath.Join(deployDir, "repo", "compose.yml")

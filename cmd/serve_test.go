@@ -146,7 +146,7 @@ esac
 			}
 			waitFor(t, func() bool {
 				rep, err := maintenance.LoadReport(dir)
-				return err == nil && rep != nil && rep.IaC.NewHEAD == "bbbbbbb" && rep.Config.Loaded
+				return err == nil && rep != nil && rep.ServerRepo.NewHEAD == "bbbbbbb" && rep.Config.Loaded
 			})
 			output, err = heraldProcess(t, "status", "--data-dir", dir, "--json").Output()
 			if err == nil {
@@ -160,7 +160,7 @@ esac
 			if err := json.Unmarshal(output, &snapshot); err != nil {
 				t.Fatalf("status JSON: %s: %v", output, err)
 			}
-			if snapshot.IaCCommit != "bbbbbbb" || snapshot.ServerName != "updated" || !snapshot.NeedsAction || len(snapshot.Problems) == 0 || snapshot.Problems[0].Severity != "attention" {
+			if snapshot.ServerRepoCommit != "bbbbbbb" || snapshot.ServerName != "updated" || !snapshot.NeedsAction || len(snapshot.Problems) == 0 || snapshot.Problems[0].Severity != "attention" {
 				t.Fatalf("status = %+v", snapshot)
 			}
 			output, err = heraldProcess(t, "status", "--data-dir", dir).CombinedOutput()
@@ -179,7 +179,7 @@ esac
 			}
 			waitFor(t, func() bool {
 				rep, err := maintenance.LoadReport(dir)
-				return err == nil && rep != nil && rep.IaC.NewHEAD == "ccccccc" && strings.Contains(rep.Config.Error, "config.yml")
+				return err == nil && rep != nil && rep.ServerRepo.NewHEAD == "ccccccc" && strings.Contains(rep.Config.Error, "config.yml")
 			})
 			logged, err := os.ReadFile(log.Name())
 			if err != nil || !bytes.Contains(logged, []byte("deploying nothing")) || !bytes.Contains(logged, []byte(cfgPath)) {
@@ -266,7 +266,7 @@ func TestServeEmptyBareRepo(t *testing.T) {
 	}
 	waitFor(t, func() bool {
 		rep, err := maintenance.LoadReport(dir)
-		return err == nil && rep != nil && rep.IaC.NewHEAD != "" && strings.Contains(rep.Config.Error, filepath.Join(dir, "repo", "config.yml"))
+		return err == nil && rep != nil && rep.ServerRepo.NewHEAD != "" && strings.Contains(rep.Config.Error, filepath.Join(dir, "repo", "config.yml"))
 	})
 	resp, err := client.Get(fmt.Sprintf("http://127.0.0.1:%d/health", p))
 	if err != nil {

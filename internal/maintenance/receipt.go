@@ -33,14 +33,14 @@ type Receipt struct {
 // Receipt derives the push's receipt from the sync. Paths under repoDir are
 // shown relative to it, as the pusher knows them.
 func (r *Report) Receipt(repoDir string) Receipt {
-	rc := Receipt{Commit: r.IaC.NewHEAD}
+	rc := Receipt{Commit: r.ServerRepo.NewHEAD}
 	relative := func(s string) string {
 		return strings.ReplaceAll(s, repoDir+string(filepath.Separator), "")
 	}
 	switch {
-	case r.IaC.Error != "":
+	case r.ServerRepo.Error != "":
 		// A rewritten history is the usual cause.
-		rc.Outcome, rc.Message = OutcomeFailure, "blocked, nothing deployed: the server repo was not updated, the pull failed: "+relative(r.IaC.Error)
+		rc.Outcome, rc.Message = OutcomeFailure, "blocked, nothing deployed: the server repo was not updated, the pull failed: "+relative(r.ServerRepo.Error)
 		return rc
 	case r.Config.Error != "":
 		rc.Outcome, rc.Message = OutcomeFailure, "blocked, nothing deployed: "+relative(r.Config.Error)

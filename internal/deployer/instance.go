@@ -41,7 +41,7 @@ func StackNameOf(project string) (string, bool) {
 }
 
 // RepoDir is where the stack's source lives: a git clone for repo stacks, a
-// symlink into the IaC repo for path stacks.
+// symlink into the server repo for path stacks.
 func (i Instance) RepoDir() string { return filepath.Join(i.Dir, "repo") }
 
 // EnvFile is the generated .env: config file base merged with secrets.

@@ -25,6 +25,7 @@ func TestInstaller(t *testing.T) {
 		{"ssh", "", "1\nn\nn\nkey.pub\ny\n", "One SSH key authorized", false},
 		{"invalid", "--yes --mode ssh --ssh-key invalid.pub", "", "Expected one plain", true},
 		{"update", "--yes", "", "Preserve SSH keys", false},
+		{"quadlet proxy", "--yes", "", "server.proxy is quadlet", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -51,6 +52,10 @@ func TestInstaller(t *testing.T) {
 			write("etc/subuid", "herald:100000:65536\n")
 			write("etc/subgid", read("etc/subuid"))
 			write("usr/local/bin/placeholder", "")
+			if tc.name == "quadlet proxy" {
+				write("etc/herald/repo/config.yml", "server:\n  name: pi\n  proxy: quadlet # rootless\n")
+			}
+			write("etc/sysctl.d/keep", "")
 			if tc.name == "update" {
 				write("usr/local/bin/herald", "#!/bin/sh\necho old")
 				write("home/herald/.ssh/authorized_keys", "existing")
@@ -81,7 +86,7 @@ usermod() { echo "$*" >> grants; }
 chown() { :; }
 getent() { :; }
 systemctl() { :; }
-sysctl() { echo 80; }
+sysctl() { echo 1024; }
 loginctl() { :; }
 runuser() { :; }
 sshd() { :; }
@@ -100,6 +105,10 @@ git() { :; }
 					t.Fatal("modified user before confirmation")
 				}
 				return
+			}
+			_, err = os.Stat(filepath.Join(dir, "etc/sysctl.d/50-herald.conf"))
+			if lowered := err == nil; lowered != (tc.name == "quadlet proxy") {
+				t.Fatalf("port limit lowered: %v", lowered)
 			}
 			unit := read("etc/systemd/system/herald.service")
 			docker := tc.name == "github"

@@ -244,6 +244,50 @@ func (m *CaddyManager) Status(ctx context.Context) (*CaddyStatus, error) {
 	return s, nil
 }
 
+// labelledSite matches the labels that open a site: caddy, caddy_0, caddy_1.
+var labelledSite = regexp.MustCompile(`^caddy(_\d+)?$`)
+
+// LabelledHosts lists the host names that running containers ask the Docker Caddy
+// to serve. A compose file can name more of them than config.yml knows.
+func LabelledHosts(ctx context.Context) ([]string, error) {
+	out, err := runCmdOutput(ctx, "docker", "ps", "-q", "--no-trunc")
+	if err != nil {
+		return nil, err
+	}
+	ids := strings.Fields(out)
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	out, err = runCmdOutput(ctx, "docker", append([]string{"inspect"}, ids...)...)
+	if err != nil {
+		return nil, err
+	}
+	var containers []struct {
+		Config struct{ Labels map[string]string }
+	}
+	if err := json.Unmarshal([]byte(out), &containers); err != nil {
+		return nil, fmt.Errorf("parsing docker inspect: %w", err)
+	}
+	var hosts []string
+	for _, c := range containers {
+		for key, sites := range c.Config.Labels {
+			if !labelledSite.MatchString(key) {
+				continue
+			}
+			for _, site := range strings.FieldsFunc(sites, func(r rune) bool { return r == ',' || r == ' ' }) {
+				_, host, found := strings.Cut(site, "://")
+				if !found {
+					host = site
+				}
+				host, _, _ = strings.Cut(host, "/")
+				host, _, _ = strings.Cut(host, ":")
+				hosts = append(hosts, strings.ToLower(host))
+			}
+		}
+	}
+	return hosts, nil
+}
+
 func (m *CaddyManager) listProxiedDomains(ctx context.Context) ([]ProxiedDomain, error) {
 	out, err := runCmdOutput(ctx, "docker", "ps", "--filter", "network=caddy", "-q", "--no-trunc")
 	if err != nil {

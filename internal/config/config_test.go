@@ -213,7 +213,7 @@ stacks:
 	if err == nil {
 		t.Fatal("expected error for path with .. traversal")
 	}
-	assertContains(t, err.Error(), "relative path within the IaC repo")
+	assertContains(t, err.Error(), "relative path within the server repo")
 }
 
 func TestLoad_InvalidStackName(t *testing.T) {
@@ -909,16 +909,16 @@ func TestGitHubRepos(t *testing.T) {
 		"klimpern": {Path: "klimpern"},
 	}}
 	cases := []struct {
-		iacRepo string
-		want    []string
+		serverRepo string
+		want       []string
 	}{
 		{"", []string{"nogo/budget-app", "nogo/sidenote"}},
 		{"nogo/srv1", []string{"nogo/budget-app", "nogo/sidenote", "nogo/srv1"}},
 		{"nogo/budget-app", []string{"nogo/budget-app", "nogo/sidenote"}},
 	}
 	for _, tc := range cases {
-		if got := cfg.GitHubRepos(tc.iacRepo); !slices.Equal(got, tc.want) {
-			t.Errorf("GitHubRepos(%q) = %v, want %v", tc.iacRepo, got, tc.want)
+		if got := cfg.GitHubRepos(tc.serverRepo); !slices.Equal(got, tc.want) {
+			t.Errorf("GitHubRepos(%q) = %v, want %v", tc.serverRepo, got, tc.want)
 		}
 	}
 

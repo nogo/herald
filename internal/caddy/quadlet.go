@@ -104,7 +104,7 @@ func (m *CaddyManager) quadletSites(dns bool) []caddySite {
 }
 
 // caddyfileToken rejects a value that would break out of its place in the
-// Caddyfile. Config values come from the IaC repo, but a stray space or brace
+// Caddyfile. Config values come from the server repo, but a stray space or brace
 // should fail loudly instead of producing a different config.
 func caddyfileToken(field, v string) error {
 	if v == "" || strings.ContainsAny(v, " \t\r\n{}#\"`") {

@@ -62,7 +62,7 @@ type Runner struct {
 	Deployer   stackDeployer
 	Config     *config.Live                   // authoritative config, published on reload
 	Reload     func() (*config.Config, error) // read config.yml from disk
-	IaCRepo    string                         // GitHub full name of the server repo, or ""
+	ServerRepo string                         // GitHub full name of the server repo, or ""
 	HeraldPort int
 
 	// PostCommitStatus reports the outcome of a sync that moved the server repo
@@ -92,11 +92,11 @@ func (r *Runner) Run(ctx context.Context, opts Options) *Report {
 		r.postCommitStatus(ctx, opts, rep, repoDir)
 	}()
 
-	rep.IaC.OldHEAD = gitHEAD(ctx, repoDir)
+	rep.ServerRepo.OldHEAD = gitHEAD(ctx, repoDir)
 	if opts.Pull {
 		r.pull(ctx, repoDir, rep)
 	}
-	rep.IaC.NewHEAD = gitHEAD(ctx, repoDir)
+	rep.ServerRepo.NewHEAD = gitHEAD(ctx, repoDir)
 
 	cfg := r.Config.Load()
 	if newCfg, err := r.Reload(); err != nil {
@@ -110,19 +110,18 @@ func (r *Runner) Run(ctx context.Context, opts Options) *Report {
 		r.publish(newCfg, rep)
 	}
 
-	// Ensure Caddy is running, protect its ACME account, survey TLS.
+	// Ensure Caddy is running and protect its ACME account.
 	rep.Caddy = r.ensureCaddy(ctx, cfg)
 	rep.DNSWarning = (&caddy.CaddyManager{Config: cfg, Secrets: r.Secrets}).DNSWarning()
 	if strings.HasPrefix(rep.Caddy, "running") || strings.HasPrefix(rep.Caddy, "started") {
 		r.syncACMEAccount(ctx, rep)
-		rep.Certificates = surveyCertificates(ctx)
 	}
 
 	r.reconcileWebhooks(ctx, cfg, opts, rep)
 
 	rep.Orphans = deployer.Orphans(ctx, cfg)
 
-	if rep.Config.Error == "" && rep.IaC.Error == "" {
+	if rep.Config.Error == "" && rep.ServerRepo.Error == "" {
 		r.deployStacks(ctx, cfg, opts, rep, func() { r.postCommitStatus(ctx, opts, rep, repoDir) })
 	}
 	return rep
@@ -134,14 +133,14 @@ func (r *Runner) pull(ctx context.Context, repoDir string, rep *Report) {
 	}
 	out, err := githelper.PullFFOnly(ctx, r.token(), repoDir)
 	if err == nil {
-		rep.IaC.Pulled = true
+		rep.ServerRepo.Pulled = true
 		return
 	}
-	rep.IaC.Error = strings.TrimSpace(out)
-	if rep.IaC.Error == "" {
-		rep.IaC.Error = err.Error()
+	rep.ServerRepo.Error = strings.TrimSpace(out)
+	if rep.ServerRepo.Error == "" {
+		rep.ServerRepo.Error = err.Error()
 	}
-	r.Logger.Error("server repo not updated; deploying nothing", "error", rep.IaC.Error)
+	r.Logger.Error("server repo not updated; deploying nothing", "error", rep.ServerRepo.Error)
 }
 
 // publish makes cfg the config of the whole daemon and remembers its routes: a
@@ -163,13 +162,13 @@ func (r *Runner) publish(cfg *config.Config, rep *Report) {
 // outage must not turn into a failure of it. The report and log keep the
 // outcome either way.
 func (r *Runner) postCommitStatus(ctx context.Context, opts Options, rep *Report, repoDir string) {
-	moved := rep.IaC.NewHEAD != rep.IaC.OldHEAD || opts.Answer
-	if r.PostCommitStatus == nil || rep.IaC.NewHEAD == "" || !moved {
+	moved := rep.ServerRepo.NewHEAD != rep.ServerRepo.OldHEAD || opts.Answer
+	if r.PostCommitStatus == nil || rep.ServerRepo.NewHEAD == "" || !moved {
 		return
 	}
 	rc := rep.Receipt(repoDir)
 	if err := r.PostCommitStatus(ctx, rc.Commit, rc.Outcome, rc.StatusDescription()); err != nil {
-		r.Logger.Warn("posting commit status", "commit", rep.IaC.NewHEAD, "error", err)
+		r.Logger.Warn("posting commit status", "commit", rep.ServerRepo.NewHEAD, "error", err)
 	}
 }
 
@@ -254,40 +253,8 @@ func (r *Runner) syncACMEAccount(ctx context.Context, rep *Report) {
 	}
 }
 
-// surveyCertificates records TLS health so a failing renewal shows up in the
-// pass — and therefore in last-sync.json — instead of only when someone thinks
-// to run doctor.
-func surveyCertificates(ctx context.Context) CertResult {
-	var res CertResult
-
-	certs, err := caddy.ListCertificates(ctx)
-	if err != nil {
-		res.Error = err.Error()
-	}
-	res.Total = len(certs)
-	for _, c := range certs {
-		if res.NextExpiry.IsZero() || c.NotAfter.Before(res.NextExpiry) {
-			res.NextExpiry = c.NotAfter
-		}
-		switch {
-		case c.Expired():
-			res.Expired = append(res.Expired, c.Name())
-		case c.Remaining() < caddy.ExpiryThreshold:
-			res.Expiring = append(res.Expiring, c.Name())
-		}
-	}
-
-	if rerr, err := caddy.RecentRenewalError(ctx, caddy.RenewalErrorWindow); err == nil && rerr != nil {
-		res.RenewalError = rerr.Detail
-		if rerr.Identifier != "" {
-			res.RenewalError = rerr.Identifier + ": " + rerr.Detail
-		}
-	}
-	return res
-}
-
 func (r *Runner) reconcileWebhooks(ctx context.Context, cfg *config.Config, opts Options, rep *Report) {
-	desired := cfg.GitHubRepos(r.IaCRepo)
+	desired := cfg.GitHubRepos(r.ServerRepo)
 	if opts.Webhooks == ReconcileOff || cfg.Server.GithubToken == "" || len(desired) == 0 {
 		rep.Webhooks.Skipped = true
 		return
@@ -310,7 +277,7 @@ func (r *Runner) reconcileWebhooks(ctx context.Context, cfg *config.Config, opts
 	}
 
 	client := github.NewGitHubClient(cfg.Server.GithubToken, r.Logger)
-	results, current, err := github.ReconcileWebhooks(ctx, cfg, r.Secrets, client, false, r.IaCRepo, known)
+	results, current, err := github.ReconcileWebhooks(ctx, cfg, r.Secrets, client, false, r.ServerRepo, known)
 	if err != nil {
 		rep.Webhooks.Error = err.Error()
 		return
@@ -361,7 +328,7 @@ func (r *Runner) deployStacks(ctx context.Context, cfg *config.Config, opts Opti
 		}
 		if sr.Compared != deployer.Same {
 			sr.Result = &deployer.Result{Stack: name, Outcome: deployer.Deploying}
-			waits[len(rep.Stacks)] = r.Deployer.DeployAsync(deployer.Request{Stack: name, Trigger: opts.Trigger, Commit: rep.IaC.NewHEAD})
+			waits[len(rep.Stacks)] = r.Deployer.DeployAsync(deployer.Request{Stack: name, Trigger: opts.Trigger, Commit: rep.ServerRepo.NewHEAD})
 		}
 		rep.Stacks = append(rep.Stacks, sr)
 	}

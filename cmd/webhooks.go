@@ -36,8 +36,8 @@ var webhooksSyncCmd = &cobra.Command{
 		client := github.NewGitHubClient(Cfg.Server.GithubToken, slog.Default())
 
 		force, _ := cmd.Flags().GetBool("force")
-		iacRepo := getIaCRepo(dataDir)
-		results, err := github.SyncWebhooks(context.Background(), Cfg, store, client, force, iacRepo)
+		serverRepo := getServerRepo(dataDir)
+		results, err := github.SyncWebhooks(context.Background(), Cfg, store, client, force, serverRepo)
 		if err != nil {
 			return err
 		}
@@ -50,8 +50,8 @@ var webhooksSyncCmd = &cobra.Command{
 		fmt.Fprintln(cmd.OutOrStdout(), "Webhooks synced:")
 		for _, r := range results {
 			suffix := ""
-			if iacRepo != "" && r.Repo == iacRepo {
-				suffix = " (IaC)"
+			if serverRepo != "" && r.Repo == serverRepo {
+				suffix = " (server repo)"
 			}
 			switch r.Action {
 			case "exists":
@@ -84,16 +84,16 @@ var webhooksListCmd = &cobra.Command{
 		}
 
 		client := github.NewGitHubClient(Cfg.Server.GithubToken, slog.Default())
-		iacRepo := getIaCRepo(dataDir)
-		statuses := github.ListWebhookStatuses(context.Background(), Cfg, client, iacRepo)
+		serverRepo := getServerRepo(dataDir)
+		statuses := github.ListWebhookStatuses(context.Background(), Cfg, client, serverRepo)
 
 		w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 3, ' ', 0)
 		fmt.Fprintln(w, "Repo\tWebhook URL\tStatus\tKind")
 		hasErrors := false
 		for _, s := range statuses {
 			kind := "stack"
-			if iacRepo != "" && s.Repo == iacRepo {
-				kind = "IaC"
+			if serverRepo != "" && s.Repo == serverRepo {
+				kind = "server repo"
 			}
 			switch {
 			case s.Error != nil:

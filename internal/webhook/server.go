@@ -126,13 +126,13 @@ type DeployRequest struct {
 
 // Server is the webhook HTTP server.
 type Server struct {
-	Config    *config.Live
-	Secret    string
-	Verbose   bool
-	Web       *web.WebHandler     // optional status page handler; nil disables status page
-	OnDeploy  func(DeployRequest) // called for each matched app; must be non-nil
-	IaCRepo   string              // GitHub full name of the server IaC repo, e.g. "nogo/srv2"
-	OnIaCPush func()              // called when a push to IaCRepo is received; may be nil
+	Config       *config.Live
+	Secret       string
+	Verbose      bool
+	Web          *web.WebHandler     // optional status page handler; nil disables status page
+	OnDeploy     func(DeployRequest) // called for each matched app; must be non-nil
+	ServerRepo   string              // GitHub full name of the server repo, e.g. "nogo/srv2"
+	OnServerPush func()              // called when a push to ServerRepo is received; may be nil
 
 	// OnSync runs a sync for POST /sync and returns the reply's
 	// JSON body: what became of the push. Nil refuses the route.
@@ -309,18 +309,18 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request, failedSig
 	}
 
 	// Check for server push (stacks auto-deploy).
-	iacPush := s.IaCRepo != "" && strings.EqualFold(repo, s.IaCRepo) && s.OnIaCPush != nil
-	if iacPush {
+	serverPush := s.ServerRepo != "" && strings.EqualFold(repo, s.ServerRepo) && s.OnServerPush != nil
+	if serverPush {
 		slog.Info("webhook",
 			"event", eventType,
 			"repo", repo,
 			"result", "accepted: server push",
 		)
-		s.dispatch(s.OnIaCPush)
+		s.dispatch(s.OnServerPush)
 	}
 
 	if len(matchedNames) == 0 {
-		if iacPush {
+		if serverPush {
 			writeJSON(w, http.StatusOK, map[string]string{"message": "accepted: server push"})
 			return
 		}

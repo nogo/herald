@@ -1,13 +1,21 @@
 package doctor
 
 import (
+	"archive/tar"
+	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"github.com/nogo/herald/internal/config"
 	"github.com/nogo/herald/internal/secrets"
 	"io"
 	"log/slog"
+	"math/big"
 	"net"
 	"os"
 	"path/filepath"
@@ -184,6 +192,8 @@ func TestCheckLinger(t *testing.T) {
 		{"linger on", quadlet, "yes", []Severity{SeverityOK}},
 		{"linger off", quadlet, "no", []Severity{SeverityAttention}},
 	}
+	saved := portLimitFile
+	t.Cleanup(func() { portLimitFile = saved })
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			bin := t.TempDir()
@@ -192,6 +202,10 @@ func TestCheckLinger(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			portLimitFile = filepath.Join(bin, "limit")
+			if err := os.WriteFile(portLimitFile, []byte("80\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
 			di := &Diagnosis{}
 			di.checkLinger(context.Background(), tc.cfg)
 			var got []Severity
@@ -391,5 +405,76 @@ func TestCheckStacks_FollowsTheRecord(t *testing.T) {
 	}
 	if !di.NeedsAction() {
 		t.Error("nothing needs action")
+	}
+}
+
+func TestCheckPortLimit(t *testing.T) {
+	saved := portLimitFile
+	t.Cleanup(func() { portLimitFile = saved })
+	portLimitFile = filepath.Join(t.TempDir(), "limit")
+	for limit, bad := range map[string]bool{"1024\n": true, "80\n": false, "25\n": false} {
+		if err := os.WriteFile(portLimitFile, []byte(limit), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		di := &Diagnosis{}
+		di.checkPortLimit()
+		if di.NeedsAction() != bad {
+			t.Errorf("limit %q: needs action = %v", limit, di.NeedsAction())
+		}
+	}
+}
+
+// Caddy keeps the certificate of a domain that left the config. It expires, and
+// nobody has to do anything about it.
+func TestCheckCertificates_OnlyServedDomains(t *testing.T) {
+	var archive bytes.Buffer
+	tw := tar.NewWriter(&archive)
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"app.example.com", "extra.example.com", "removed.example.com", "down.example.com"} {
+		cert := &x509.Certificate{SerialNumber: big.NewInt(1), DNSNames: []string{name}, NotAfter: time.Now().Add(-time.Hour)}
+		der, err := x509.CreateCertificate(rand.Reader, cert, cert, &key.PublicKey, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+		if err := tw.WriteHeader(&tar.Header{Name: name + ".crt", Mode: 0600, Size: int64(len(data)), Typeflag: tar.TypeReg}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write(data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tw.Close()
+	home := t.TempDir() // a Quadlet Caddy of the user who runs the tests must not answer
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", home)
+	tarball := filepath.Join(t.TempDir(), "certs.tar")
+	if err := os.WriteFile(tarball, archive.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fakeBinDir(t, map[string]string{"docker": `case "$1" in
+cp) /bin/cat ` + tarball + ` ;;
+ps) echo abc ;;
+inspect) echo '[{"Config":{"Labels":{"caddy_1":"https://extra.example.com:443, other.example.com","caddy_1.reverse_proxy":"x"}}}]' ;;
+esac`})
+	services := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(services, "down"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(services, "down", "record.json"), []byte(`{"deployed":{"version":"x@1","at":"2026-01-01T00:00:00Z"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config.Config{Server: config.Server{ServicesDir: services}, Stacks: map[string]config.Stack{
+		"app": {Path: "app", Domain: "app.example.com"}, "down": {Path: "down", Domain: "down.example.com"}}}
+
+	di := &Diagnosis{}
+	di.checkCertificates(t.Context(), Deps{Config: cfg, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}, "")
+
+	want := []string{"certificate app.example.com: expired", "certificate extra.example.com: expired"}
+	if got := checkLabels(di); !slices.Equal(got, want) {
+		t.Errorf("checks = %q, want %q: %+v", got, want, di.Checks)
 	}
 }

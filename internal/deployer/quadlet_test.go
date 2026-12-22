@@ -41,11 +41,11 @@ func (f *fakeRuntime) DownQuadlet(_ context.Context, stack string) error {
 }
 
 // quadletEnv extends the pipeline sandbox with a fake Quadlet generator and a
-// Quadlet stack "mail" in the IaC repo. The generator logs its unit dir to
+// Quadlet stack "mail" in the server repo. The generator logs its unit dir to
 // callLog and fails with a message on stderr when HERALD_TEST_GEN_FAIL=1.
 type quadletEnv struct {
 	*pipelineEnv
-	src     string // the stack's directory in the IaC repo
+	src     string // the stack's directory in the server repo
 	callLog string
 	runtime *fakeRuntime
 }

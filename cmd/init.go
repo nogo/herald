@@ -18,7 +18,7 @@ var (
 
 var initCmd = &cobra.Command{
 	Use:   "init [github-repo]",
-	Short: "Bootstrap server from a GitHub IaC repository, or a bare repo on this server",
+	Short: "Bootstrap server from a GitHub server repo, or a bare repo on this server",
 	Args:  cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		cmd.SilenceUsage = true

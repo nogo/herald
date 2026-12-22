@@ -51,7 +51,7 @@ var serveCmd = &cobra.Command{
 		if !noHTTP {
 			var err error
 			secret, err = store.Get("herald/webhook_secret")
-			if err != nil && len(Cfg.GitHubRepos(getIaCRepo(dataDir))) > 0 {
+			if err != nil && len(Cfg.GitHubRepos(getServerRepo(dataDir))) > 0 {
 				return fmt.Errorf("webhook secret not configured. Run: herald secret set herald/webhook_secret")
 			}
 		}
@@ -100,12 +100,12 @@ var serveCmd = &cobra.Command{
 				}
 				return cfg, checkListener(cfg)
 			},
-			IaCRepo:    getIaCRepo(dataDir),
+			ServerRepo: getServerRepo(dataDir),
 			HeraldPort: listenPort,
 		}
-		if runner.IaCRepo != "" {
+		if runner.ServerRepo != "" {
 			runner.PostCommitStatus = func(ctx context.Context, sha, state, description string) error {
-				return setCommitStatus(ctx, live.Load(), runner.IaCRepo, sha, "", state, description)
+				return setCommitStatus(ctx, live.Load(), runner.ServerRepo, sha, "", state, description)
 			}
 		}
 
@@ -152,9 +152,9 @@ var serveCmd = &cobra.Command{
 					}
 				})
 			},
-			IaCRepo:   getIaCRepo(dataDir),
-			OnIaCPush: func() { serverPush() },
-			OnSync:    func() any { return serverPush() },
+			ServerRepo:   getServerRepo(dataDir),
+			OnServerPush: func() { serverPush() },
+			OnSync:       func() any { return serverPush() },
 		}
 
 		// Before anything can start a new deploy: what is unfinished now was
@@ -230,7 +230,7 @@ var serveCmd = &cobra.Command{
 		go func() {
 			mctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
 			defer cancel()
-			answer := answerInterrupted(mctx, live.Load(), runner.IaCRepo, interrupted, setCommitStatus)
+			answer := answerInterrupted(mctx, live.Load(), runner.ServerRepo, interrupted, setCommitStatus)
 			rep := runner.Run(mctx, maintenance.Options{
 				Trigger:  deployer.TriggerDaemonStart,
 				Pull:     true,
@@ -349,9 +349,9 @@ func answerInterrupted(ctx context.Context, cfg *config.Config, serverRepo strin
 	return serverPush
 }
 
-// getIaCRepo reads the git remote URL from the IaC repo clone and returns the
+// getServerRepo reads the git remote URL from the server repo clone and returns the
 // GitHub full name (e.g. "nogo/srv2"), or "" if unavailable.
-func getIaCRepo(dataDir string) string {
+func getServerRepo(dataDir string) string {
 	repoDir := config.DataDir(dataDir).Repo()
 	cmd := githelper.CmdWithAuth(context.Background(), "", repoDir, "remote", "get-url", "origin")
 	out, err := cmd.Output()

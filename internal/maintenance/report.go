@@ -14,21 +14,20 @@ import (
 // not a source of truth: the source of truth stays config.yml, the secrets store,
 // the Docker runtime, and GitHub webhook registrations.
 type Report struct {
-	DNSWarning   string            `json:"dns_warning,omitempty"`
-	StartedAt    time.Time         `json:"started_at"`
-	FinishedAt   time.Time         `json:"finished_at"`
-	IaC          IaCResult         `json:"iac"`
-	Config       ConfigResult      `json:"config"`
-	Caddy        string            `json:"caddy"`
-	Certificates CertResult        `json:"certificates"`
-	Webhooks     WebhookResult     `json:"webhooks"`
-	Stacks       []StackReport     `json:"stacks"`
-	Orphans      []deployer.Orphan `json:"orphans,omitempty"`
-	Errors       []string          `json:"errors,omitempty"`
+	DNSWarning string            `json:"dns_warning,omitempty"`
+	StartedAt  time.Time         `json:"started_at"`
+	FinishedAt time.Time         `json:"finished_at"`
+	ServerRepo PullResult        `json:"server_repo"`
+	Config     ConfigResult      `json:"config"`
+	Caddy      string            `json:"caddy"`
+	Webhooks   WebhookResult     `json:"webhooks"`
+	Stacks     []StackReport     `json:"stacks"`
+	Orphans    []deployer.Orphan `json:"orphans,omitempty"`
+	Errors     []string          `json:"errors,omitempty"`
 }
 
-// IaCResult records the IaC repo pull outcome.
-type IaCResult struct {
+// PullResult records the server repo pull outcome.
+type PullResult struct {
 	Pulled  bool   `json:"pulled"`
 	OldHEAD string `json:"old_head,omitempty"`
 	NewHEAD string `json:"new_head,omitempty"`
@@ -42,18 +41,6 @@ type ConfigResult struct {
 	// InvalidRoutes says what is wrong with each route that cannot be used. A
 	// broken stack entry is that stack's result instead.
 	InvalidRoutes []string `json:"invalid_routes,omitempty"`
-}
-
-// CertResult records TLS certificate health as observed during the pass. Caddy
-// owns issuance and renewal; Herald only reports, because a failing renewal is
-// otherwise invisible until the certificate dies 30 days later.
-type CertResult struct {
-	Total        int       `json:"total"`
-	Expired      []string  `json:"expired,omitempty"`
-	Expiring     []string  `json:"expiring,omitempty"` // valid, but too close to expiry to still be renewing
-	NextExpiry   time.Time `json:"next_expiry,omitzero"`
-	RenewalError string    `json:"renewal_error,omitempty"`
-	Error        string    `json:"error,omitempty"` // could not read Caddy's state
 }
 
 // WebhookResult tallies the webhook reconciliation.

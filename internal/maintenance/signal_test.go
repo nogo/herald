@@ -87,7 +87,7 @@ esac
 	}
 	select {
 	case rep := <-done:
-		if !rep.IaC.Pulled || rep.IaC.OldHEAD != "old" || rep.IaC.NewHEAD != "new" || !rep.Config.Loaded {
+		if !rep.ServerRepo.Pulled || rep.ServerRepo.OldHEAD != "old" || rep.ServerRepo.NewHEAD != "new" || !rep.Config.Loaded {
 			t.Fatalf("maintenance report = %+v", rep)
 		}
 		if live.Load().Server.Name != "reloaded" {
@@ -112,7 +112,7 @@ func TestReconcileNonGitHubServerRepoSkipped(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "webhooks.json"), []byte("invalid"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	r := &Runner{DataDir: dir, IaCRepo: ""}
+	r := &Runner{DataDir: dir, ServerRepo: ""}
 	for _, mode := range []Reconcile{ReconcileFull, ReconcileDelta} {
 		rep := &Report{}
 		r.reconcileWebhooks(context.Background(), cfg, Options{Webhooks: mode}, rep)

@@ -10,7 +10,7 @@ Herald is two processes. The daemon (`herald serve`, user `herald`) faces the ne
 
 ## Domain Model
 
-One entity: the **stack**. A stack is anything herald deploys — your app from GitHub, a Nextcloud instance from your IaC repo. The only difference is where the source lives and what triggers a deploy.
+One entity: the **stack**. A stack is anything herald deploys — your app from GitHub, a Nextcloud instance from your server repo. The only difference is where the source lives and what triggers a deploy.
 
 ```yaml
 stacks:
@@ -20,7 +20,7 @@ stacks:
     domain: myapp.example.com
 
   nextcloud:
-    path: stacks/nextcloud       # source: IaC repo directory
+    path: stacks/nextcloud       # source: server repo directory
     domain: cloud.example.com
 ```
 
@@ -70,7 +70,7 @@ One deploy per stack runs at a time: a queue in the daemon, and a `flock` on `<s
 
 **`github`** — GitHub API client for webhook CRUD and OAuth device flow. Isolated from core domain.
 
-**`init`** — Bootstrap orchestration. Clones IaC repo, sets up secrets, starts caddy, registers webhooks. Procedural, runs once.
+**`init`** — Bootstrap orchestration. Clones server repo, sets up secrets, starts caddy, registers webhooks. Procedural, runs once.
 
 **`status`** / **`web`** — Read-side observability. Collects state from Docker, git, and config into a unified view. No write-side effects. `status` owns what "running" means for a compose project.
 
@@ -141,12 +141,12 @@ Not included: `logs`, `exec`, or anything that's just `docker compose <cmd>` wit
   herald.sock                 control socket (POST /sync from herald sync)
   routes.json                 the routes in use, for when an entry breaks
   server.git/                 bare server repo, when there is no GitHub
-  repo/                       cloned IaC repo
+  repo/                       cloned server repo
     config.yml                server configuration
     stacks/<name>/            compose files, update scripts, config
 
 /opt/deploy/<name>/           per-stack runtime state
-  repo/                       cloned GitHub repo, or symlink to IaC path
+  repo/                       cloned GitHub repo, or link into the server repo
   .env                        generated: config base merged with secrets
   secrets/<name>              docker secret files
   compose.override.yml        generated: caddy labels, networks, secret mounts

@@ -31,12 +31,12 @@ type StatusCollector struct {
 
 // ServerStatus holds a complete snapshot of the server's runtime state.
 type ServerStatus struct {
-	IaCCommit       string          `json:"iac_commit,omitzero"`
-	ServerName      string          `json:"server_name"`
-	Caddy           CaddyStatus     `json:"caddy"`
-	Stacks          []StackStatus   `json:"stacks,omitempty"`
-	Webhooks        []WebhookStatus `json:"webhooks,omitempty"`
-	WebhookSyncedAt time.Time       `json:"webhook_synced_at,omitzero"`
+	ServerRepoCommit string          `json:"server_repo_commit,omitzero"`
+	ServerName       string          `json:"server_name"`
+	Caddy            CaddyStatus     `json:"caddy"`
+	Stacks           []StackStatus   `json:"stacks,omitempty"`
+	Webhooks         []WebhookStatus `json:"webhooks,omitempty"`
+	WebhookSyncedAt  time.Time       `json:"webhook_synced_at,omitzero"`
 }
 
 // CaddyStatus describes the current state of the Caddy reverse proxy.
@@ -136,7 +136,7 @@ func (c *StatusCollector) Collect(ctx context.Context) (*ServerStatus, error) {
 	}
 
 	// The server clone is the source of truth after a sync.
-	s.IaCCommit, _ = readGitHead(ctx, config.DataDir(c.DataDir).Repo())
+	s.ServerRepoCommit, _ = readGitHead(ctx, config.DataDir(c.DataDir).Repo())
 
 	// Caddy status. A server where nothing has a domain runs no Caddy, so
 	// there is nothing to ask (and maybe no Docker to ask).

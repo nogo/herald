@@ -248,16 +248,16 @@ func formatAPIError(repo string, err error) error {
 
 // SyncWebhooks ensures herald webhooks are registered on all repos referenced in config.
 // When force is true, existing webhooks are deleted and recreated (use after changing the webhook secret).
-// iacRepo, if non-empty, is included in the reconciliation set so the server's own IaC repo
+// serverRepo, if non-empty, is included in the reconciliation set so the server repo
 // is kept in sync alongside stack repos.
-func SyncWebhooks(ctx context.Context, cfg *config.Config, store *secrets.Store, client *GitHubClient, force bool, iacRepo string) ([]SyncResult, error) {
+func SyncWebhooks(ctx context.Context, cfg *config.Config, store *secrets.Store, client *GitHubClient, force bool, serverRepo string) ([]SyncResult, error) {
 	webhookSecret, err := store.Get("herald/webhook_secret")
 	if err != nil {
 		return nil, fmt.Errorf("getting webhook secret: %w", err)
 	}
 
 	targetURL := webhookURL(cfg)
-	repos := cfg.GitHubRepos(iacRepo)
+	repos := cfg.GitHubRepos(serverRepo)
 
 	results := make([]SyncResult, 0, len(repos))
 	for _, repoFull := range repos {
@@ -273,14 +273,14 @@ func SyncWebhooks(ctx context.Context, cfg *config.Config, store *secrets.Store,
 // entry not in the current config — e.g. a stack removed or its `repo:` changed —
 // has its hook deleted. Returns per-repo results (including "pruned") and the new
 // repo → hook ID map for the caller to persist.
-func ReconcileWebhooks(ctx context.Context, cfg *config.Config, store *secrets.Store, client *GitHubClient, force bool, iacRepo string, known map[string]int64) ([]SyncResult, map[string]int64, error) {
+func ReconcileWebhooks(ctx context.Context, cfg *config.Config, store *secrets.Store, client *GitHubClient, force bool, serverRepo string, known map[string]int64) ([]SyncResult, map[string]int64, error) {
 	webhookSecret, err := store.Get("herald/webhook_secret")
 	if err != nil {
 		return nil, nil, fmt.Errorf("getting webhook secret: %w", err)
 	}
 
 	targetURL := webhookURL(cfg)
-	desired := cfg.GitHubRepos(iacRepo)
+	desired := cfg.GitHubRepos(serverRepo)
 	desiredSet := make(map[string]bool, len(desired))
 
 	results := make([]SyncResult, 0, len(desired))
@@ -357,10 +357,10 @@ func syncRepo(ctx context.Context, cfg *config.Config, client *GitHubClient, rep
 }
 
 // ListWebhookStatuses returns the webhook status for each unique repo in config.
-// iacRepo, if non-empty, is included so the server's own IaC repo appears in the listing.
-func ListWebhookStatuses(ctx context.Context, cfg *config.Config, client *GitHubClient, iacRepo string) []WebhookStatus {
+// serverRepo, if non-empty, is included so the server repo appears in the listing.
+func ListWebhookStatuses(ctx context.Context, cfg *config.Config, client *GitHubClient, serverRepo string) []WebhookStatus {
 	targetURL := webhookURL(cfg)
-	repos := cfg.GitHubRepos(iacRepo)
+	repos := cfg.GitHubRepos(serverRepo)
 
 	statuses := make([]WebhookStatus, 0, len(repos))
 	for _, repoFull := range repos {

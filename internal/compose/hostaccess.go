@@ -109,7 +109,7 @@ func (c *hostCheck) path(what, p string) {
 // server, because Herald's docker access is root. model is the output of
 // `docker compose config --format json --no-env-resolution` for the app's
 // compose file alone, without Herald's override; the override is generated
-// from the IaC repo, which may grant host access on purpose. repoDir is the
+// from the server repo, which may grant host access on purpose. repoDir is the
 // app's checkout; every host path must resolve inside it.
 func CheckHostAccess(model []byte, repoDir string) error {
 	var m hostModel

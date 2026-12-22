@@ -41,12 +41,12 @@ func LoadConfigFile(path string, logger *slog.Logger) (map[string]string, error)
 }
 
 // BuildEnvMap returns the merged env map: config file base overlaid with resolved secret env vars.
-// configFile is a relative path within iacRepoDir. If configFile is empty, envVars is returned as-is.
-func BuildEnvMap(configFile, iacRepoDir string, envVars map[string]string, logger *slog.Logger) (map[string]string, error) {
+// configFile is a relative path within serverRepoDir. If configFile is empty, envVars is returned as-is.
+func BuildEnvMap(configFile, serverRepoDir string, envVars map[string]string, logger *slog.Logger) (map[string]string, error) {
 	if configFile == "" {
 		return envVars, nil
 	}
-	base, err := LoadConfigFile(filepath.Join(iacRepoDir, configFile), logger)
+	base, err := LoadConfigFile(filepath.Join(serverRepoDir, configFile), logger)
 	if err != nil {
 		return nil, err
 	}

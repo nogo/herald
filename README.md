@@ -61,7 +61,7 @@ Docker is optional: compose stacks need it, Quadlet stacks (`runtime: quadlet`) 
 # 1. Choose GitHub and grant Docker access only if you use Compose
 curl -fsSL https://raw.githubusercontent.com/nogo/herald/main/scripts/install.sh | sudo sh
 
-# 2. Bootstrap from your server's IaC repo (handles auth, secrets, webhooks)
+# 2. Bootstrap from your server repo (handles auth, secrets, webhooks)
 sudo -iu herald herald init myorg/my-server
 
 # 3. Start the daemon (wires Caddy + webhooks on first start)
@@ -117,7 +117,7 @@ stacks:
     branch: main
     domain: myapp.example.com
     tag_pattern: "v[0-9]*"           # also deploy on matching tag push
-    config: stacks/myapp/config.env  # non-secret env vars, committed to IaC repo
+    config: stacks/myapp/config.env  # non-secret env vars, committed to server repo
     secrets:
       - key: myapp/db_password
         target: db_password
@@ -145,7 +145,7 @@ stacks:
         generate: alphanumeric
 ```
 
-Each stack has a domain, secrets, and a source — a GitHub repo (`repo:`), a directory in the IaC repo (`path:`) or, for a native stack, a released binary (`native:`). A stack runs as a Docker Compose project (the default), with `runtime: quadlet` as Podman Quadlet units under its own user, or with `runtime: native` as one binary in a systemd sandbox. One server repo may mix all three. A Quadlet stack's domain is optional: a mail server that terminates its own TLS needs no Caddy, and a server where nothing has a domain runs no Caddy at all.
+Each stack has a domain, secrets, and a source — a GitHub repo (`repo:`), a directory in the server repo (`path:`) or, for a native stack, a released binary (`native:`). A stack runs as a Docker Compose project (the default), with `runtime: quadlet` as Podman Quadlet units under its own user, or with `runtime: native` as one binary in a systemd sandbox. One server repo may mix all three. A Quadlet stack's domain is optional: a mail server that terminates its own TLS needs no Caddy, and a server where nothing has a domain runs no Caddy at all.
 
 See [docs/config.md](docs/config.md) for the full configuration reference.
 
@@ -153,7 +153,7 @@ See [docs/config.md](docs/config.md) for the full configuration reference.
 
 ```
 GitHub app push    → webhook → herald → git pull/build → docker compose up → live
-GitHub config push → webhook → herald → reload config → changed stacks deploy
+GitHub server push → webhook → herald → reload config → changed stacks deploy
 Quadlet stack      → herald deploy → root helper → stack user, podman secrets, units → restart
 Native stack       → herald deploy → download, check SHA-256 → root helper → sandboxed service
 ```
@@ -327,13 +327,13 @@ If you already run your own proxy and certificates and want more forges or hosts
   herald.sock                 control socket: herald sync
   routes.json                 the routes in use
   server.git/                 bare server repo (without GitHub)
-  repo/                       cloned server IaC repo
+  repo/                       cloned server repo
     config.yml
     stacks/<name>/            compose files, config, update scripts
 
 /opt/deploy/                  deployments
   <name>/                     per-stack runtime state
-    repo/                     cloned stack repo or symlink to IaC path
+    repo/                     cloned stack repo or link into the server repo
     .env                      generated: config base + env secrets
     record.json               what Herald did: approval, deployed version, last attempt
     secrets/<name>            docker secret files

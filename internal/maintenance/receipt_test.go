@@ -28,7 +28,7 @@ func TestReceipt(t *testing.T) {
 			Report{Config: ConfigResult{Error: "config /data/repo/config.yml: server.name is required"}},
 			OutcomeFailure, "blocked, nothing deployed: config config.yml: server.name is required", nil},
 		{"failed pull",
-			Report{IaC: IaCResult{Error: "fatal: Not possible to fast-forward, aborting."}},
+			Report{ServerRepo: PullResult{Error: "fatal: Not possible to fast-forward, aborting."}},
 			OutcomeFailure, "blocked, nothing deployed: the server repo was not updated, the pull failed: fatal: Not possible to fast-forward, aborting.", nil},
 		{"one failure among successes fails the push",
 			Report{Stacks: stacks(

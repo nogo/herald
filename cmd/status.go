@@ -69,7 +69,7 @@ func runStatus(cmd *cobra.Command, args []string) error {
 		Config:     cfg,
 		ConfigErr:  cfgErr,
 		Secrets:    openStore(dataDir),
-		IaCRepo:    getIaCRepo(dataDir),
+		ServerRepo: getServerRepo(dataDir),
 		HeraldPort: config.DefaultPort,
 		Logger:     quietLogger(),
 	}
@@ -285,8 +285,8 @@ func printStatus(w io.Writer, cfg *config.Config, s *status.ServerStatus, checks
 
 func printStacks(w io.Writer, s *status.ServerStatus, stats map[string]containerStats) {
 	fmt.Fprintln(w)
-	if s.IaCCommit != "" {
-		fmt.Fprintf(w, "Server repo  %s\n", s.IaCCommit)
+	if s.ServerRepoCommit != "" {
+		fmt.Fprintf(w, "Server repo  %s\n", s.ServerRepoCommit)
 	}
 
 	caddy := "○ stopped"

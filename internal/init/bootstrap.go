@@ -164,7 +164,7 @@ func Bootstrap(ctx context.Context, w io.Writer, opts Options) error {
 		opts.HeraldPort = config.DefaultPort
 	}
 
-	// Step 1: Clone server IaC repo
+	// Step 1: Clone server repo
 	repoDir := config.DataDir(opts.DataDir).Repo()
 	configPath := filepath.Join(repoDir, "config.yml")
 

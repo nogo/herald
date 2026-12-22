@@ -572,7 +572,7 @@ sudo systemctl enable --now herald</code></pre>
     await wait(700, id);
 
     stage(2);
-    logLine("12.031", '"maintenance: redeploying changed stack"', "stack=shop config_drift=true");
+    logLine("12.031", '"deploy started"', 'stack=shop trigger="server push"');
     await wait(600, id);
     logLine("12.388", '"compose up"', "project=herald-shop");
     await wait(1900, id);

@@ -40,22 +40,22 @@ Runs `herald serve` as the `herald` user, hardened by systemd (`NoNewPrivileges`
 - **With Docker access** (an explicit grant on fresh installs for Compose or `server.proxy: docker`), the herald user is in the `docker` group. **Docker socket access is equivalent to root**: a compromised daemon owns the server, whatever the helper refuses.
 - **Without Docker**, the herald user is **not root-equivalent**. A compromised daemon can read its own `herald/*` secrets, run the Quadlet Caddy, and ask the helper to deploy any unpinned stack, so it can run its own code as that stack's user and use that stack's secrets. It cannot read the store, read a stack's secret values directly, touch a pinned stack, or become root.
 
-### The server IaC repo (high trust)
+### The server repo (high trust)
 
-The server repo (`config.yml`, compose files, Quadlet files, deploy scripts) has the daemon's trust: it decides what runs. A compromised IaC repo can:
+The server repo (`config.yml`, compose files, Quadlet files, deploy scripts) has the daemon's trust: it decides what runs. A compromised server repo can:
 
 - execute shell scripts via `update_script` (as herald), mount host paths via a compose `override` (as root, through Docker);
 - ship any Quadlet unit or native release for any unpinned stack; it runs as that stack's user, with that stack's secrets.
 
-**Treat the IaC repo with the same security as root access to a server with Docker, and as access to every unpinned stack on one without.** Pin the stacks that must not change without you: `sudo herald helper pin <stack>`; then only `sudo herald deploy <stack>` deploys them.
+**Treat the server repo with the same security as root access to a server with Docker, and as access to every unpinned stack on one without.** Pin the stacks that must not change without you: `sudo herald helper pin <stack>`; then only `sudo herald deploy <stack>` deploys them.
 
 ### App repos (moderate trust)
 
 App repos contain Dockerfiles and application code. Herald clones and builds them. Mitigations:
 
 - **Git hooks are disabled** (`core.hooksPath=/dev/null`) on all clone/fetch operations, preventing code execution during git operations
-- **Host access is refused.** Before `compose up`, herald renders the app's compose file with `docker compose config` and refuses the deploy if it reaches the host or another stack: `privileged`, `cap_add`, `devices`, `use_api_socket`, any `security_opt` but `no-new-privileges`, host or foreign `network_mode`/`pid`/`ipc`/`uts`/`userns_mode`/`cgroup`, `volumes_from` another project's container, a published port not bound to `127.0.0.1` or `::1` (it would bypass Caddy), a privileged `post_start`/`pre_stop` hook, a build with host network, `ssh`, `entitlements` or `privileged`, an external or foreign-named volume or network, or a bind mount, `env_file`, build context, dockerfile, volume device, secret or config file outside the repo (symlinks resolved). This covers every deploy of a repo stack. Path stacks live in the IaC repo and are not checked.
-- **Host access is granted only in the IaC repo**, through the stack's `override` in `config.yml`. The check runs on the app's file alone, so the override is not refused.
+- **Host access is refused.** Before `compose up`, herald renders the app's compose file with `docker compose config` and refuses the deploy if it reaches the host or another stack: `privileged`, `cap_add`, `devices`, `use_api_socket`, any `security_opt` but `no-new-privileges`, host or foreign `network_mode`/`pid`/`ipc`/`uts`/`userns_mode`/`cgroup`, `volumes_from` another project's container, a published port not bound to `127.0.0.1` or `::1` (it would bypass Caddy), a privileged `post_start`/`pre_stop` hook, a build with host network, `ssh`, `entitlements` or `privileged`, an external or foreign-named volume or network, or a bind mount, `env_file`, build context, dockerfile, volume device, secret or config file outside the repo (symlinks resolved). This covers every deploy of a repo stack. Path stacks live in the server repo and are not checked.
+- **Host access is granted only in the server repo**, through the stack's `override` in `config.yml`. The check runs on the app's file alone, so the override is not refused.
 
 A compromised app repo can run arbitrary code **inside its container** but cannot reach the host through its compose file (assuming no Docker vulnerabilities).
 
@@ -80,7 +80,7 @@ A compromised app repo can run arbitrary code **inside its container** but canno
 | Container escape, Quadlet | that stack's user |
 | Container escape, compose | root |
 | Compromised daemon, server without Docker | every unpinned stack, through deploys; not the store, not root |
-| Compromised daemon or IaC repo, server with Docker | root |
+| Compromised daemon or server repo, server with Docker | root |
 
 ## Credential handling
 
@@ -151,5 +151,5 @@ Exclude `services_dir` and `/var/lib/herald-stacks` from backups, or encrypt tho
 3. **Seal the helper's key** with `sudo herald helper seal-key`, after an offline backup of `/var/lib/herald/age.key`.
 4. **Use `herald auth login`** instead of `--github-token` flags (CLI args are visible in process listings).
 5. **Use stdin for secrets**: `echo "value" | sudo herald secret set key`, or the hidden prompt.
-6. **Review IaC repo changes**; use branch protection. Push to a bare repo only with a key restricted to the server repo as the herald user.
+6. **Review server repo changes**; use branch protection. Push to a bare repo only with a key restricted to the server repo as the herald user.
 7. **Keep herald updated**: `install.sh` again; it repeats every setup step.

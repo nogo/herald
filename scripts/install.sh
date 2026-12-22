@@ -111,6 +111,11 @@ ENVEOF
     ok "systemd unit written to $UNIT_PATH"
 }
 
+# quadlet_proxy reports whether config.yml picks the rootless Quadlet Caddy.
+quadlet_proxy() {
+    grep -Eqs "^[[:space:]]+proxy:[[:space:]]*[\"']?quadlet" "$DATA_DIR/repo/config.yml"
+}
+
 # setup_podman prepares the herald user for `runtime: quadlet` stacks when
 # Podman is installed: subordinate uid/gid ranges (useradd -r allocates none,
 # and rootless Podman refuses to start without them) and linger, so the user's
@@ -129,10 +134,10 @@ setup_podman() {
     if command -v loginctl >/dev/null 2>&1; then
         loginctl enable-linger "$USER"
     fi
-    # Rootless Caddy (a Quadlet unit when no compose stack exists) binds 80 and
+    # Only the rootless Caddy of server.proxy: quadlet needs this: it binds 80 and
     # 443, below the kernel's default of 1024. Lower the limit to 80, never
     # raise it: a rootless mail server may already rely on a lower value (25).
-    if command -v sysctl >/dev/null 2>&1; then
+    if quadlet_proxy && command -v sysctl >/dev/null 2>&1; then
         current=$(sysctl -n net.ipv4.ip_unprivileged_port_start 2>/dev/null || echo 0)
         if [ "$current" -gt 80 ]; then
             echo "net.ipv4.ip_unprivileged_port_start=80" > /etc/sysctl.d/50-herald.conf
@@ -360,7 +365,7 @@ else
         [ "$APT" = yes ] || die "Install Podman first or pass --install-podman"
     fi
     info "Create herald account, /etc/herald and /opt/deploy. Configuration: $MODE. Install Podman via apt: $APT."
-    if [ "$DOCKER" = no ]; then info "Use server.proxy: quadlet for domains. Compose requires Docker access."; fi
+    if [ "$DOCKER" = no ]; then info "Use server.proxy: quadlet for domains, and run this installer again after you push it. Compose requires Docker access."; fi
     if [ "$MODE" = ssh ]; then
         info "Initialize Git and start Herald at boot. SSH key only for /etc/herald/server.git."
     else
@@ -372,7 +377,8 @@ info "Docker group: $DOCKER (membership grants root-equivalent access and all st
 if [ -n "$HTTP_FLAG" ]; then info "Daemon HTTP disabled. Local control socket only."
 else info "Daemon HTTP enabled for webhooks and status. Default bind is all interfaces on port 9483."; fi
 if [ "$PODMAN" = yes ] || [ "$APT" = yes ]; then
-    info "Podman: assign subordinate IDs and enable linger for Caddy. Allow ALL users to bind ports 80 and above if currently restricted."
+    info "Podman: assign subordinate IDs and enable linger for Caddy."
+    if quadlet_proxy; then info "server.proxy is quadlet: allow ALL users to bind ports 80 and above if currently restricted."; fi
 fi
 if [ "$YES" = no ]; then confirm "Apply this plan?" || die "Cancelled. Nothing changed."; fi
 

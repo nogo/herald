@@ -12,7 +12,7 @@ The sync behind `herald sync`, daemon startup and server pushes, `herald status`
 - **`herald status --fix`.** Safe, Herald-owned repairs only: start Caddy, create the Caddy network, sync webhooks, generate declared `generate:` secrets. Never deploy, remove stacks, delete volumes or edit config.
 - **Custom `services_dir`** needs a hand edit of `ReadWritePaths` in the systemd unit. The installer could take the directory as an option.
 - **`runtime: unit`** ([#28](https://github.com/nogo/herald/issues/28)). Deliver a stack's secrets to a systemd user unit, on this server or another machine over SSH, with `systemd-creds encrypt --user` on the target, then restart the unit. Herald deploys nothing there. Tested by hand on systemd 262.
-- **Certificate migration between the two Caddy modes.** Switching `server.proxy` starts the other Caddy with an empty store. The maintenance pass restores the ACME account from its backup in the secrets store, so the account and CAA `accounturi` pins survive, but every certificate is issued again. Copying the certificates across would avoid that burst against the rate limits.
+- **Certificate migration between the two Caddy modes.** Switching `server.proxy` starts the other Caddy with an empty store. A sync restores the ACME account from its backup in the secrets store, so the account and CAA `accounturi` pins survive, but every certificate is issued again. Copying the certificates across would avoid that burst against the rate limits.
 - **Wait for a build that still runs.** A server push can name an image that GitHub Actions is still building. Today the stack is `blocked` until the next push or `herald sync`. Herald could ask GitHub whether the build of that commit runs, wait only then, and report a failed build at once. A plain timer cannot tell a running build from a typo; it is only for a server that cannot ask.
 - **Compose on rootless Podman, one user per stack.** Compose stays the format people know; running it with `DOCKER_HOST` set to the stack user's Podman socket would give compose stacks the Quadlet stacks' isolation. Needs a compatibility spike (builds, networks, labels) and Caddy routing without the Docker socket.
 - **Caddy without shared loopback ports.** Quadlet and native stacks are reached on `127.0.0.1:<port>`, which every local user can also connect to. Unix-socket upstreams with per-stack ACLs, and Caddy as its own user, would close that.
@@ -36,7 +36,7 @@ Automation may do Herald-owned wiring:
 - ensure Caddy runs when something has a domain: the Docker container and network, or the Quadlet unit
 - reconcile GitHub webhooks: create missing, prune stale
 - write the report files
-- redeploy an `auto_deploy` stack whose directory or `config.yml` entry changed since its last successful deploy
+- deploy an `auto_deploy` stack whose directory or `config.yml` entry changed since its last successful deploy
 
 Automation must not:
 

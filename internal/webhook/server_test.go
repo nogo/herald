@@ -304,16 +304,16 @@ func TestTagPush(t *testing.T) {
 	}
 }
 
-func TestIaCRepoPush(t *testing.T) {
+func TestServerRepoPush(t *testing.T) {
 	called := make(chan struct{}, 1)
 	srv := &webhook.Server{
 		Config: config.NewLive(&config.Config{
 			Stacks: map[string]config.Stack{},
 		}),
-		Secret:    testSecret,
-		OnDeploy:  func(webhook.DeployRequest) {},
-		IaCRepo:   "nogo/srv2",
-		OnIaCPush: func() { called <- struct{}{} },
+		Secret:       testSecret,
+		OnDeploy:     func(webhook.DeployRequest) {},
+		ServerRepo:   "nogo/srv2",
+		OnServerPush: func() { called <- struct{}{} },
 	}
 
 	body := []byte(`{"ref":"refs/heads/main","after":"abc123","deleted":false,"repository":{"full_name":"nogo/srv2","clone_url":"https://github.com/nogo/srv2.git"},"pusher":{"name":"test"}}`)
@@ -329,7 +329,7 @@ func TestIaCRepoPush(t *testing.T) {
 	case <-called:
 		// expected
 	case <-time.After(time.Second):
-		t.Fatal("timeout waiting for OnIaCPush callback")
+		t.Fatal("timeout waiting for OnServerPush callback")
 	}
 }
 

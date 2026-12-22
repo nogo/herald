@@ -106,7 +106,7 @@ type Deps struct {
 	ConfigErr  error
 	Secrets    *secrets.Store
 	Token      string
-	IaCRepo    string
+	ServerRepo string
 	HeraldPort int
 	Logger     *slog.Logger
 }
@@ -230,8 +230,8 @@ func (di *Diagnosis) checkConfigAndRepo(ctx context.Context, d Deps) {
 	} else {
 		di.pass(catRepo, "server repo")
 	}
-	if last := di.LastSync; last != nil && last.IaC.Error != "" {
-		di.fail(catRepo, "server repo: the last pull failed, nothing was deployed", last.IaC.Error,
+	if last := di.LastSync; last != nil && last.ServerRepo.Error != "" {
+		di.fail(catRepo, "server repo: the last pull failed, nothing was deployed", last.ServerRepo.Error,
 			"repair the clone at "+repoDir+", then: sudo -iu herald herald sync")
 	}
 
@@ -243,9 +243,9 @@ func (di *Diagnosis) checkConfigAndRepo(ctx context.Context, d Deps) {
 }
 
 func (di *Diagnosis) checkGitHub(ctx context.Context, d Deps) {
-	usesGitHub := d.IaCRepo != ""
+	usesGitHub := d.ServerRepo != ""
 	if d.Config != nil {
-		usesGitHub = len(d.Config.GitHubRepos(d.IaCRepo)) > 0
+		usesGitHub = len(d.Config.GitHubRepos(d.ServerRepo)) > 0
 	}
 	if !usesGitHub {
 		return
@@ -271,7 +271,7 @@ func (di *Diagnosis) checkGitHub(ctx context.Context, d Deps) {
 		return
 	}
 	client := github.NewGitHubClient(d.Token, d.Logger)
-	for _, ws := range github.ListWebhookStatuses(ctx, d.Config, client, d.IaCRepo) {
+	for _, ws := range github.ListWebhookStatuses(ctx, d.Config, client, d.ServerRepo) {
 		inv := WebhookInventory{Repo: ws.Repo}
 		switch {
 		case ws.Error != nil:
@@ -387,6 +387,41 @@ func deployedStackCount(d Deps) int {
 	return n
 }
 
+// servedHosts lists every host name this server is meant to serve. Caddy keeps the
+// certificate of a removed domain and lets it expire, which is no problem. Nil
+// means unknown.
+func servedHosts(ctx context.Context, d Deps) map[string]bool {
+	if d.Config == nil {
+		return nil
+	}
+	cfg := d.Config
+	hosts := map[string]bool{strings.ToLower(cfg.Server.DeployDomain): true}
+	if cfg.Server.TLS != nil {
+		hosts[strings.ToLower(cfg.Server.TLS.Wildcard)] = true
+	}
+	for _, route := range cfg.Routes {
+		hosts[strings.ToLower(route.Domain)] = true
+	}
+	for name, stack := range cfg.Stacks {
+		// Nothing renews the certificate of a stack that is down on purpose.
+		if rec, err := deployer.StackInstance(cfg, name).Record(); err == nil && rec.Stopped() {
+			continue
+		}
+		hosts[strings.ToLower(stack.Domain)] = true
+	}
+	if !cfg.Server.ProxyIsQuadlet() {
+		labelled, err := caddy.LabelledHosts(ctx)
+		if err != nil {
+			d.Logger.Warn("could not read the containers' caddy labels; checking every certificate", "error", err)
+			return nil
+		}
+		for _, h := range labelled {
+			hosts[h] = true
+		}
+	}
+	return hosts
+}
+
 // checkCertificates reports certificates that are expired or too close to expiry
 // to still be renewing normally. A running Caddy serving a dead certificate is
 // otherwise indistinguishable from a healthy one.
@@ -408,6 +443,14 @@ func (di *Diagnosis) checkCertificates(ctx context.Context, d Deps, acmeLogHint 
 		return
 	}
 
+	if hosts := servedHosts(ctx, d); hosts != nil {
+		certs = slices.DeleteFunc(certs, func(c caddy.CertInfo) bool {
+			return !slices.ContainsFunc(c.Domains, func(name string) bool { return hosts[strings.ToLower(name)] })
+		})
+		if len(certs) == 0 {
+			return
+		}
+	}
 	soonest := certs[0]
 	problems := 0
 	for _, c := range certs {
@@ -636,6 +679,23 @@ func (di *Diagnosis) checkLinger(ctx context.Context, cfg *config.Config) {
 		return
 	}
 	di.pass(catSystem, "linger")
+	di.checkPortLimit()
+}
+
+// portLimitFile holds the lowest port that a user other than root may bind. Tests
+// replace it.
+var portLimitFile = "/proc/sys/net/ipv4/ip_unprivileged_port_start"
+
+// checkPortLimit verifies that the rootless Caddy can bind port 80.
+func (di *Diagnosis) checkPortLimit() {
+	data, err := os.ReadFile(portLimitFile)
+	if err != nil {
+		return
+	}
+	if limit, err := strconv.Atoi(strings.TrimSpace(string(data))); err == nil && limit > 80 {
+		di.fail(catSystem, "ports 80 and 443", fmt.Sprintf("the Quadlet Caddy cannot bind them: users may bind ports from %d only", limit),
+			"run scripts/install.sh again, which sets net.ipv4.ip_unprivileged_port_start=80")
+	}
 }
 
 func (di *Diagnosis) checkOrphans(ctx context.Context, d Deps) {

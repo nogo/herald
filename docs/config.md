@@ -1,6 +1,6 @@
 # Herald Configuration Reference
 
-Herald is configured by a single `config.yml` file, typically at `/etc/herald/repo/config.yml` (inside the cloned IaC repo). All paths below are relative to the IaC repo root unless stated otherwise.
+Herald is configured by a single `config.yml` file, typically at `/etc/herald/repo/config.yml` (inside the cloned server repo). All paths below are relative to the server repo root unless stated otherwise.
 
 ---
 
@@ -91,26 +91,26 @@ Omitting `server.tls` preserves the existing Caddy setup.
 
 ## `stacks`
 
-Each stack has a domain, secrets, and a source — a GitHub repo (`repo:`), a directory in the IaC repo (`path:`), or, for `runtime: native`, a released binary (`native:`). The runtime decides how it runs: a compose project (the default), [Quadlet units under its own user](#runtime-quadlet--stacks-as-podman-units), or [a sandboxed system service](#runtime-native--a-released-binary-as-a-sandboxed-service).
+Each stack has a domain, secrets, and a source — a GitHub repo (`repo:`), a directory in the server repo (`path:`), or, for `runtime: native`, a released binary (`native:`). The runtime decides how it runs: a compose project (the default), [Quadlet units under its own user](#runtime-quadlet--stacks-as-podman-units), or [a sandboxed system service](#runtime-native--a-released-binary-as-a-sandboxed-service).
 
 Each key under `stacks:` is the stack name used in CLI commands (`herald deploy <name>`). The names `caddy`, `helper` and `herald`, and names starting with `herald-`, are reserved: they would collide with Caddy's compose project or Quadlet unit, or the helper's service.
 
 | Field | Applies to | Required | Default | Description |
 |---|---|---|---|---|
 | `repo` | repo stacks | yes* | — | GitHub repo in `owner/name` format. Mutually exclusive with `path`. |
-| `path` | path stacks | yes* | — | Path to directory within the IaC repo (e.g. `stacks/nextcloud`). Must contain a `compose.yml`. Mutually exclusive with `repo`. |
+| `path` | path stacks | yes* | — | Path to directory within the server repo (e.g. `stacks/nextcloud`). Must contain a `compose.yml`. Mutually exclusive with `repo`. |
 | `domain` | both | yes | — | Primary domain. Herald configures Caddy to route traffic here. |
 | `service` | both | no | detected | Compose service Caddy routes `domain` to. Must exist in the compose file. See [Routing](#routing-service-and-port). |
 | `port` | both | no | detected | Container port of that service (1–65535). See [Routing](#routing-service-and-port). |
 | `branch` | repo stacks | no | `main` | Branch to track. Mutually exclusive with `tag`. |
 | `tag` | repo stacks | no | — | Deploy a specific tag instead of tracking a branch. Mutually exclusive with `branch`. |
 | `tag_pattern` | repo stacks | no | — | Glob pattern (e.g. `v[0-9]*`). When a matching tag is pushed to GitHub, herald deploys it automatically. Requires `branch`. |
-| `compose` | repo stacks | no | `compose.yml` | Path to the compose file. Relative paths resolve from the IaC repo root; absolute paths are used as-is. |
-| `config` | both | no | — | Path to a non-secret env file, relative to the IaC repo root. Values are loaded as a base layer; secrets overlay on top. |
+| `compose` | repo stacks | no | `compose.yml` | Path to the compose file. Relative paths resolve from the server repo root; absolute paths are used as-is. |
+| `config` | both | no | — | Path to a non-secret env file, relative to the server repo root. Values are loaded as a base layer; secrets overlay on top. |
 | `env_file` | both | no | — | Additional env file to include in the compose override, relative to the stack deploy directory. |
 | `override` | both | no | — | Inline YAML merged into the compose override. Use to add labels, extra env_file entries, or any compose key for services that herald doesn't manage directly. |
 | `auto_deploy` | all | no | `false` | Deploy the stack when a push to the server repo changes it: its entry in `config.yml`, such as a new `tag:` or `sha256`, or the directory of a path stack. Without it the push reports `needs deploy`. The first deploy is always manual. It has no effect on webhooks: a repo stack that tracks a branch deploys on every push to it either way. |
-| `update` | path stacks | no | — | Path to a shell script run as a post-deploy hook, relative to the IaC repo root. Receives `STACK_NAME` and `STACK_DIR` as environment variables. |
+| `update` | path stacks | no | — | Path to a shell script run as a post-deploy hook, relative to the server repo root. Receives `STACK_NAME` and `STACK_DIR` as environment variables. |
 | `secrets` | both | no | — | List of secrets to inject. See [Secrets](#secrets). |
 | `runtime` | all | no | `compose` | `compose`, `quadlet` or `native`. |
 | `allow_private` | quadlet stacks | no | — | Private addresses the stack's containers may reach. See [runtime: quadlet](#runtime-quadlet--stacks-as-podman-units). |
@@ -213,7 +213,7 @@ stacks:
 
 ### `config` — non-secret base layer
 
-Points to a committed env file in your IaC repo containing non-secret configuration: hostnames, feature flags, log levels, etc.
+Points to a committed env file in your server repo containing non-secret configuration: hostnames, feature flags, log levels, etc.
 
 ```
 # stacks/myapp/config.prod.env
@@ -228,7 +228,7 @@ At deploy time herald reads this file, then overlays all `type: env` secrets on 
 
 Raw YAML merged into the generated compose override. Use this to reach services that herald doesn't inject automatically (workers, migration runners, etc.).
 
-This is also the only place to grant host access. Herald refuses a repo stack whose own compose file reaches the host: `privileged`, `cap_add`, `devices`, host `network_mode` or `pid`, or a bind mount or `env_file` outside the repo. Whoever can push to the app repo controls that file. Put such keys here instead, in the IaC repo. See [security.md](security.md).
+This is also the only place to grant host access. Herald refuses a repo stack whose own compose file reaches the host: `privileged`, `cap_add`, `devices`, host `network_mode` or `pid`, or a bind mount or `env_file` outside the repo. Whoever can push to the app repo controls that file. Put such keys here instead, in the server repo. See [security.md](security.md).
 
 ```yaml
 override: |
@@ -323,9 +323,9 @@ Rootful Podman runs whatever a unit says as root, so the helper accepts only key
 
 Inspect a stack with `systemctl status <stack>.service` and `sudo podman ps`.
 
-Quadlet stacks need Podman 5 or later and nftables; they are tested on Podman 6.2 and systemd 262. A container reaches only what its user may read: the IaC repo under `/etc/herald` is not readable to it.
+Quadlet stacks need Podman 5 or later and nftables; they are tested on Podman 6.2 and systemd 262. A container reaches only what its user may read: the server repo under `/etc/herald` is not readable to it.
 
-A server without compose stacks needs no Docker when it sets `server.proxy: quadlet`. Caddy then runs as the rootless Quadlet unit `herald-caddy` in the herald user's manager, from a Caddyfile herald writes, and only when something has a domain. It needs linger for the herald user (`sudo loginctl enable-linger herald`; `herald status` checks it). Without any domain, the server runs no Caddy at all. Rootless Caddy binds ports 80 and 443 only when `net.ipv4.ip_unprivileged_port_start` is 80 or lower; `install.sh` sets that when Podman is installed. Switching an existing server to `proxy: quadlet` stops the Docker Caddy and keeps its container and volumes, but the Quadlet Caddy starts with an empty certificate store: the ACME account is restored from its backup, and Caddy issues every certificate again, so watch the Let's Encrypt rate limits.
+A server without compose stacks needs no Docker when it sets `server.proxy: quadlet`. Caddy then runs as the rootless Quadlet unit `herald-caddy` in the herald user's manager, from a Caddyfile herald writes, and only when something has a domain. It needs linger for the herald user (`sudo loginctl enable-linger herald`; `herald status` checks it). Without any domain, the server runs no Caddy at all. Rootless Caddy binds ports 80 and 443 only when `net.ipv4.ip_unprivileged_port_start` is 80 or lower; `install.sh` sets that when `config.yml` says `proxy: quadlet`, so run it again after you push that setting; `herald status` says when it is missing. Switching an existing server to `proxy: quadlet` stops the Docker Caddy and keeps its container and volumes, but the Quadlet Caddy starts with an empty certificate store: the ACME account is restored from its backup, and Caddy issues every certificate again, so watch the Let's Encrypt rate limits.
 
 ## `runtime: native` — a released binary as a sandboxed service
 
@@ -337,7 +337,7 @@ stacks:
     runtime: native
     domain: anvil.example.com
     upstream: host:8640              # the port it listens on
-    auto_deploy: true                # redeploy when the pin below changes
+    auto_deploy: true                # deploy when the pin below changes
     native:
       url: https://github.com/me/anvil/releases/download/v1.4.0/anvil_linux_{arch}.tar.gz
       sha256: 4f2c…                  # of the downloaded file
@@ -370,7 +370,7 @@ stacks:
 - State: the service writes only to `/var/lib/herald-<stack>` (its `StateDirectory`), which is also its working directory and its `HOME` and `XDG_*_HOME`.
 - Routing: with `domain`, `upstream: host:<port>` names the port it listens on. Caddy reaches it over loopback (Quadlet Caddy) or from the Docker `caddy` network, whose range herald adds to `allow` for you, so the app must listen on `0.0.0.0` with the Docker Caddy.
 - `limits` sets the service's `MemoryMax` and `TasksMax`: 2 GB and 1024 unless set.
-- `auto_deploy: true` redeploys when `config.yml` changes the stack, a new `sha256` above all.
+- `auto_deploy: true` deploys when `config.yml` changes the stack, a new `sha256` above all.
 - `repo`, `path`, `service`, `port`, `compose`, `override`, `env_file`, `config`, `update`, `branch`, `tag` and `tag_pattern` are not valid.
 
 `herald deploy` downloads the release into the stack's deploy directory, checks the SHA-256, takes the binary out of the archive and hands it to the helper, which stores it root-owned under `/usr/local/lib/herald/native/<stack>/` (the current and the previous one), writes the unit, seals the credentials and restarts the service. `herald down` stops and disables the service; state, credentials and binaries stay. Logs: `journalctl -u herald-<stack>`.
@@ -552,7 +552,7 @@ After deployment the directory structure under `services_dir` looks like:
     secrets/
       db_password          # written by herald for type:docker-secret entries
     compose.override.yml   # generated by herald (Caddy labels, env_file, secret defs)
-  nextcloud/               # path-sourced stack: deploy dir with symlink to IaC path
+  nextcloud/               # path-sourced stack: deploy dir with link into the server repo
     .env                   # generated (if secrets defined)
     secrets/
       admin_password

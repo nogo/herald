@@ -16,7 +16,7 @@ Without GitHub, the server repo is a bare repo on the server itself (`herald ini
 
 A single binary that runs on one server, as a daemon and a root helper, and reacts to pushes. Push app code, and the matching stack deploys. Push server config, and Herald pulls the server repo, reloads config, keeps webhooks and Caddy wiring current, and deploys the changed stacks that opted into auto-deploy. The push says whether that worked. Secrets are encrypted. TLS is automatic. The server is reproducible from one repo. Stacks run on Docker Compose, on Podman under systemd or as sandboxed binaries, side by side, and move from one to another one at a time; a server without compose stacks needs no Docker.
 
-Herald manages **stacks** — compose projects, Quadlet units or native services, with secrets, a source and usually a domain — and **routes** from the server's Caddy to services on its network. Whether a stack is your app from GitHub or Nextcloud from your IaC repo, it's the same concept, same config, same deploy command. A route deploys nothing: it gives a domain on this server to a service that runs on another machine.
+Herald manages **stacks** — compose projects, Quadlet units or native services, with secrets, a source and usually a domain — and **routes** from the server's Caddy to services on its network. Whether a stack is your app from GitHub or Nextcloud from your server repo, it's the same concept, same config, same deploy command. A route deploys nothing: it gives a domain on this server to a service that runs on another machine.
 
 ## Value Proposition
 
@@ -84,7 +84,7 @@ TLS and routing are delegated to Caddy. With `server.proxy: docker` (the default
 Git and the `herald` command are the whole interface. What they answer reads as text for a person and as JSON for a program, says what to do next, and never needs the server's log to find out whether something worked. An agent needs no key of its own beyond push access, and that is its limit too: it can release what the repo describes, and pinned stacks wait for root.
 
 ### One entity type: the stack
-Everything herald deploys is a stack. A stack has a domain, secrets, and a source — a GitHub repo (`repo:`), a directory in the IaC repo (`path:`) or a released binary (`native:`). One config section (`stacks:`), one deploy command (`herald deploy`), one code path. No "apps vs services" distinction.
+Everything herald deploys is a stack. A stack has a domain, secrets, and a source — a GitHub repo (`repo:`), a directory in the server repo (`path:`) or a released binary (`native:`). One config section (`stacks:`), one deploy command (`herald deploy`), one code path. No "apps vs services" distinction.
 
 A route is not a second kind of stack. It has a domain and an upstream, and nothing to deploy, so it has its own section (`routes:`) and no deploy command.
 
@@ -101,4 +101,4 @@ Operational detail belongs behind authentication: repos, branches, deployed refs
 Every command must do something only herald can do. If `docker compose` can do it with a project name, herald shouldn't wrap it. The test: "would removing this command force the user to write a script?" If no, cut it.
 
 ### Config is the source of truth
-The IaC repo's `config.yml` is the single source of truth for what runs on the server. Herald derives everything else: compose overrides, env files, caddy labels, webhook registrations. Nothing is configured imperatively.
+The server repo's `config.yml` is the single source of truth for what runs on the server. Herald derives everything else: compose overrides, env files, caddy labels, webhook registrations. Nothing is configured imperatively.

@@ -161,7 +161,7 @@ func (di *Diagnosis) renderInventory(w io.Writer) {
 		}
 	}
 
-	// Webhooks for repos not bound to a stack (e.g. the server IaC repo).
+	// Webhooks for repos not bound to a stack (e.g. the server repo).
 	var other []WebhookInventory
 	for _, wh := range di.Webhooks {
 		if !shown[wh.Repo] {
@@ -191,11 +191,11 @@ func (di *Diagnosis) renderLastSync(w io.Writer) {
 	if !r.FinishedAt.IsZero() {
 		fmt.Fprintf(w, "  finished: %s\n", r.FinishedAt.Local().Format(time.RFC3339))
 	}
-	if r.IaC.NewHEAD != "" {
-		if r.IaC.OldHEAD != "" && r.IaC.OldHEAD != r.IaC.NewHEAD {
-			fmt.Fprintf(w, "  iac: %s → %s\n", r.IaC.OldHEAD, r.IaC.NewHEAD)
+	if r.ServerRepo.NewHEAD != "" {
+		if r.ServerRepo.OldHEAD != "" && r.ServerRepo.OldHEAD != r.ServerRepo.NewHEAD {
+			fmt.Fprintf(w, "  server repo: %s → %s\n", r.ServerRepo.OldHEAD, r.ServerRepo.NewHEAD)
 		} else {
-			fmt.Fprintf(w, "  iac: %s\n", r.IaC.NewHEAD)
+			fmt.Fprintf(w, "  server repo: %s\n", r.ServerRepo.NewHEAD)
 		}
 	}
 	fmt.Fprintf(w, "  webhooks: %d synced, %d created, %d pruned\n",

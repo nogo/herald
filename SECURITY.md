@@ -22,7 +22,7 @@ details live in [docs/security.md](docs/security.md). Key points:
   run as a `DynamicUser` systemd sandbox. A compromised stack reaches only itself.
 - Docker socket access is root-equivalent. Compose stacks, and the daemon on a server with
   Docker, are one trust domain with root.
-- The **IaC repo** decides what runs: root-equivalent with Docker, every unpinned stack
+- The **server repo** decides what runs: root-equivalent with Docker, every unpinned stack
   without. Pin high-value stacks with `sudo herald helper pin <stack>`.
 - Compose deploy directories under `services_dir` hold **cleartext** `.env` and
   Docker secret files (mode 0600). Exclude them from backups or protect those backups.

@@ -81,17 +81,17 @@ func (s Server) RequireDeployDomain() error {
 }
 
 // GitHubRepos lists the GitHub repos this server depends on, sorted and
-// deduplicated: every repo: stack, plus iacRepo when the server repo itself is
+// deduplicated: every repo: stack, plus serverRepo when the server repo itself is
 // on GitHub (pass "" otherwise). Empty means Herald runs without GitHub.
-func (c *Config) GitHubRepos(iacRepo string) []string {
+func (c *Config) GitHubRepos(serverRepo string) []string {
 	set := map[string]struct{}{}
 	for _, stack := range c.Stacks {
 		if stack.Repo != "" {
 			set[stack.Repo] = struct{}{}
 		}
 	}
-	if iacRepo != "" {
-		set[iacRepo] = struct{}{}
+	if serverRepo != "" {
+		set[serverRepo] = struct{}{}
 	}
 	return slices.Sorted(maps.Keys(set))
 }
@@ -550,14 +550,14 @@ func ValidStackName(name string) bool {
 }
 
 // validateRelativePath rejects absolute paths and any ".." traversal segment,
-// confining a path to the IaC repo. Used for stack config and path sources.
+// confining a path to the server repo. Used for stack config and path sources.
 func validateRelativePath(stackName, field, p string) error {
 	if filepath.IsAbs(p) {
-		return fmt.Errorf("stack %q: %s must be a relative path within the IaC repo, got %q", stackName, field, p)
+		return fmt.Errorf("stack %q: %s must be a relative path within the server repo, got %q", stackName, field, p)
 	}
 	for _, part := range strings.Split(filepath.ToSlash(p), "/") {
 		if part == ".." {
-			return fmt.Errorf("stack %q: %s must be a relative path within the IaC repo, got %q", stackName, field, p)
+			return fmt.Errorf("stack %q: %s must be a relative path within the server repo, got %q", stackName, field, p)
 		}
 	}
 	return nil

@@ -6,7 +6,7 @@ A server can move to Podman one stack at a time. [examples/compose-to-podman](..
 
 ### Prepare the server
 
-1. Install Podman (5 or later) and nftables, then run the installer again. With Podman present it adds subuid/subgid ranges for the `herald` user (for the Quadlet Caddy), enables linger, and lowers `net.ipv4.ip_unprivileged_port_start` to 80 when it is higher. Each Quadlet stack gets its own system user on its first deploy. Quadlet stacks run under rootful Podman and need no user namespaces; only the Quadlet Caddy does.
+1. Install Podman (5 or later) and nftables, then run the installer again. With Podman present it adds subuid/subgid ranges for the `herald` user (for the Quadlet Caddy) and enables linger. Each Quadlet stack gets its own system user on its first deploy. Quadlet stacks run under rootful Podman and need no user namespaces; only the Quadlet Caddy does.
 2. `sudo -iu herald herald status` checks Podman and linger.
 
 ### Move a stack
@@ -18,7 +18,7 @@ A server can move to Podman one stack at a time. [examples/compose-to-podman](..
 
 ### Move Caddy
 
-Once no compose stack remains, set `server.proxy: quadlet` and push. The next sync stops the Docker Caddy with its restart policy turned off and keeps its container and volumes, then starts Caddy as the rootless Quadlet unit `herald-caddy`.
+Once no compose stack remains, set `server.proxy: quadlet` and push, then run the installer again right after it: it lets every local user bind ports from 80, which the rootless Caddy needs. Until then the Quadlet Caddy does not start, and `herald status` says so. The next sync stops the Docker Caddy with its restart policy turned off and keeps its container and volumes, then starts Caddy as the rootless Quadlet unit `herald-caddy`.
 
 The Quadlet Caddy starts with an empty certificate store. The sync restores the ACME account from its backup in the secrets store, so the account stays the same, but Caddy issues every certificate again. On a server with many domains, mind the Let's Encrypt rate limits. Setting `server.proxy` back to `docker` starts the old container with its certificates.
 
@@ -43,6 +43,10 @@ When Docker is no longer needed, uninstall it and run the installer again: the u
 **`record.json` replaces `deployed_ref` and `deployed_config`.** The next sync converts them. After a downgrade to 5.x, every path stack counts as changed.
 
 **`herald status` runs every check of `herald doctor`** and shows problems first. It exits 1 when something needs action, so a script that only reads its output must allow that. **`herald sync` goes through the daemon** and prints the receipt, as `herald signal` did. `doctor` and `signal` still work and are hidden.
+
+**The installer lowers the port limit only for `server.proxy: quadlet`.** It used to let every local user bind ports from 80 as soon as Podman was installed. An existing limit stays. To undo it on a server without the Quadlet Caddy, and without anything else that needs it: `sudo rm /etc/sysctl.d/50-herald.conf && sudo sysctl -w net.ipv4.ip_unprivileged_port_start=1024`.
+
+**`herald status --json` says `server_repo_commit`** where it said `iac_commit`.
 
 **The receipt says `step`** where it said `stage`, and it has `version` and `routes`.
 
