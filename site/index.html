@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Herald — your repo, your server, Herald in between</title>
-<meta name="description" content="Herald turns one server into a git-driven host for Docker Compose stacks, rootless Podman stacks and sandboxed binaries. One daemon, no database. Push makes it live.">
+<meta name="description" content="Herald turns one server into a git-driven host for Docker Compose stacks, Podman stacks and sandboxed binaries. No database, no dashboard. A push deploys and says whether it worked.">
 <meta name="color-scheme" content="dark">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="alternate" type="text/markdown" href="llms.txt" title="Herald for language models">
@@ -313,11 +313,11 @@
       |   |       <span class="tagline">Herald in between.</span>
       \___/</pre>
         <h1 id="about-h" class="visually-hidden">Your repo. Your server. Herald in between.</h1>
-        <p class="muted">Herald turns one server into a git-driven host for Docker Compose stacks, rootless Podman stacks and sandboxed binaries: a VPS, a Raspberry Pi, the box under your desk. You push. Herald carries the word to it and makes it live.</p>
+        <p class="muted">Herald turns one server into a git-driven host for Docker Compose stacks, Podman stacks and sandboxed binaries: a VPS, a Raspberry Pi, the box under your desk. You push. Herald carries the word to it and makes it live.</p>
         <dl class="kv">
           <dt>database</dt><dd class="hl">none</dd>
           <dt>runs as</dt><dd>one binary: a daemon and a root helper</dd>
-          <dt>runtime</dt><dd>Docker Compose, rootless Podman Quadlet or a sandboxed binary, per stack</dd>
+          <dt>runtime</dt><dd>Docker Compose, Podman Quadlet or a sandboxed binary, per stack</dd>
           <dt>config</dt><dd>config.yml in git</dd>
           <dt>state</dt><dd>git, files, and Docker or systemd</dd>
           <dt>port</dt><dd>9483 <span class="dim">— H≈9 E≈4 R≈8 A≈3, read from the letter shapes</span></dd>
@@ -377,8 +377,10 @@
         <dl class="man">
           <dt>push to deploy</dt>
           <dd>A push to an app repo deploys its stack. Tags that match tag_pattern deploy too.</dd>
+          <dt>a push that answers</dt>
+          <dd>git push waits for the deploy and prints the result: what runs, what failed, in which step and why. The last line is JSON, so an agent can read it too. On GitHub the commit gets the ✓ or ✗.</dd>
           <dt>server repo wiring</dt>
-          <dd>A push to the server repo reloads config, keeps webhooks in sync and redeploys the stacks that changed.</dd>
+          <dd>A push to the server repo reloads config, keeps webhooks in sync and deploys the stacks that changed: a new image, a new tag, a new checksum.</dd>
           <dt>secrets management</dt>
           <dd>Secrets are age-encrypted, held by a root helper and never stored in git. Set one with sudo herald secret set. Herald delivers it as an env var, a Docker or Podman secret, or a systemd credential. sudo herald helper seal-key binds the master key to the machine.</dd>
           <dt>generated secrets</dt>
@@ -392,7 +394,7 @@
           <dt>herald doctor</dt>
           <dd>Diagnoses deploy and wiring problems and prints the command that fixes them.</dd>
           <dt>Docker, Podman or native</dt>
-          <dd>A stack runs as a compose project, as Podman Quadlet units under systemd, or as one released binary in a systemd sandbox. Without Docker, Caddy runs rootless too, and nothing Herald runs is root-equivalent.</dd>
+          <dd>A stack runs as a compose project, as Podman Quadlet units under systemd, or as one released binary in a systemd sandbox. They run side by side, so an app can move from one to another on its own. Without Docker, the daemon that faces the network is not root-equivalent.</dd>
           <dt>stack isolation</dt>
           <dd>Each Quadlet or native stack runs as its own user, behind an egress firewall, with capped memory and processes. Pin a stack and only root can deploy it.</dd>
           <dt>works without GitHub</dt>

@@ -145,7 +145,7 @@ stacks:
         generate: alphanumeric
 ```
 
-Each stack has a domain, secrets, and a source — a GitHub repo (`repo:`), a directory in the IaC repo (`path:`) or, for a native stack, a released binary (`native:`). A stack runs as a Docker Compose project (the default), with `runtime: quadlet` as rootless Podman Quadlet units under its own user, or with `runtime: native` as one binary in a systemd sandbox. One server repo may mix all three. A Quadlet stack's domain is optional: a mail server that terminates its own TLS needs no Caddy, and a server where nothing has a domain runs no Caddy at all.
+Each stack has a domain, secrets, and a source — a GitHub repo (`repo:`), a directory in the IaC repo (`path:`) or, for a native stack, a released binary (`native:`). A stack runs as a Docker Compose project (the default), with `runtime: quadlet` as Podman Quadlet units under its own user, or with `runtime: native` as one binary in a systemd sandbox. One server repo may mix all three. A Quadlet stack's domain is optional: a mail server that terminates its own TLS needs no Caddy, and a server where nothing has a domain runs no Caddy at all.
 
 See [docs/config.md](docs/config.md) for the full configuration reference.
 
@@ -264,7 +264,7 @@ See [SECURITY.md](SECURITY.md) for the full security model. Key points:
 
 - A root helper holds the secrets, encrypted with [age](https://age-encryption.org/); its key can be sealed to the machine (`sudo herald helper seal-key`). The network-facing daemon never sees a stack's secret, except on a server with Docker
 - Quadlet stacks run as their own Unix user behind an egress firewall; native stacks run as a `DynamicUser` systemd sandbox; both are capped in memory and tasks (`limits`)
-- Without Docker (`server.proxy: quadlet`, no compose stacks), nothing herald runs is root-equivalent
+- Without Docker (`server.proxy: quadlet`, no compose stacks), the network-facing daemon is not root-equivalent; the root helper checks what it asks for
 - GitHub tokens never in URLs, process args, or logs
 - Git hooks disabled on all operations; webhook git refs validated
 - Webhook HMAC-SHA256 + per-IP rate limiting

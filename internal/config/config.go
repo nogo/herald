@@ -221,7 +221,7 @@ func (s Stack) Ref() string {
 	return s.Branch
 }
 
-// IsQuadlet reports whether the stack runs as rootless Podman Quadlet units
+// IsQuadlet reports whether the stack runs as Podman Quadlet units
 // under its own user instead of a compose project.
 func (s Stack) IsQuadlet() bool { return s.Runtime == RuntimeQuadlet }
 
