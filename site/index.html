@@ -466,10 +466,11 @@
       <div class="out">
         <h2 id="install-h">Install</h2>
         <p class="note">as root, on a fresh server with Docker or Podman</p>
-<pre class="plain"><code>curl -fsSL https://raw.githubusercontent.com/nogo/herald/main/scripts/install.sh | sh
+<pre class="plain"><code>curl -fsSL https://raw.githubusercontent.com/nogo/herald/main/scripts/install.sh | sh   # choose GitHub
 sudo -iu herald herald init myorg/my-server
-sudo systemctl enable --now herald</code></pre>
-        <p class="note">no GitHub? herald init with no argument; git push over SSH deploys</p>
+sudo systemctl enable --now herald
+sudo -iu herald herald deploy myapp   # the first deploy is yours, then pushes do it</code></pre>
+        <p class="note">no GitHub? choose SSH: the installer prints the git remote to push to</p>
         <p>docs: <a href="https://github.com/nogo/herald#readme">README</a> · <a href="https://github.com/nogo/herald/blob/main/docs/config.md">config reference</a> · <a href="llms.txt">llms.txt</a></p>
       </div>
       <div class="cmd tail" aria-hidden="true"><span class="ps">~/herald $</span> <span class="cursor"></span></div>

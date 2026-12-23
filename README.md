@@ -45,7 +45,7 @@ These are separate examples for fresh servers. Add `--http` for webhooks and sta
 
 ### Upgrading
 
-Run the installer again. Use only `--yes` for unattended upgrades. The installer preserves Docker membership, existing SSH keys and the standard service's HTTP setting. It refreshes units and restarts active services. Review older copies of operator keys in `~herald/.ssh/authorized_keys` separately. Coming from 3.x, read [docs/migration.md](docs/migration.md) first.
+Run the installer again. Use only `--yes` for unattended upgrades. The installer preserves Docker membership, existing SSH keys and the standard service's HTTP setting. It refreshes units and restarts active services. Review older copies of operator keys in `~herald/.ssh/authorized_keys` separately. Read [docs/migration.md](docs/migration.md) first: it lists what each release changes.
 
 ### From source
 
@@ -78,19 +78,21 @@ sudo -iu herald herald deploy myapp
 # Remove the service and binary. Data, secrets, and deployed stacks are KEPT.
 curl -fsSL https://raw.githubusercontent.com/nogo/herald/main/scripts/uninstall.sh | sudo sh
 
-# Full cleanup: also delete the herald user, /etc/herald (age key + secrets),
-# and /opt/deploy. Prompts you with exactly what will be deleted before doing it.
+# Full cleanup: also delete the secrets and their age key, the config, the deployed
+# stacks and the herald user. Lists what it deletes and asks first.
 curl -fsSL https://raw.githubusercontent.com/nogo/herald/main/scripts/uninstall.sh | sudo sh -s -- --purge
 ```
 
 | Removed | default | `--purge` |
 |---|---|---|
-| systemd unit + binary | ✓ | ✓ |
-| `/etc/herald` (age key, secrets, config) | — | ✓ |
+| systemd units of the daemon and the helper, binary | ✓ | ✓ |
+| `/var/lib/herald` (age key, secrets) | — | ✓ |
+| `/etc/herald` (config, server repo) | — | ✓ |
+| Quadlet units and native services (stopped first) | — | ✓ |
 | `/opt/deploy` (deployed stacks) | — | ✓ |
 | `herald` system user | — | ✓ |
 
-`--purge` is irreversible — the age key is deleted, so encrypted secrets can't be recovered. It asks for confirmation first; add `--yes` to skip the prompt in automation. Neither mode touches Docker: running `herald-*` containers and their volumes are left in place (the script prints how to remove them). Quadlet units live in the `herald` user's home (`~/.config/containers/systemd/`); `--purge` removes the user but not its home.
+`--purge` is irreversible — the age key is deleted, so encrypted secrets can't be recovered. It asks for confirmation first; add `--yes` to skip the prompt in automation. Neither mode touches Docker: running `herald-*` containers and their volumes are left in place (the script prints how to remove them). `--purge` also keeps Podman's volumes and secrets, the stack users `herald-<stack>` and the `herald` user's home, which holds the Quadlet Caddy's unit. Without `--purge`, Quadlet stacks run on, but do not start again after a reboot: nothing restores their egress firewall.
 
 After setup, the intended workflow is git-driven:
 
@@ -247,8 +249,9 @@ herald version              Print version
 # Interactive device flow (recommended)
 herald auth login --client-id <client-id>
 
-# Personal access token
-herald init myorg/srv --github-token ghp_xxxx
+# Personal access token: read it hidden, so it stays out of the shell history and process list
+read -rsp 'Token: ' GITHUB_TOKEN && export GITHUB_TOKEN
+herald init myorg/srv
 
 # Check status
 herald auth status

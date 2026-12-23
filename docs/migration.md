@@ -66,6 +66,10 @@ When Docker is no longer needed, uninstall it and run the installer again: the u
 
 **A push waits for its deploys.** `git push` to a bare server repo now takes as long as the deploy and prints the [result](../README.md#what-a-push-answers); it used to end at once with `sync submitted`. Existing hooks need no change. On GitHub the commit status stays pending until the deploys end. A script that calls `herald sync` gets exit code 1 when a deploy is blocked or failed.
 
+**The installer asks before it grants access.** This concerns new servers; an upgrade keeps the HTTP setting, the SSH keys and the Docker membership. HTTP is off unless you choose GitHub or ask for it, Docker access is a question of its own, and SSH mode authorizes the one public key you name. The installer no longer copies the operator's `authorized_keys`. A script that installs Herald needs `--yes` and the [options](../README.md#unattended-setup) for its setup. `sudo herald permissions` shows what is granted.
+
+**The license is Apache-2.0.** Releases up to 5.1 are under BSD-3-Clause. Each archive now holds `LICENSE` and `THIRD_PARTY_LICENSES`.
+
 **`auto_deploy: true` works on repo stacks.** It used to be accepted and ignored. Now a push that changes such a stack's entry in `config.yml`, a new `tag:` above all, deploys it.
 
 ### Give the `caddy` network IPv6
@@ -109,7 +113,7 @@ It keeps the IPv4 subnet, because native stacks let Caddy in by that range. A st
 
 **Webhook replays are ignored**: a signed body seen among the last 1024 deploys nothing. A manual redelivery from GitHub's settings page counts as a replay; push again instead.
 
-**Pushes to a bare server repo go as the herald user.** The hooks belong to herald; a push as the operator ran them as the operator, so a compromised herald user could take the operator over on the next push. The installer now lets the operator's SSH keys push as herald through `git-shell`, and removes the system-wide `safe.directory` entry that let other users push. A push as any other user, root included, now fails with git's "dubious ownership" error.
+**Pushes to a bare server repo go as the herald user.** The hooks belong to herald; a push as the operator ran them as the operator, so a compromised herald user could take the operator over on the next push. Your SSH key needs an entry for the herald user, [see below](#after-the-upgrade-on-a-bare-repo-server). The installer removes the system-wide `safe.directory` entry that let other users push. A push as any other user, root included, now fails with git's "dubious ownership" error.
 
 **`/sync` left HTTP.** `herald signal` posts to the control socket `<data_dir>/herald.sock`. Existing `post-receive` hooks keep working: they call `herald signal --data-dir`, which now finds the socket. `herald signal --port` is gone.
 
@@ -121,7 +125,7 @@ It keeps the IPv4 subnet, because native stacks let Caddy in by that range. A st
 curl -fsSL https://raw.githubusercontent.com/nogo/herald/main/scripts/install.sh | sudo sh
 ```
 
-It installs and starts `herald-helper.socket` and `herald-helper.service`, moves the secret store into the helper, and restarts the daemon. Run it with `sudo` from the account whose SSH keys push, or as root for root's keys: the installer copies that account's plain keys from `authorized_keys`. It skips keys with options and names how many it skipped; add those to `~herald/.ssh/authorized_keys` by hand, with `restrict,command="git-shell -c \"$SSH_ORIGINAL_COMMAND\""` in front. Rerunning the installer on the same version repeats the setup steps without touching the binary.
+It installs and starts `herald-helper.socket` and `herald-helper.service`, moves the secret store into the helper, and restarts the daemon.
 
 Check that the move worked:
 
@@ -132,6 +136,15 @@ sudo ls /var/lib/herald/retired-*/          # the old store: back it up, then de
 ```
 
 ### After the upgrade, on a bare-repo server
+
+The installer of 5.x copied your SSH keys to the herald user. The one of 6.0 does not. If `~herald/.ssh/authorized_keys` does not hold your key, add it on the server. The prefix limits the key to git:
+
+```sh
+sudo install -d -o herald -g herald -m 700 ~herald/.ssh
+printf '%s\n' 'restrict,command="git-shell -c \"$SSH_ORIGINAL_COMMAND\"" ssh-ed25519 AAAA… you@laptop' |
+  sudo tee -a ~herald/.ssh/authorized_keys
+sudo usermod -p '*' herald     # sshd without PAM refuses keys of a locked account; '*' allows no password
+```
 
 On your laptop, point the remote at the herald user:
 
