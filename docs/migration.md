@@ -40,13 +40,13 @@ When Docker is no longer needed, uninstall it and run the installer again: the u
 
 **`native.allow` and `allow_private` take no address with a zone** (`fe80::1%eth0`), and a Quadlet `Secret=` line names one secret, without spaces or quotes.
 
-**`sudo herald deploy`, `down` and `status` work as the herald user,** and are root only towards the helper. An `update:` script that relied on root under `sudo` no longer has it.
+**Secrets reach a compose stack unchanged.** Compose used to replace `$name` in a value, drop what follows ` #`, and strip quotes. If you wrote a secret with a workaround, such as `$$` for `$`, set it again without. Values in a `config:` file still work as before, `${NAME}` included. A `$` in `native.env` is no longer doubled.
 
 **Deploy each Quadlet stack once after the upgrade.** Its containers then wait at boot for their egress firewall, and do not start without it. A stack that you have not deployed since can start before the firewall is back.
 
-**`uninstall.sh --purge` stops Quadlet and native stacks.** It used to leave them running without their firewall.
+**`sudo herald deploy`, `down` and `status` work as the herald user,** and are root only towards the helper. An `update:` script that relied on root under `sudo` no longer has it.
 
-**Secrets reach a compose stack unchanged.** Compose used to replace `$name` in a value, drop what follows ` #`, and strip quotes. If you wrote a secret with a workaround, such as `$$` for `$`, set it again without. Values in a `config:` file still work as before, `${NAME}` included. A `$` in `native.env` is no longer doubled.
+**`uninstall.sh --purge` stops Quadlet and native stacks.** It used to leave them running without their firewall.
 
 **A deploy looks at the app again** 10 seconds after the start, and fails if it does not run. Every deploy takes that much longer.
 

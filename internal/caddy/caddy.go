@@ -130,9 +130,45 @@ func (m *CaddyManager) ComposeStale() bool {
 	if !m.UsesDocker() {
 		return m.quadletStale()
 	}
+	if m.unapplied() {
+		return true
+	}
 	want, _ := m.composeContent()
 	have, err := os.ReadFile(m.composeFilePath())
 	return err != nil || string(have) != want
+}
+
+// How long Start waits for the Docker Caddy, and how often it looks. Tests shorten
+// them.
+var startTimeout, startPoll = 30 * time.Second, 2 * time.Second
+
+// The files say what Caddy should run, not what it runs: if the start fails after
+// they are written, the next sync would see no difference. A marker beside them
+// lasts from before the first write until Caddy runs with them.
+func (m *CaddyManager) unappliedFile() string {
+	return filepath.Join(m.Config.Server.ServicesDir, "caddy", ".unapplied")
+}
+
+func (m *CaddyManager) unapplied() bool {
+	_, err := os.Lstat(m.unappliedFile())
+	return err == nil
+}
+
+func (m *CaddyManager) beginApply() error {
+	if err := os.MkdirAll(filepath.Dir(m.unappliedFile()), 0755); err != nil {
+		return fmt.Errorf("creating caddy dir: %w", err)
+	}
+	if err := os.WriteFile(m.unappliedFile(), nil, 0644); err != nil {
+		return fmt.Errorf("marking caddy's new files: %w", err)
+	}
+	return nil
+}
+
+func (m *CaddyManager) endApply() error {
+	if err := os.Remove(m.unappliedFile()); err != nil {
+		return fmt.Errorf("unmarking caddy's new files: %w", err)
+	}
+	return nil
 }
 
 // Start ensures the network exists, writes the compose file, and starts Caddy.
@@ -150,6 +186,9 @@ func (m *CaddyManager) Start(ctx context.Context) error {
 		return fmt.Errorf("creating caddy dir: %w", err)
 	}
 
+	if err := m.beginApply(); err != nil {
+		return err
+	}
 	content, token := m.composeContent()
 	if err := os.WriteFile(composePath, []byte(content), 0644); err != nil {
 		return fmt.Errorf("writing compose file: %w", err)
@@ -180,14 +219,18 @@ func (m *CaddyManager) Start(ctx context.Context) error {
 		return fmt.Errorf("restoring caddy's restart policy: %w: %s", err, strings.TrimSpace(string(out)))
 	}
 
-	deadline := time.Now().Add(30 * time.Second)
-	for time.Now().Before(deadline) {
+	for deadline := time.Now().Add(startTimeout); ; {
 		if running, _ := m.IsRunning(ctx); running {
 			break
 		}
-		time.Sleep(2 * time.Second)
+		if time.Now().After(deadline) {
+			return fmt.Errorf("caddy is not running %s after its start; look at: docker logs %s", startTimeout, caddyContainerName)
+		}
+		time.Sleep(startPoll)
 	}
-
+	if err := m.endApply(); err != nil {
+		return err
+	}
 	m.Logger.Info("caddy started", "ports", ":80/:443", "acme_email", m.Config.Server.AcmeEmail)
 	return nil
 }
@@ -213,7 +256,7 @@ func (m *CaddyManager) IsRunning(ctx context.Context) (bool, error) {
 	if !m.UsesDocker() {
 		return m.isRunningQuadlet(ctx)
 	}
-	out, err := runCmdOutput(ctx, "docker", "ps", "-q", "--filter", "name=herald-caddy", "--filter", "status=running")
+	out, err := runCmdOutput(ctx, "docker", "ps", "-q", "--filter", "name=^"+caddyContainerName+"$", "--filter", "status=running")
 	if err != nil {
 		return false, err
 	}

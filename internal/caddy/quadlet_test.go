@@ -409,3 +409,29 @@ func TestStartQuadlet_RetiresDockerCaddy(t *testing.T) {
 		t.Errorf("removed the Docker caddy or its volumes:\n%s", calls)
 	}
 }
+
+func TestStartQuadlet_FailureIsTriedAgain(t *testing.T) {
+	e := newQuadletEnv(t)
+	m := &CaddyManager{Config: quadletConfig(t), Logger: slog.New(slog.DiscardHandler)}
+	if err := os.WriteFile(e.active, []byte("active"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	// The restart fails, and the old Caddy still runs.
+	bin := t.TempDir()
+	script := "#!/bin/sh\ncase \"$*\" in *restart*) exit 1 ;; *is-active*) echo active ;; esac\n"
+	if err := os.WriteFile(filepath.Join(bin, "systemctl"), []byte(script), 0755); err != nil {
+		t.Fatal(err)
+	}
+	path := os.Getenv("PATH")
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+path)
+	if err := m.Start(t.Context()); err == nil || !m.ComposeStale() {
+		t.Fatalf("Start = %v, stale = %v; want an error that the next sync repeats", err, m.ComposeStale())
+	}
+	t.Setenv("PATH", path)
+	if err := m.Start(t.Context()); err != nil || m.ComposeStale() {
+		t.Fatalf("Start = %v, stale = %v", err, m.ComposeStale())
+	}
+	if !strings.Contains(e.calls(t), "restart herald-caddy") {
+		t.Errorf("no restart:\n%s", e.calls(t))
+	}
+}

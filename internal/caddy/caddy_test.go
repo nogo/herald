@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 	"text/template"
+	"time"
 )
 
 func TestGenerateComposeContent(t *testing.T) {
@@ -341,5 +342,44 @@ func TestEnsureNetwork_FallsBackToIPv4(t *testing.T) {
 	calls, _ := os.ReadFile(log)
 	if !strings.HasSuffix(string(calls), "network create --ipv6 caddy\nnetwork create caddy\n") {
 		t.Errorf("docker calls:\n%s", calls)
+	}
+}
+
+// The files are new and Caddy still runs with the old ones: a sync must try again.
+func TestStart_FailureStaysStale(t *testing.T) {
+	savedTimeout, savedPoll := startTimeout, startPoll
+	t.Cleanup(func() { startTimeout, startPoll = savedTimeout, savedPoll })
+	startTimeout, startPoll = 20*time.Millisecond, time.Millisecond
+
+	for name, broken := range map[string]string{
+		"compose up fails":     ` compose) exit 1 ;; ps) echo container ;;`,
+		"caddy does not run":   ` ps) ;;`,
+		"restart policy fails": ` update) exit 1 ;; ps) echo container ;;`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			docker := func(cases string) {
+				t.Helper()
+				if err := os.WriteFile(filepath.Join(dir, "docker"), []byte("#!/bin/sh\ncase \"$1\" in\n"+cases+"\nesac\n"), 0755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+			m := &CaddyManager{Config: &config.Config{Server: config.Server{ServicesDir: dir}}, Logger: slog.New(slog.DiscardHandler)}
+			docker(broken)
+			if err := m.Start(t.Context()); err == nil {
+				t.Fatal("Start reports success")
+			}
+			if !m.ComposeStale() {
+				t.Error("the next sync would leave it alone")
+			}
+			docker(` ps) echo container ;;`)
+			if err := m.Start(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if m.ComposeStale() {
+				t.Error("still stale after a start that worked")
+			}
+		})
 	}
 }

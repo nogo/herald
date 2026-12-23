@@ -257,7 +257,7 @@ func changedFiles(want map[string][]byte) []string {
 
 func (m *CaddyManager) quadletStale() bool {
 	files, err := m.quadletFiles(m.dnsToken())
-	return err != nil || len(changedFiles(files)) > 0
+	return err != nil || m.unapplied() || len(changedFiles(files)) > 0
 }
 
 // startQuadlet writes the Caddyfile and units, stores the DNS token as a
@@ -271,11 +271,15 @@ func (m *CaddyManager) startQuadlet(ctx context.Context) error {
 	}
 	changed := changedFiles(files)
 	running, _ := m.isRunningQuadlet(ctx)
-	if len(changed) == 0 && running {
+	retry := m.unapplied()
+	if len(changed) == 0 && running && !retry {
 		return nil
 	}
+	if err := m.beginApply(); err != nil {
+		return err
+	}
 
-	rebuild := false
+	rebuild := retry && token != "" // nobody knows how far the last one got
 	for _, path := range changed {
 		if files[path] == nil {
 			if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -314,6 +318,9 @@ func (m *CaddyManager) startQuadlet(ctx context.Context) error {
 	}
 	if err := userSystemctl(ctx, "restart", quadletService); err != nil {
 		return fmt.Errorf("starting caddy (see journalctl --user -u %s; ports 80/443 need net.ipv4.ip_unprivileged_port_start=80): %w", quadletService, err)
+	}
+	if err := m.endApply(); err != nil {
+		return err
 	}
 	m.Logger.Info("caddy started", "runtime", "quadlet", "ports", ":80/:443", "acme_email", m.Config.Server.AcmeEmail)
 	return nil
