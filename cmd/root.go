@@ -177,8 +177,7 @@ func LoadConfigWithToken(cfgPath, dDir string) (*config.Config, error) {
 // caller adds what differs between the daemon and a command.
 func newDeployer(live *config.Live, logger *slog.Logger) *deployer.Deployer {
 	return &deployer.Deployer{
-		Quadlet: quadletRuntime(),
-		Native:  nativeRuntime(),
+		Helper:  rootHelper(),
 		Config:  live,
 		Secrets: openStore(dataDir),
 		Logger:  logger,

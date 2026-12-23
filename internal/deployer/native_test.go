@@ -19,9 +19,10 @@ import (
 )
 
 type fakeNative struct {
-	uploaded []byte
-	applied  []helper.NativeApply
-	downed   []string
+	RootHelper // nil: a native stack calls nothing else
+	uploaded   []byte
+	applied    []helper.NativeApply
+	downed     []string
 }
 
 func (f *fakeNative) MayDeploy(context.Context, string) error { return nil }
@@ -92,7 +93,7 @@ func nativeEnv(t *testing.T, release []byte, pin string) (*Deployer, *fakeNative
 		Secrets: []config.SecretRef{{Key: "anvil/session", Type: "env", Target: "ANVIL_SESSION_SECRET", Generate: "hex"}},
 	}})
 	fn := &fakeNative{}
-	d.Native = fn
+	d.Helper = fn
 	return d, fn, &hits
 }
 
@@ -153,7 +154,7 @@ func TestDeploy_NativeMissingBinaryInArchive(t *testing.T) {
 func TestDeploy_NativeWithoutHelperFails(t *testing.T) {
 	release := targz(t, map[string]string{"anvil": "x"})
 	d, _, _ := nativeEnv(t, release, sha(release))
-	d.Native = nil
+	d.Helper = nil
 	if err := deploy(d, "anvil"); !errors.Is(err, helper.ErrNoHelper) {
 		t.Fatalf("Deploy error = %v, want ErrNoHelper", err)
 	}

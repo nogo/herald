@@ -1,6 +1,7 @@
 package deployer
 
 import (
+	"context"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -468,4 +469,14 @@ networks:
 			t.Errorf("override changed:\n%s", data)
 		}
 	})
+}
+
+// bothFakes answers for a server with Quadlet and native stacks.
+type bothFakes struct {
+	*fakeNative
+	quadlet *fakeRuntime
+}
+
+func (b bothFakes) DownQuadlet(ctx context.Context, stack string) error {
+	return b.quadlet.DownQuadlet(ctx, stack)
 }

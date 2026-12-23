@@ -145,7 +145,7 @@ func (d *Deployer) stopper(ctx context.Context, u ui.UI, inst Instance, name str
 		if removeVolumes {
 			return nil, errors.New("herald does not remove Quadlet volumes; remove them with: sudo podman volume rm systemd-<name> (the .volume file's name without its extension)")
 		}
-		rt, err := d.quadletRuntime()
+		rt, err := d.rootHelper()
 		if err != nil {
 			return nil, err
 		}
@@ -154,7 +154,7 @@ func (d *Deployer) stopper(ctx context.Context, u ui.UI, inst Instance, name str
 		if removeVolumes {
 			return nil, errors.New("a native stack has no volumes; its state stays in /var/lib/private/herald-" + name)
 		}
-		rt, err := d.nativeRuntime()
+		rt, err := d.rootHelper()
 		if err != nil {
 			return nil, err
 		}

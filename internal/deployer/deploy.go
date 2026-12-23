@@ -198,21 +198,14 @@ func (r *deployment) checkSecrets(then string) error {
 
 // mayDeploy asks the helper whether it takes this stack from this user.
 func (r *deployment) mayDeploy(ctx context.Context) error {
-	switch {
-	case r.stack.IsNative():
-		rt, err := r.d.nativeRuntime()
-		if err != nil {
-			return err
-		}
-		return rt.MayDeploy(ctx, r.name)
-	case r.stack.IsQuadlet():
-		rt, err := r.d.quadletRuntime()
-		if err != nil {
-			return err
-		}
-		return rt.MayDeploy(ctx, r.name)
+	if r.stack.IsCompose() {
+		return nil // whoever runs compose stacks is in the docker group
 	}
-	return nil // whoever runs compose stacks is in the docker group
+	rt, err := r.d.rootHelper()
+	if err != nil {
+		return err
+	}
+	return rt.MayDeploy(ctx, r.name)
 }
 
 // checkFiles checks the files of the server repo that the entry names.

@@ -27,15 +27,6 @@ import (
 // daemon downloads the release and checks its SHA-256 against config.yml;
 // the helper stores the binary root-owned and installs the service.
 
-// NativeRuntime is the helper's part of a native deploy. *helper.Client
-// implements it.
-type NativeRuntime interface {
-	MayDeploy(ctx context.Context, stack string) error
-	UploadNative(ctx context.Context, stack string, binary io.Reader) (string, error)
-	ApplyNative(ctx context.Context, in helper.NativeApply) error
-	DownNative(ctx context.Context, stack string) error
-}
-
 // maxRelease bounds a downloaded release file.
 const maxRelease = 512 << 20
 
@@ -47,17 +38,10 @@ func releaseURL(n *config.NativeConfig) string {
 	return strings.ReplaceAll(n.URL, "{arch}", runtime.GOARCH)
 }
 
-func (d *Deployer) nativeRuntime() (NativeRuntime, error) {
-	if d.Native == nil {
-		return nil, helper.ErrNoHelper
-	}
-	return d.Native, nil
-}
-
 // checkNative fetches and verifies the release and finds its binary, while the
 // installed one runs.
 func (r *deployment) checkNative(ctx context.Context) (func(context.Context) error, error) {
-	rt, err := r.d.nativeRuntime()
+	rt, err := r.d.rootHelper()
 	if err != nil {
 		return nil, err
 	}

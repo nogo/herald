@@ -18,12 +18,9 @@ type Deployer struct {
 	Logger  *slog.Logger
 	DataDir string // path to herald data dir (e.g. /etc/herald); the server repo lives at DataDir/repo
 	UI      ui.UI  // optional; nil defaults to ui.Nop()
-	// Quadlet performs the root steps of a Quadlet deploy; nil fails Quadlet
-	// stacks with a message to install the helper.
-	Quadlet QuadletRuntime
-	// Native performs the root steps of a native deploy; nil fails native
-	// stacks the same way.
-	Native NativeRuntime
+	// Helper performs the root steps of Quadlet and native stacks; nil fails them
+	// with a message to install the helper.
+	Helper RootHelper
 
 	// Limiter bounds actual concurrent deployment work, whether a webhook or a
 	// sync dispatched it. The daemon sets it; `herald deploy` never runs deploys

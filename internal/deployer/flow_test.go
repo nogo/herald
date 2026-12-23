@@ -481,7 +481,7 @@ func TestOrphansAndDown(t *testing.T) {
 
 	d := e.deployer()
 	native := &fakeNative{}
-	d.Native = native
+	d.Helper = bothFakes{native, e.runtime}
 	cfg := *d.Config.Load()
 	cfg.InvalidStacks = map[string]error{"broken": errors.New("x")}
 	d.Config.Store(&cfg)

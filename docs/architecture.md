@@ -66,7 +66,7 @@ One deploy per stack runs at a time: a queue in the daemon, and a `flock` on `<s
 
 **`secrets`** — Age-encrypted key-value store with auto-generation. Handles encrypt/decrypt, atomic writes, file locking. A `Store` is local (the helper's, or a pre-helper server's) or remote: every call then goes to the helper. Does not know about deploy pipelines.
 
-**`helper`** — The root half. Serves the store with a per-caller policy, creates Quadlet stack users, checks and installs their units and Podman secrets, keeps their nftables egress table, installs native services with sealed credentials, and holds the pins. Takes values, never paths; writes every unit itself, a Quadlet unit only after parsing it against a key allow-list (`quadlet.go`). `Client` is the daemon's side of the runtime operations; the deployer sees it through its own `QuadletRuntime` and `NativeRuntime` interfaces.
+**`helper`** — The root half. Serves the store with a per-caller policy, creates Quadlet stack users, checks and installs their units and Podman secrets, keeps their nftables egress table, installs native services with sealed credentials, and holds the pins. Takes values, never paths; writes every unit itself, a Quadlet unit only after parsing it against a key allow-list (`quadlet.go`). `Client` is the daemon's side of the runtime operations; the deployer sees it through its own `RootHelper` interface.
 
 **`github`** — GitHub API client for webhook CRUD and OAuth device flow. Isolated from core domain.
 

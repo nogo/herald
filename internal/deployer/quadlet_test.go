@@ -15,12 +15,13 @@ import (
 
 // fakeRuntime records what the helper would be asked to do.
 type fakeRuntime struct {
-	prepared []helper.QuadletApply
-	applied  []helper.QuadletApply
-	downed   []string
-	pinned   error // the answer to MayDeploy
-	missing  error // the answer to PrepareQuadlet
-	err      error
+	RootHelper // nil: a Quadlet stack calls nothing else
+	prepared   []helper.QuadletApply
+	applied    []helper.QuadletApply
+	downed     []string
+	pinned     error // the answer to MayDeploy
+	missing    error // the answer to PrepareQuadlet
+	err        error
 }
 
 func (f *fakeRuntime) MayDeploy(context.Context, string) error { return f.pinned }
@@ -97,7 +98,7 @@ func (e *quadletEnv) deployer() *Deployer {
 		Runtime: config.RuntimeQuadlet,
 		Secrets: []config.SecretRef{{Key: "mail/admin", Target: "admin"}},
 	}})
-	d.Quadlet = e.runtime
+	d.Helper = e.runtime
 	return d
 }
 
@@ -187,7 +188,7 @@ func TestDeploy_QuadletRejectedNeverReachesHelper(t *testing.T) {
 func TestDeploy_QuadletWithoutHelperFails(t *testing.T) {
 	e := newQuadletEnv(t)
 	d := e.deployer()
-	d.Quadlet = nil
+	d.Helper = nil
 	err := deploy(d, "mail")
 	if !errors.Is(err, helper.ErrNoHelper) {
 		t.Fatalf("Deploy error = %v, want ErrNoHelper", err)

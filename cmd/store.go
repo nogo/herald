@@ -18,22 +18,12 @@ func openStore(dir string) *secrets.Store {
 	return secrets.NewStore(dir)
 }
 
-// quadletRuntime returns the helper client for Quadlet deploys, or nil when
-// no helper runs; the deployer then fails Quadlet stacks with a fix.
-func quadletRuntime() deployer.QuadletRuntime {
+// rootHelper returns the helper client for Quadlet and native deploys, or nil
+// when no helper runs; the deployer then fails those stacks with a fix.
+func rootHelper() deployer.RootHelper {
 	c, err := helper.Dial(helper.DefaultSocket)
 	if err != nil {
 		return nil // an untyped nil: a nil *helper.Client would not compare equal
-	}
-	return c
-}
-
-// nativeRuntime returns the helper client for native deploys, or nil when no
-// helper runs.
-func nativeRuntime() deployer.NativeRuntime {
-	c, err := helper.Dial(helper.DefaultSocket)
-	if err != nil {
-		return nil
 	}
 	return c
 }

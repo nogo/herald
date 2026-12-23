@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -24,13 +25,15 @@ import (
 // the stack's secrets and restarts the system services. A container escape
 // therefore reaches one stack's user, not root, the herald user or the others.
 
-// QuadletRuntime is the helper's part of a Quadlet deploy. *helper.Client
-// implements it.
-type QuadletRuntime interface {
+// RootHelper is the root half of a deploy. *helper.Client implements it.
+type RootHelper interface {
 	MayDeploy(ctx context.Context, stack string) error
 	PrepareQuadlet(ctx context.Context, in helper.QuadletApply) error
 	ApplyQuadlet(ctx context.Context, in helper.QuadletApply) error
 	DownQuadlet(ctx context.Context, stack string) error
+	UploadNative(ctx context.Context, stack string, binary io.Reader) (string, error)
+	ApplyNative(ctx context.Context, in helper.NativeApply) error
+	DownNative(ctx context.Context, stack string) error
 }
 
 // quadletGenerators are the places distributions install the Quadlet
@@ -238,17 +241,17 @@ func readUnits(dir string, units []quadletUnit) (map[string]string, error) {
 	return out, nil
 }
 
-func (d *Deployer) quadletRuntime() (QuadletRuntime, error) {
-	if d.Quadlet == nil {
+func (d *Deployer) rootHelper() (RootHelper, error) {
+	if d.Helper == nil {
 		return nil, helper.ErrNoHelper
 	}
-	return d.Quadlet, nil
+	return d.Helper, nil
 }
 
 // checkQuadlet checks the units and has the helper check them again and pull
 // their images, while the installed ones run.
 func (r *deployment) checkQuadlet(ctx context.Context) (func(context.Context) error, error) {
-	rt, err := r.d.quadletRuntime()
+	rt, err := r.d.rootHelper()
 	if err != nil {
 		return nil, err
 	}
