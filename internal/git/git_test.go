@@ -1,6 +1,8 @@
 package git
 
 import (
+	"os"
+	"strings"
 	"testing"
 )
 
@@ -69,8 +71,25 @@ func TestCmdWithAuth(t *testing.T) {
 		t.Error("expected credential helper with token")
 	}
 
+	// git passes the helper's text to sh as an argument, which ps shows.
+	if text := strings.Join(cmd.Env, "\n"); strings.Count(text, "ghp_test") != 1 || !strings.Contains(text, "HERALD_GIT_TOKEN=ghp_test") {
+		t.Errorf("the token is not only in its own variable:\n%s", text)
+	}
+
 	// Verify hooks are disabled
 	if cmd.Args[1] != "-c" || cmd.Args[2] != "core.hooksPath=/dev/null" {
 		t.Errorf("expected hooks disabled, got args: %v", cmd.Args[:4])
+	}
+}
+
+// git itself has to get the token out of the variable.
+func TestCmdWithAuth_GitGetsTheToken(t *testing.T) {
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_SYSTEM", os.DevNull)
+	cmd := CmdWithAuth(t.Context(), "ghp_test", t.TempDir(), "credential", "fill")
+	cmd.Stdin = strings.NewReader("protocol=https\nhost=github.com\n\n")
+	out, err := cmd.CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "username=x-access-token\npassword=ghp_test\n") {
+		t.Errorf("git credential fill: %v\n%s", err, out)
 	}
 }

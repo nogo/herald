@@ -86,7 +86,7 @@ A compromised app repo can run arbitrary code **inside its container** but canno
 
 ### GitHub tokens
 
-- **Never embedded in git URLs** — passed via git credential helper environment variables, invisible in `ps`, `/proc`, and `.git/config`
+- **Never embedded in git URLs** — passed to git's credential helper in an environment variable, which `ps` and `.git/config` do not show, and `/proc` only to root and the herald user
 - **Never in systemd unit files** — stored in the secret store (`herald/github_token`)
 - **Never logged** — log messages contain key names only, never values
 

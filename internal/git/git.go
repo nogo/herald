@@ -23,8 +23,11 @@ func CmdWithAuth(ctx context.Context, token, dir string, args ...string) *exec.C
 	}
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
 	if token != "" {
-		helper := fmt.Sprintf("!f() { echo username=x-access-token; echo password=%s; }; f", token)
+		// git runs the helper as an argument of sh, which every user sees in ps. So
+		// the text names the variable, and the token stays in the environment.
+		const helper = `!f() { echo username=x-access-token; echo "password=$HERALD_GIT_TOKEN"; }; f`
 		cmd.Env = append(cmd.Env,
+			"HERALD_GIT_TOKEN="+token,
 			"GIT_CONFIG_COUNT=1",
 			"GIT_CONFIG_KEY_0=credential.helper",
 			"GIT_CONFIG_VALUE_0="+helper,
