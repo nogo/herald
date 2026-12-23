@@ -207,6 +207,7 @@ Restart=on-failure
 RestartSec=5
 
 # No ProtectKernelModules: nft may need to load nf_tables.
+# No RestrictSUIDSGID: podman unpacks images here, and most hold setuid files.
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectKernelTunables=true
@@ -214,10 +215,10 @@ ProtectKernelLogs=true
 ProtectClock=true
 ProtectHostname=true
 RestrictRealtime=true
-RestrictSUIDSGID=true
 LockPersonality=true
 SystemCallArchitectures=native
-RestrictAddressFamilies=AF_UNIX AF_NETLINK
+# AF_INET and AF_INET6: podman pulls a stack's images as a child of the helper.
+RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6
 StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=herald-helper
