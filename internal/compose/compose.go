@@ -223,6 +223,10 @@ func DeepMergeYAML(base, overlay []byte) ([]byte, error) {
 	if err := yaml.Unmarshal(overlay, &overlayDoc); err != nil {
 		return nil, fmt.Errorf("parsing overlay YAML: %w", err)
 	}
+	// An overlay that holds only comments has no content, or null after a "---".
+	if len(overlayDoc.Content) == 0 || overlayDoc.Content[0].Tag == "!!null" {
+		return base, nil
+	}
 	// Unmarshal wraps content in a document node.
 	if baseDoc.Kind == yaml.DocumentNode && len(baseDoc.Content) > 0 {
 		mergeNodes(baseDoc.Content[0], overlayDoc.Content[0])

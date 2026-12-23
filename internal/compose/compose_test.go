@@ -270,3 +270,23 @@ func TestWriteEnvFileEmpty(t *testing.T) {
 		t.Errorf("expected empty file, got %q", string(data))
 	}
 }
+
+// A person comments the last line of an override out and leaves the key.
+func TestDeepMergeYAML_EmptyOverlay(t *testing.T) {
+	base := []byte("services:\n    app:\n        image: a\n")
+	for name, overlay := range map[string]string{
+		"only a comment": "# later\n",
+		"blank":          "  \n",
+		"null document":  "---\n# later\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := DeepMergeYAML(base, []byte(overlay))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(got) != string(base) {
+				t.Errorf("merged = %q, want the base %q", got, base)
+			}
+		})
+	}
+}
