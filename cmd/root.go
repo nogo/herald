@@ -28,7 +28,7 @@ var (
 	Cfg *config.Config
 )
 
-// skipConfigCommands are commands that run without a config file.
+// skipConfigCommands are top-level commands that run without a config file.
 var skipConfigCommands = map[string]bool{
 	"version":     true,
 	"permissions": true,
@@ -46,7 +46,11 @@ var skipConfigCommands = map[string]bool{
 // shouldSkipConfig returns true if the command doesn't need a config file.
 func shouldSkipConfig(cmd *cobra.Command) bool {
 	// A bare `herald` reports how far setup got, so it must run without a config.
-	if !cmd.HasParent() || skipConfigCommands[cmd.Name()] {
+	if !cmd.HasParent() {
+		return true
+	}
+	// Subcommands share these names: `herald webhooks sync` needs the config.
+	if !cmd.Parent().HasParent() && skipConfigCommands[cmd.Name()] {
 		return true
 	}
 	for p := cmd; p != nil; p = p.Parent() {
