@@ -7,11 +7,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
-	"os"
 	"path"
 	"slices"
 	"strings"
@@ -19,6 +17,7 @@ import (
 	"time"
 
 	"github.com/nogo/herald/internal/config"
+	"github.com/nogo/herald/internal/sockhttp"
 	"github.com/nogo/herald/internal/web"
 )
 
@@ -115,13 +114,9 @@ func clientIP(r *http.Request) string {
 // DeployRequest carries the information needed to trigger a deploy.
 type DeployRequest struct {
 	StackName string
-	Stack     config.Stack
 	Repo      string
-	Branch    string // branch name for branch push; empty for tag push
-	Tag       string // tag name (without refs/tags/ prefix) for tag push; empty for branch push
 	Ref       string // full ref to deploy: branch name or "refs/tags/v1.2.3"
 	Commit    string
-	CloneURL  string
 }
 
 // Server is the webhook HTTP server.
@@ -139,13 +134,6 @@ type Server struct {
 	OnSync func() any
 
 	seen seenBodies // signed bodies already handled; a repeat is a replay
-}
-
-// dispatch runs fn in a goroutine so the HTTP handler returns immediately.
-// Capacity for the actual deployment work fn triggers is bounded downstream,
-// in the shared deployer.Limiter, not here.
-func (s *Server) dispatch(fn func()) {
-	go fn()
 }
 
 // Handler returns the configured ServeMux with rate limiting.
@@ -185,7 +173,7 @@ func (s *Server) handleSync(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reply := make(chan any, 1)
-	s.dispatch(func() { reply <- s.OnSync() })
+	go func() { reply <- s.OnSync() }()
 	select {
 	case v := <-reply:
 		writeJSON(w, http.StatusOK, v)
@@ -196,27 +184,9 @@ func (s *Server) handleSync(w http.ResponseWriter, r *http.Request) {
 }
 
 // ListenControl opens the control socket at path, readable and writable by
-// the daemon's user alone. A socket left by a daemon that did not shut down
-// cleanly is replaced; any other file at path is an error, not something to
-// delete.
+// the daemon's user alone.
 func ListenControl(path string) (net.Listener, error) {
-	if info, err := os.Lstat(path); err == nil {
-		if info.Mode().Type() != fs.ModeSocket {
-			return nil, fmt.Errorf("control socket %s exists and is not a socket; remove it", path)
-		}
-		if err := os.Remove(path); err != nil {
-			return nil, fmt.Errorf("removing stale control socket: %w", err)
-		}
-	}
-	ln, err := net.Listen("unix", path)
-	if err != nil {
-		return nil, fmt.Errorf("listening on control socket %s: %w", path, err)
-	}
-	if err := os.Chmod(path, 0600); err != nil {
-		ln.Close()
-		return nil, fmt.Errorf("restricting control socket permissions: %w", err)
-	}
-	return ln, nil
+	return sockhttp.Listen("control", path, 0600)
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
@@ -261,7 +231,7 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request, failedSig
 		return
 	}
 
-	var repo, branch, commit, cloneURL string
+	var repo, branch, commit string
 
 	switch eventType {
 	case "push":
@@ -273,13 +243,12 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request, failedSig
 		}
 		repo = p.Repository.FullName
 		commit = p.After
-		cloneURL = p.Repository.CloneURL
 		isDelete := p.Deleted || strings.HasPrefix(p.After, "000000")
 
 		if strings.HasPrefix(p.Ref, "refs/tags/") {
 			tagName := strings.TrimPrefix(p.Ref, "refs/tags/")
 			if !isDelete {
-				s.handleTagPush(repo, tagName, commit, cloneURL)
+				s.handleTagPush(repo, tagName, commit)
 			}
 			writeJSON(w, http.StatusOK, map[string]string{"message": "tag push handled"})
 			return
@@ -316,7 +285,7 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request, failedSig
 			"repo", repo,
 			"result", "accepted: server push",
 		)
-		s.dispatch(s.OnServerPush)
+		go s.OnServerPush()
 	}
 
 	if len(matchedNames) == 0 {
@@ -344,17 +313,13 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request, failedSig
 	)
 
 	for _, name := range matchedNames {
-		stack := cfg.Stacks[name]
 		req := DeployRequest{
 			StackName: name,
-			Stack:     stack,
 			Repo:      repo,
-			Branch:    branch,
 			Ref:       branch,
 			Commit:    commit,
-			CloneURL:  cloneURL,
 		}
-		s.dispatch(func() { s.OnDeploy(req) })
+		go s.OnDeploy(req)
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -364,7 +329,7 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request, failedSig
 }
 
 // handleTagPush matches a tag name against each stack's tag_pattern and dispatches deploys.
-func (s *Server) handleTagPush(repo, tag, commit, cloneURL string) {
+func (s *Server) handleTagPush(repo, tag, commit string) {
 	cfg := s.Config.Load()
 	var matched []string
 	for name, stack := range cfg.Stacks {
@@ -385,17 +350,13 @@ func (s *Server) handleTagPush(repo, tag, commit, cloneURL string) {
 	slog.Info("webhook", "event", "push", "tag", tag,
 		"result", fmt.Sprintf("accepted: %s", strings.Join(matched, ",")))
 	for _, name := range matched {
-		stack := cfg.Stacks[name]
 		req := DeployRequest{
 			StackName: name,
-			Stack:     stack,
 			Repo:      repo,
-			Tag:       tag,
 			Ref:       "refs/tags/" + tag,
 			Commit:    commit,
-			CloneURL:  cloneURL,
 		}
-		s.dispatch(func() { s.OnDeploy(req) })
+		go s.OnDeploy(req)
 	}
 }
 

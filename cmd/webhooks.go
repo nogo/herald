@@ -27,7 +27,6 @@ var webhooksSyncCmd = &cobra.Command{
 	Short: "Register missing webhooks and remove stale ones",
 	Args:  cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		cmd.SilenceUsage = true
 		if Cfg.Server.GithubToken == "" {
 			return fmt.Errorf("GitHub token not configured. Run 'herald auth login' or set GITHUB_TOKEN environment variable")
 		}
@@ -37,7 +36,7 @@ var webhooksSyncCmd = &cobra.Command{
 
 		force, _ := cmd.Flags().GetBool("force")
 		serverRepo := getServerRepo(dataDir)
-		results, err := github.SyncWebhooks(context.Background(), Cfg, store, client, force, serverRepo)
+		results, _, err := github.ReconcileWebhooks(context.Background(), Cfg, store, client, force, serverRepo, nil)
 		if err != nil {
 			return err
 		}
@@ -78,7 +77,6 @@ var webhooksListCmd = &cobra.Command{
 	Short: "List webhook status for all repos in config",
 	Args:  cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		cmd.SilenceUsage = true
 		if Cfg.Server.GithubToken == "" {
 			return fmt.Errorf("GitHub token not configured. Run 'herald auth login' or set GITHUB_TOKEN environment variable")
 		}

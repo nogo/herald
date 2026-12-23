@@ -35,8 +35,6 @@ var serveCmd = &cobra.Command{
 	Short: "Start webhook listener and deploy daemon",
 	Args:  cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		cmd.SilenceUsage = true
-
 		// Resolve port: CLI flag overrides config.
 		listenPort := Cfg.Server.Port
 		if cmd.Flags().Changed("port") {
@@ -121,7 +119,6 @@ var serveCmd = &cobra.Command{
 			defer cancel()
 			rep := runner.Run(ctx, maintenance.Options{
 				Trigger:  deployer.TriggerServerPush,
-				Pull:     true,
 				Webhooks: maintenance.ReconcileDelta,
 			})
 			receipt := rep.Receipt(config.DataDir(dataDir).Repo())
@@ -233,7 +230,6 @@ var serveCmd = &cobra.Command{
 			answer := answerInterrupted(mctx, live.Load(), runner.ServerRepo, interrupted, setCommitStatus)
 			rep := runner.Run(mctx, maintenance.Options{
 				Trigger:  deployer.TriggerDaemonStart,
-				Pull:     true,
 				Webhooks: maintenance.ReconcileFull,
 				Answer:   answer,
 			})

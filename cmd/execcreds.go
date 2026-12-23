@@ -23,7 +23,6 @@ var execCredsCmd = &cobra.Command{
 	Hidden: true,
 	Args:   cobra.MinimumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		cmd.SilenceUsage = true
 		dir := os.Getenv("CREDENTIALS_DIRECTORY")
 		if dir == "" {
 			return errors.New("CREDENTIALS_DIRECTORY is not set; exec-creds runs inside a systemd service with LoadCredential")

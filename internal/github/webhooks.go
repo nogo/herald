@@ -246,27 +246,6 @@ func formatAPIError(repo string, err error) error {
 	return err
 }
 
-// SyncWebhooks ensures herald webhooks are registered on all repos referenced in config.
-// When force is true, existing webhooks are deleted and recreated (use after changing the webhook secret).
-// serverRepo, if non-empty, is included in the reconciliation set so the server repo
-// is kept in sync alongside stack repos.
-func SyncWebhooks(ctx context.Context, cfg *config.Config, store *secrets.Store, client *GitHubClient, force bool, serverRepo string) ([]SyncResult, error) {
-	webhookSecret, err := store.Get("herald/webhook_secret")
-	if err != nil {
-		return nil, fmt.Errorf("getting webhook secret: %w", err)
-	}
-
-	targetURL := webhookURL(cfg)
-	repos := cfg.GitHubRepos(serverRepo)
-
-	results := make([]SyncResult, 0, len(repos))
-	for _, repoFull := range repos {
-		results = append(results, syncRepo(ctx, cfg, client, repoFull, targetURL, webhookSecret, force))
-	}
-
-	return results, nil
-}
-
 // ReconcileWebhooks syncs webhooks for every repo in config (create or repair)
 // and prunes Herald hooks on repos that are no longer desired. `known` maps repo
 // full name → hook ID from the previous reconcile (read from webhooks.json); any

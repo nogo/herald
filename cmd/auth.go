@@ -36,8 +36,6 @@ To create a GitHub OAuth App:
   - Authorization callback URL: http://localhost
   - Check "Enable Device Flow"`,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		cmd.SilenceUsage = true
-
 		clientID := authClientID
 		if clientID == "" {
 			clientID = os.Getenv("HERALD_GITHUB_CLIENT_ID")
@@ -70,8 +68,6 @@ var authStatusCmd = &cobra.Command{
 	Short: "Show current GitHub authentication status",
 	Args:  cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		cmd.SilenceUsage = true
-
 		store := openStore(dataDir)
 		token, err := store.Get("herald/github_token")
 		if err != nil || token == "" {
@@ -99,8 +95,6 @@ var authLogoutCmd = &cobra.Command{
 	Short: "Remove stored GitHub token",
 	Args:  cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		cmd.SilenceUsage = true
-
 		store := openStore(dataDir)
 		if err := store.Delete("herald/github_token"); err != nil {
 			fmt.Fprintln(os.Stdout, "No GitHub token stored.")

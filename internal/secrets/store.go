@@ -370,12 +370,6 @@ func (s *Store) Import(key, filePath string) error {
 // random bytes for base64/hex, or the output length for alphanumeric. n<=0
 // defaults to 32.
 func GenerateSecret(encoding string, n int) (string, error) {
-	return generateSecret(encoding, n)
-}
-
-// generateSecret produces a cryptographically random value using the given
-// encoding. n is the number of source random bytes (minimum 1).
-func generateSecret(encoding string, n int) (string, error) {
 	const minGeneratedLen = 16 // defense-in-depth floor; config validation also enforces >=16
 	if n <= 0 {
 		n = 32
@@ -385,15 +379,11 @@ func generateSecret(encoding string, n int) (string, error) {
 	switch encoding {
 	case "base64":
 		buf := make([]byte, n)
-		if _, err := rand.Read(buf); err != nil {
-			return "", fmt.Errorf("generating random bytes: %w", err)
-		}
+		rand.Read(buf)
 		return base64.StdEncoding.EncodeToString(buf), nil
 	case "hex":
 		buf := make([]byte, n)
-		if _, err := rand.Read(buf); err != nil {
-			return "", fmt.Errorf("generating random bytes: %w", err)
-		}
+		rand.Read(buf)
 		return hex.EncodeToString(buf), nil
 	case "alphanumeric":
 		const alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
@@ -401,9 +391,7 @@ func generateSecret(encoding string, n int) (string, error) {
 		buf := make([]byte, n*2) // extra bytes for rejection sampling
 		written := 0
 		for written < n {
-			if _, err := rand.Read(buf); err != nil {
-				return "", fmt.Errorf("generating random bytes: %w", err)
-			}
+			rand.Read(buf)
 			for _, b := range buf {
 				if written >= n {
 					break
@@ -444,7 +432,7 @@ func (s *Store) Resolve(refs []config.SecretRef) (envVars map[string]string, doc
 			if ref.Generate == "" {
 				return nil, nil, fmt.Errorf("secret '%s' not found in store", ref.Key)
 			}
-			generated, err := generateSecret(ref.Generate, ref.Length)
+			generated, err := GenerateSecret(ref.Generate, ref.Length)
 			if err != nil {
 				return nil, nil, fmt.Errorf("generating secret '%s': %w", ref.Key, err)
 			}

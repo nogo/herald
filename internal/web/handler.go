@@ -25,19 +25,15 @@ type cachedStatus struct {
 	ttl     time.Duration
 }
 
-func (c *cachedStatus) Get(ctx context.Context, collector *status.StatusCollector) (*status.ServerStatus, error) {
+func (c *cachedStatus) Get(ctx context.Context, collector *status.StatusCollector) *status.ServerStatus {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.data != nil && time.Since(c.fetched) < c.ttl {
-		return c.data, nil
+		return c.data
 	}
-	s, err := collector.Collect(ctx)
-	if err != nil {
-		return nil, err
-	}
-	c.data = s
+	c.data = collector.Collect(ctx)
 	c.fetched = time.Now()
-	return s, nil
+	return c.data
 }
 
 // WebHandler serves the public availability page. It is a single, unauthenticated
@@ -102,12 +98,7 @@ func (h *WebHandler) handleStatus(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
 
-	s, err := h.cache.Get(ctx, h.Collector)
-	if err != nil {
-		h.Logger.Error("collecting status", "error", err)
-		http.Error(w, "Service temporarily unavailable", http.StatusInternalServerError)
-		return
-	}
+	s := h.cache.Get(ctx, h.Collector)
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if err := h.Templates.ExecuteTemplate(w, "status", h.buildPublic(s)); err != nil {

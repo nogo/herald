@@ -15,7 +15,6 @@ var checkPushCmd = &cobra.Command{
 	Args:   cobra.NoArgs,
 	Hidden: true,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		cmd.SilenceUsage = true
 		return bootstrap.CheckPush(cmd.Context(), dataDir, os.Stdin)
 	},
 }

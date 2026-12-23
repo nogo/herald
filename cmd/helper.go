@@ -60,7 +60,6 @@ var helperServeCmd = &cobra.Command{
 	Args:   cobra.NoArgs,
 	Hidden: true,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		cmd.SilenceUsage = true
 		if err := requireRoot(); err != nil {
 			return err
 		}
@@ -149,7 +148,6 @@ var helperRestoreEgressCmd = &cobra.Command{
 	Args:   cobra.NoArgs,
 	Hidden: true,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		cmd.SilenceUsage = true
 		if err := requireRoot(); err != nil {
 			return err
 		}
@@ -175,7 +173,6 @@ Run it once after the helper is installed:
   sudo herald helper migrate`,
 	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		cmd.SilenceUsage = true
 		if err := requireRoot(); err != nil {
 			return err
 		}
@@ -276,7 +273,6 @@ this machine (TPM2 where present). The helper then reads only the sealed key.
 Back the plaintext key up offline first, then delete it yourself.`,
 	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		cmd.SilenceUsage = true
 		if err := requireRoot(); err != nil {
 			return err
 		}
@@ -305,7 +301,6 @@ func pinCommand(use, short string, pinned bool) *cobra.Command {
 		Short: short,
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			cmd.SilenceUsage = true
 			if err := requireRoot(); err != nil {
 				return err
 			}
@@ -329,7 +324,6 @@ var secretExportCmd = &cobra.Command{
 	Args:   cobra.NoArgs,
 	Hidden: true,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		cmd.SilenceUsage = true
 		// Every value at once: never onto a screen.
 		if f, ok := cmd.OutOrStdout().(*os.File); ok && term.IsTerminal(int(f.Fd())) {
 			return errors.New("refusing to print every secret to a terminal; pipe the output")

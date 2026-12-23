@@ -2,8 +2,6 @@ package bootstrap
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -222,7 +220,7 @@ func Bootstrap(ctx context.Context, w io.Writer, opts Options) error {
 	// Step 4: Set webhook secret
 	fmt.Fprintln(w, "\nConfiguring webhook secret...")
 	if _, getErr := store.Get("herald/webhook_secret"); getErr != nil {
-		secret, err := generateSecret()
+		secret, err := secrets.GenerateSecret("hex", 32)
 		if err != nil {
 			return fmt.Errorf("generating webhook secret: %w", err)
 		}
@@ -273,7 +271,7 @@ func Bootstrap(ctx context.Context, w io.Writer, opts Options) error {
 	if token != "" {
 		ghClient := github.NewGitHubClient(token, slog.Default())
 
-		results, err := github.SyncWebhooks(ctx, cfg, store, ghClient, false, opts.ServerRepo)
+		results, _, err := github.ReconcileWebhooks(ctx, cfg, store, ghClient, false, opts.ServerRepo, nil)
 		if err != nil {
 			return fmt.Errorf("syncing webhooks: %w", err)
 		}
@@ -366,14 +364,6 @@ func cloneOrPull(ctx context.Context, w io.Writer, repo, destDir, token string) 
 	}
 	fmt.Fprintln(w, "  ✓ Repository cloned")
 	return nil
-}
-
-func generateSecret() (string, error) {
-	b := make([]byte, 32)
-	if _, err := rand.Read(b); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(b), nil
 }
 
 func plural(n int) string {

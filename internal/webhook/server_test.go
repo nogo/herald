@@ -293,9 +293,6 @@ func TestTagPush(t *testing.T) {
 		if req.StackName != "myapp" {
 			t.Errorf("StackName = %q, want %q", req.StackName, "myapp")
 		}
-		if req.Tag != "v1.2.3" {
-			t.Errorf("Tag = %q, want %q", req.Tag, "v1.2.3")
-		}
 		if req.Ref != "refs/tags/v1.2.3" {
 			t.Errorf("Ref = %q, want %q", req.Ref, "refs/tags/v1.2.3")
 		}

@@ -37,7 +37,6 @@ type Deployer struct {
 	Settle time.Duration
 
 	queues sync.Map // string → *stackQueue
-	wg     sync.WaitGroup
 }
 
 func (d *Deployer) ui() ui.UI {
@@ -99,7 +98,7 @@ func (d *Deployer) DeployAsync(req Request) (wait func(context.Context) Result) 
 	a := &asyncDeploy{req: req, done: make(chan struct{})}
 	q.waiting = a
 
-	d.wg.Go(func() {
+	go func() {
 		defer close(a.done)
 		q.run.Lock()
 		defer q.run.Unlock()
@@ -118,11 +117,6 @@ func (d *Deployer) DeployAsync(req Request) (wait func(context.Context) Result) 
 		}
 
 		a.result = d.Deploy(ctx, q.start())
-	})
+	}()
 	return a.wait
-}
-
-// Wait blocks until all in-progress deploys finish.
-func (d *Deployer) Wait() {
-	d.wg.Wait()
 }

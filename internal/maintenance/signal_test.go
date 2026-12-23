@@ -71,7 +71,7 @@ esac
 	}
 	done := make(chan *Report, 1)
 	s := &webhook.Server{OnSync: func() any {
-		rep := r.Run(context.Background(), Options{Pull: true, Webhooks: ReconcileDelta})
+		rep := r.Run(context.Background(), Options{Webhooks: ReconcileDelta})
 		done <- rep
 		return rep.Receipt(repo)
 	}}
@@ -161,7 +161,7 @@ func TestFailedPullDeploysNothing(t *testing.T) {
 	}
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
 
-	rep := r.Run(t.Context(), Options{Pull: true})
+	rep := r.Run(t.Context(), Options{})
 
 	if len(fd.requests) != 0 {
 		t.Errorf("deployed %s", fd.stacks())

@@ -21,7 +21,6 @@ var caddyStartCmd = &cobra.Command{
 	Short: "Start the Caddy reverse proxy",
 	Args:  cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		cmd.SilenceUsage = true
 		heraldPort, _ := cmd.Flags().GetInt("herald-port")
 		m := &caddy.CaddyManager{
 			Config:     Cfg,
@@ -38,7 +37,6 @@ var caddyStopCmd = &cobra.Command{
 	Short: "Stop the Caddy reverse proxy",
 	Args:  cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		cmd.SilenceUsage = true
 		m := &caddy.CaddyManager{
 			Config: Cfg,
 			Logger: slog.Default(),
@@ -52,7 +50,6 @@ var caddyStatusCmd = &cobra.Command{
 	Short: "Show Caddy status and proxied domains",
 	Args:  cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		cmd.SilenceUsage = true
 		m := &caddy.CaddyManager{
 			Config: Cfg,
 			Logger: slog.Default(),

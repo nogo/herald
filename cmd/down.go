@@ -23,7 +23,6 @@ Use --volumes to also remove named Docker volumes (databases, uploads).
 This is irreversible without a backup.`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		cmd.SilenceUsage = true
 		d := newDeployer(config.NewLive(Cfg), quietLogger())
 		d.UI = ui.NewTTY(cmd.OutOrStdout())
 		fmt.Fprintf(cmd.OutOrStdout(), "Stopping %s...\n", args[0])

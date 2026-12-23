@@ -129,7 +129,7 @@ func SaveWebhookState(path string, state *WebhookState) error {
 
 // Collect gathers live status from all sources concurrently.
 // It completes within 10 seconds even with many services.
-func (c *StatusCollector) Collect(ctx context.Context) (*ServerStatus, error) {
+func (c *StatusCollector) Collect(ctx context.Context) *ServerStatus {
 	cfg := c.Config.Load()
 	s := &ServerStatus{
 		ServerName: cfg.Server.Name,
@@ -171,7 +171,7 @@ func (c *StatusCollector) Collect(ctx context.Context) (*ServerStatus, error) {
 	// Webhook statuses.
 	s.Webhooks, s.WebhookSyncedAt = c.collectWebhookStatuses()
 
-	return s, nil
+	return s
 }
 
 func (c *StatusCollector) collectStackStatus(ctx context.Context, name string, stack config.Stack) StackStatus {
@@ -223,21 +223,11 @@ func (c *StatusCollector) collectStackStatus(ctx context.Context, name string, s
 
 func (c *StatusCollector) collectWebhookStatuses() ([]WebhookStatus, time.Time) {
 	repos := c.Config.Load().GitHubRepos("")
-	wsPath := WebhookStatePath(c.DataDir)
-
-	data, err := os.ReadFile(wsPath)
+	state, err := LoadWebhookState(WebhookStatePath(c.DataDir))
 	if err != nil {
-		// File not found — show "unknown" for all repos.
-		statuses := make([]WebhookStatus, len(repos))
-		for i, repo := range repos {
-			statuses[i] = WebhookStatus{Repo: repo, Unknown: true}
-		}
-		return statuses, time.Time{}
+		c.Logger.Warn("could not read webhooks.json", "error", err)
 	}
-
-	var state WebhookState
-	if err := json.Unmarshal(data, &state); err != nil {
-		c.Logger.Warn("could not parse webhooks.json", "error", err)
+	if err != nil || state.SyncedAt.IsZero() {
 		statuses := make([]WebhookStatus, len(repos))
 		for i, repo := range repos {
 			statuses[i] = WebhookStatus{Repo: repo, Unknown: true}

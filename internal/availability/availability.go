@@ -182,15 +182,11 @@ func Uptime(days []Day) (pct float64, ok bool) {
 
 // Run samples the public stacks every interval until ctx ends and records each
 // one's state, starting immediately.
-func (l Log) Run(ctx context.Context, interval time.Duration, cfg *config.Live, collect func(context.Context) (*status.ServerStatus, error), logger *slog.Logger) {
+func (l Log) Run(ctx context.Context, interval time.Duration, cfg *config.Live, collect func(context.Context) *status.ServerStatus, logger *slog.Logger) {
 	sample := func() {
 		cctx, cancel := context.WithTimeout(ctx, interval)
 		defer cancel()
-		s, err := collect(cctx)
-		if err != nil {
-			logger.Warn("availability: collecting status", "error", err)
-			return
-		}
+		s := collect(cctx)
 		now := time.Now()
 		stacks := cfg.Load().Stacks
 		for _, st := range s.Stacks {

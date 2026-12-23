@@ -82,10 +82,7 @@ func runStatus(cmd *cobra.Command, args []string) error {
 			Logger:  quietLogger(),
 			Caddy:   &caddy.CaddyManager{Config: cfg, Logger: quietLogger(), HeraldPort: cfg.Server.Port},
 		}
-		var err error
-		if snapshot, err = collector.Collect(ctx); err != nil {
-			return err
-		}
+		snapshot = collector.Collect(ctx)
 	} else if token, err := deps.Secrets.Get("herald/github_token"); err == nil {
 		deps.Token = token
 	}

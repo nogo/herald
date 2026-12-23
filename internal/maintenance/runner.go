@@ -38,7 +38,6 @@ const (
 // Options carry what differs between the triggers of a sync.
 type Options struct {
 	Trigger  deployer.Trigger
-	Pull     bool      // pull the server repo before reading the config
 	Webhooks Reconcile // webhook reconciliation mode
 	// Answer posts the commit status even when the pull brought no new commit: a
 	// deploy of this commit was interrupted, and its push still waits.
@@ -93,9 +92,7 @@ func (r *Runner) Run(ctx context.Context, opts Options) *Report {
 	}()
 
 	rep.ServerRepo.OldHEAD = gitHEAD(ctx, repoDir)
-	if opts.Pull {
-		r.pull(ctx, repoDir, rep)
-	}
+	r.pull(ctx, repoDir, rep)
 	rep.ServerRepo.NewHEAD = gitHEAD(ctx, repoDir)
 
 	cfg := r.Config.Load()

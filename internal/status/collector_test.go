@@ -332,10 +332,7 @@ func TestCollect_Empty(t *testing.T) {
 	}
 	c := &StatusCollector{Config: config.NewLive(cfg), DataDir: dir, Logger: slog.Default()}
 
-	status, err := c.Collect(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
+	status := c.Collect(t.Context())
 	if len(status.Stacks) != 0 {
 		t.Errorf("expected no stacks, got %d", len(status.Stacks))
 	}
@@ -357,10 +354,7 @@ func TestCollect_MixedStacksSortedByName(t *testing.T) {
 	}
 	c := &StatusCollector{Config: config.NewLive(cfg), DataDir: dir, Logger: slog.Default()}
 
-	status, err := c.Collect(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
+	status := c.Collect(t.Context())
 	if len(status.Stacks) != 3 {
 		t.Fatalf("expected 3 stacks, got %d", len(status.Stacks))
 	}

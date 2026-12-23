@@ -41,7 +41,6 @@ Generate a random value (base64, hex, or alphanumeric):
 Refuses to overwrite an existing key; pass --force to replace.`,
 	Args: cobra.RangeArgs(1, 2),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		cmd.SilenceUsage = true
 		key := args[0]
 		generate, _ := cmd.Flags().GetString("generate")
 		length, _ := cmd.Flags().GetInt("length")
@@ -122,7 +121,6 @@ var secretGetCmd = &cobra.Command{
 	Short: "Get a secret",
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		cmd.SilenceUsage = true
 		store := openStore(dataDir)
 		val, err := store.Get(args[0])
 		if err != nil {
@@ -138,7 +136,6 @@ var secretListCmd = &cobra.Command{
 	Short: "List secrets",
 	Args:  cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		cmd.SilenceUsage = true
 		store := openStore(dataDir)
 		keys, err := store.List()
 		if err != nil {
@@ -160,7 +157,6 @@ var secretImportCmd = &cobra.Command{
 	Short: "Import a file as a secret",
 	Args:  cobra.ExactArgs(2),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		cmd.SilenceUsage = true
 		key, filePath := args[0], args[1]
 		store := openStore(dataDir)
 		if err := store.Init(); err != nil {
@@ -185,7 +181,6 @@ var secretDeleteCmd = &cobra.Command{
 	Short: "Delete a secret",
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		cmd.SilenceUsage = true
 		key := args[0]
 		store := openStore(dataDir)
 		if err := store.Delete(key); err != nil {
@@ -211,7 +206,6 @@ Herald verifies the sealed key decrypts before it installs it, and never
 deletes age.key. Back it up offline first, then delete it yourself.`,
 	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		cmd.SilenceUsage = true
 		store := openStore(dataDir)
 		if store.IsRemote() {
 			return store.Seal(cmd.Context()) // refuses and names sudo herald helper seal-key

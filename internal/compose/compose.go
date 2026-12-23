@@ -190,27 +190,6 @@ func portFromAny(v any) string {
 	return ""
 }
 
-// DeepMerge recursively merges overlay into base. Overlay wins on conflict
-// unless both values are maps, in which case they are merged recursively.
-func DeepMerge(base, overlay map[string]any) map[string]any {
-	result := make(map[string]any, len(base))
-	for k, v := range base {
-		result[k] = v
-	}
-	for k, v := range overlay {
-		if bv, ok := result[k]; ok {
-			if bMap, ok := bv.(map[string]any); ok {
-				if oMap, ok := v.(map[string]any); ok {
-					result[k] = DeepMerge(bMap, oMap)
-					continue
-				}
-			}
-		}
-		result[k] = v
-	}
-	return result
-}
-
 // DeepMergeYAML merges overlay YAML bytes into base YAML bytes, preserving
 // YAML tags (e.g. !override). Returns the merged YAML bytes.
 // Only mapping nodes are merged recursively; all other node types from the

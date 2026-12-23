@@ -86,50 +86,6 @@ func TestSelectRoute(t *testing.T) {
 	})
 }
 
-func TestDeepMerge(t *testing.T) {
-	t.Run("overlay wins on conflict", func(t *testing.T) {
-		base := map[string]any{"a": "base", "b": "keep"}
-		overlay := map[string]any{"a": "overlay"}
-		got := DeepMerge(base, overlay)
-		if got["a"] != "overlay" {
-			t.Errorf("a = %v, want overlay", got["a"])
-		}
-		if got["b"] != "keep" {
-			t.Errorf("b = %v, want keep", got["b"])
-		}
-	})
-
-	t.Run("nested maps merged", func(t *testing.T) {
-		base := map[string]any{
-			"services": map[string]any{
-				"app": map[string]any{"image": "old"},
-			},
-		}
-		overlay := map[string]any{
-			"services": map[string]any{
-				"app": map[string]any{"restart": "always"},
-			},
-		}
-		got := DeepMerge(base, overlay)
-		svc := got["services"].(map[string]any)["app"].(map[string]any)
-		if svc["image"] != "old" {
-			t.Errorf("image = %v, want old", svc["image"])
-		}
-		if svc["restart"] != "always" {
-			t.Errorf("restart = %v, want always", svc["restart"])
-		}
-	})
-
-	t.Run("overlay adds new keys", func(t *testing.T) {
-		base := map[string]any{"a": 1}
-		overlay := map[string]any{"b": 2}
-		got := DeepMerge(base, overlay)
-		if got["a"] != 1 || got["b"] != 2 {
-			t.Errorf("got %v, want {a:1, b:2}", got)
-		}
-	})
-}
-
 func TestDeepMergeYAML(t *testing.T) {
 	t.Run("preserves override tag", func(t *testing.T) {
 		base := `
