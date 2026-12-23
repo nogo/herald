@@ -8,6 +8,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"github.com/nogo/herald/internal/config"
+	"github.com/nogo/herald/internal/secrets"
 )
 
 func newTestClient(t *testing.T, handler http.Handler) *GitHubClient {
@@ -258,4 +261,38 @@ func isGitHubError(err error, target **GitHubError) bool {
 		return true
 	}
 	return false
+}
+
+// GitHub may be down when Herald prunes. The hook's ID is known nowhere else, so
+// a hook that is still there must stay known for the next sync.
+func TestReconcileWebhooks_FailedPruneIsTriedAgain(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		status int
+		known  bool
+	}{
+		{"deleted", http.StatusNoContent, false},
+		{"GitHub is down", http.StatusBadGateway, true},
+		{"already gone", http.StatusNotFound, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			client := newTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tt.status)
+			}))
+			store := secrets.NewStore(t.TempDir())
+			if err := store.Init(); err != nil {
+				t.Fatal(err)
+			}
+			if err := store.Set("herald/webhook_secret", "s"); err != nil {
+				t.Fatal(err)
+			}
+			_, current, err := ReconcileWebhooks(t.Context(), &config.Config{}, store, client, false, "", map[string]int64{"nogo/old": 7})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, known := current["nogo/old"]; known != tt.known {
+				t.Errorf("hook still known = %v, want %v", known, tt.known)
+			}
+		})
+	}
 }

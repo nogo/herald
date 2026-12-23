@@ -250,8 +250,9 @@ func formatAPIError(repo string, err error) error {
 // and prunes Herald hooks on repos that are no longer desired. `known` maps repo
 // full name → hook ID from the previous reconcile (read from webhooks.json); any
 // entry not in the current config — e.g. a stack removed or its `repo:` changed —
-// has its hook deleted. Returns per-repo results (including "pruned") and the new
-// repo → hook ID map for the caller to persist.
+// has its hook deleted, and stays in the new map if that failed. Returns per-repo
+// results (including "pruned") and the new repo → hook ID map for the caller to
+// persist.
 func ReconcileWebhooks(ctx context.Context, cfg *config.Config, store *secrets.Store, client *GitHubClient, force bool, serverRepo string, known map[string]int64) ([]SyncResult, map[string]int64, error) {
 	webhookSecret, err := store.Get("herald/webhook_secret")
 	if err != nil {
@@ -284,6 +285,12 @@ func ReconcileWebhooks(ctx context.Context, cfg *config.Config, store *secrets.S
 			continue
 		}
 		if err := client.DeleteWebhook(ctx, owner, repoName, id); err != nil {
+			// Its ID is known nowhere else, so the next sync has to get it again. A 404
+			// is final: the hook or the repo is gone, or the token cannot see it.
+			var ghErr *GitHubError
+			if !errors.As(err, &ghErr) || ghErr.StatusCode != http.StatusNotFound {
+				current[repoFull] = id
+			}
 			results = append(results, errResult(repoFull, formatAPIError(repoFull, err)))
 			continue
 		}

@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"os"
 	"text/tabwriter"
-	"time"
 
 	"github.com/nogo/herald/internal/github"
 	"github.com/nogo/herald/internal/status"
@@ -36,16 +35,20 @@ var webhooksSyncCmd = &cobra.Command{
 
 		force, _ := cmd.Flags().GetBool("force")
 		serverRepo := getServerRepo(dataDir)
-		results, _, err := github.ReconcileWebhooks(context.Background(), Cfg, store, client, force, serverRepo, nil)
+
+		wsPath := status.WebhookStatePath(dataDir)
+		var known map[string]int64
+		if prev, err := status.LoadWebhookState(wsPath); err != nil {
+			// This run writes a good file again; only the stale hooks in it are lost.
+			fmt.Fprintf(os.Stderr, "warning: stale webhooks are not removed: %v\n", err)
+		} else {
+			known = prev.IDs()
+		}
+		results, current, err := github.ReconcileWebhooks(context.Background(), Cfg, store, client, force, serverRepo, known)
 		if err != nil {
 			return err
 		}
 
-		// Save webhook state for use by herald status.
-		ws := &status.WebhookState{
-			SyncedAt: time.Now().UTC(),
-			Repos:    make(map[string]status.WebhookEntry),
-		}
 		fmt.Fprintln(cmd.OutOrStdout(), "Webhooks synced:")
 		for _, r := range results {
 			suffix := ""
@@ -55,16 +58,16 @@ var webhooksSyncCmd = &cobra.Command{
 			switch r.Action {
 			case "exists":
 				fmt.Fprintf(cmd.OutOrStdout(), "  %-30s ✓ exists (id: %d)%s\n", r.Repo, r.ID, suffix)
-				ws.Repos[r.Repo] = status.WebhookEntry{ID: r.ID, Registered: true}
 			case "created":
 				fmt.Fprintf(cmd.OutOrStdout(), "  %-30s + created (id: %d)%s\n", r.Repo, r.ID, suffix)
-				ws.Repos[r.Repo] = status.WebhookEntry{ID: r.ID, Registered: true}
+			case "pruned":
+				fmt.Fprintf(cmd.OutOrStdout(), "  %-30s - removed (id: %d)\n", r.Repo, r.ID)
 			case "error":
 				fmt.Fprintf(cmd.OutOrStdout(), "  %-30s ! error: %v%s\n", r.Repo, r.Error, suffix)
 			}
 		}
-		wsPath := status.WebhookStatePath(dataDir)
-		if err := status.SaveWebhookState(wsPath, ws); err != nil {
+		// herald status reads it, and the next sync knows from it what to remove.
+		if err := status.SaveWebhookState(wsPath, status.NewWebhookState(current)); err != nil {
 			fmt.Fprintf(os.Stderr, "warning: saving webhook state: %v\n", err)
 		}
 

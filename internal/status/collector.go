@@ -85,6 +85,24 @@ type WebhookState struct {
 	Repos    map[string]WebhookEntry `json:"repos"`
 }
 
+// NewWebhookState is the state after a sync that left these hooks: repo → hook ID.
+func NewWebhookState(ids map[string]int64) *WebhookState {
+	s := &WebhookState{SyncedAt: time.Now().UTC(), Repos: make(map[string]WebhookEntry, len(ids))}
+	for repo, id := range ids {
+		s.Repos[repo] = WebhookEntry{ID: id, Registered: true}
+	}
+	return s
+}
+
+// IDs returns the known hooks: repo → hook ID.
+func (s *WebhookState) IDs() map[string]int64 {
+	ids := make(map[string]int64, len(s.Repos))
+	for repo, e := range s.Repos {
+		ids[repo] = e.ID
+	}
+	return ids
+}
+
 // WebhookStatePath returns the path to webhooks.json.
 func WebhookStatePath(dataDir string) string {
 	return filepath.Join(dataDir, "webhooks.json")

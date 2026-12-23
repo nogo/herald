@@ -231,7 +231,7 @@ herald helper migrate       Move a pre-helper store into the helper (install.sh 
 **Infrastructure**
 ```
 herald caddy start|stop     Manage reverse proxy
-herald webhooks sync        Register GitHub webhooks
+herald webhooks sync        Register missing GitHub webhooks, remove stale ones
 ```
 
 **Auth**

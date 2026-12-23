@@ -263,10 +263,7 @@ func (r *Runner) reconcileWebhooks(ctx context.Context, cfg *config.Config, opts
 		rep.Webhooks.Error = err.Error()
 		return
 	}
-	known := make(map[string]int64, len(prev.Repos))
-	for repo, e := range prev.Repos {
-		known[repo] = e.ID
-	}
+	known := prev.IDs()
 
 	if opts.Webhooks == ReconcileDelta && sameRepoSet(known, desired) {
 		rep.Webhooks.Skipped = true
@@ -294,11 +291,7 @@ func (r *Runner) reconcileWebhooks(ctx context.Context, cfg *config.Config, opts
 		}
 	}
 
-	ws := &status.WebhookState{SyncedAt: time.Now().UTC(), Repos: make(map[string]status.WebhookEntry, len(current))}
-	for repo, id := range current {
-		ws.Repos[repo] = status.WebhookEntry{ID: id, Registered: true}
-	}
-	if err := status.SaveWebhookState(statePath, ws); err != nil {
+	if err := status.SaveWebhookState(statePath, status.NewWebhookState(current)); err != nil {
 		rep.addErr("saving webhook state: %v", err)
 	}
 }
