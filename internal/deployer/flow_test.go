@@ -394,10 +394,18 @@ func TestCompare(t *testing.T) {
 	write(t, filepath.Join(repo, "wiki", "compose.yml"), "v1")
 	commit()
 	check("reverted before any deploy", stack, Same)
-	rec.Attempt = &Attempt{Trigger: TriggerServerPush, Outcome: Failed}
-	check("reverted after v2 broke the app", stack, Changed)
-	rec.Attempt.Outcome = Blocked
+	rec.Attempt = &Attempt{Trigger: TriggerServerPush}
+	rec.end(Blocked, "")
 	check("reverted after v2 was blocked", stack, Same)
+	rec.end(Failed, "")
+	check("reverted after v2 broke the app", stack, Changed)
+	rec.end(Blocked, "")
+	check("reverted after v2 broke the app and v3 was blocked", stack, Changed)
+	if !rec.Pending(stack, Changed) {
+		t.Error("status would not show that the app runs a broken version")
+	}
+	rec.end(Deployed, "")
+	check("deployed again", stack, Same)
 	rec.Attempt = nil
 	moved := stack
 	moved.Domain = "docs.example.com"
@@ -551,5 +559,56 @@ func TestDeploy_MountBelowARunningMountIsBlocked(t *testing.T) {
 	res := d.Deploy(t.Context(), appPush())
 	if res.Outcome != Blocked || !strings.Contains(res.Message, "herald down") {
 		t.Errorf("result = %+v, want blocked", res)
+	}
+}
+
+// The app still runs v2, whose deploy failed, when v3 is blocked. Going back to v1
+// looks unchanged to git and has to deploy.
+func TestDeploy_RevertAfterFailedAndBlocked(t *testing.T) {
+	e := newGitEnv(t)
+	stack := config.Stack{Path: "app", Domain: "app.example.com", AutoDeploy: true}
+	d := e.deployer(map[string]config.Stack{"app": stack})
+	repo := filepath.Join(e.dataDir, "repo")
+	push := func(image string) {
+		t.Helper()
+		write(t, filepath.Join(repo, "app", "compose.yml"), "services:\n  web:\n    image: "+image+"\n    expose: [\"80\"]\n")
+		e.git(t, repo, "init", "-q")
+		e.git(t, repo, "add", "-A")
+		e.git(t, repo, "commit", "-q", "-m", image)
+	}
+	compare := func() Comparison {
+		t.Helper()
+		got, err := Compare(t.Context(), repo, stack, record(t, filepath.Join(e.servicesDir, "app")))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	serverPush := Request{Stack: "app", Trigger: TriggerServerPush}
+
+	push("v1")
+	if err := deploy(d, "app"); err != nil {
+		t.Fatal(err)
+	}
+	push("v2")
+	e.failDocker(t, "up")
+	if res := d.Deploy(t.Context(), serverPush); res.Outcome != Failed {
+		t.Fatalf("v2 = %+v, want failed", res)
+	}
+	push("v3")
+	e.failDocker(t, "pull")
+	if res := d.Deploy(t.Context(), serverPush); res.Outcome != Blocked {
+		t.Fatalf("v3 = %+v, want blocked", res)
+	}
+	push("v1")
+	if got := compare(); got != Changed {
+		t.Fatalf("back at v1 the stack is %q, want changed", got)
+	}
+	os.Remove(filepath.Join(e.bin, "docker"))
+	if res := d.Deploy(t.Context(), serverPush); res.Outcome != Deployed {
+		t.Fatalf("v1 = %+v, want deployed", res)
+	}
+	if got := compare(); got != Same {
+		t.Errorf("after the deploy the stack is %q", got)
 	}
 }

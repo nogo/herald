@@ -27,7 +27,7 @@ const (
 //
 // A deploy that failed counts as changed even when git shows no difference: the
 // failed version replaced the one in the record, so reverting the commit has to
-// deploy again. An app push that failed does not count, because only a new app
+// deploy again, also when another version was blocked in between. An app push that failed does not count, because only a new app
 // push may deploy a repo stack's code.
 func Compare(ctx context.Context, serverRepo string, stack config.Stack, rec *Record) (Comparison, error) {
 	switch {
@@ -35,7 +35,7 @@ func Compare(ctx context.Context, serverRepo string, stack config.Stack, rec *Re
 		return New, nil
 	case rec.Deployed == nil, rec.Deployed.entryDiffers(stack):
 		return Changed, nil
-	case rec.Attempt != nil && rec.Attempt.Outcome == Failed && rec.Attempt.Trigger != TriggerAppPush:
+	case rec.Broken != "" && rec.Broken != TriggerAppPush:
 		return Changed, nil
 	case stack.Path == "":
 		return Same, nil
@@ -61,7 +61,7 @@ func (r *Record) Pending(stack config.Stack, compared Comparison) bool {
 		return false
 	}
 	fromAppRepo := stack.Repo != "" && (a.Trigger == TriggerAppPush || a.Trigger == TriggerCommand)
-	return a.Outcome == Failed || compared != Same || fromAppRepo
+	return r.Broken != "" || compared != Same || fromAppRepo
 }
 
 // pathChanged reports whether anything under subpath differs between a commit

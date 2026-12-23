@@ -309,7 +309,7 @@ func (r *deployment) end(ctx context.Context, outcome Outcome, err error) Result
 	if outcome != Blocked && r.d.State != nil {
 		_, _, res.State, _ = r.d.State(ctx, r.stack, r.inst, r.name)
 	}
-	a.end(outcome, res.Message)
+	r.rec.end(outcome, res.Message)
 	if outcome == Deployed {
 		stack := r.stack
 		r.rec.Deployed = &DeployedRecord{Version: a.Version, Entry: &stack, At: a.Ended}

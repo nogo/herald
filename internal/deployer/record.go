@@ -24,6 +24,10 @@ type Record struct {
 	Approved time.Time       `json:"approved,omitzero"`
 	Deployed *DeployedRecord `json:"deployed,omitempty"` // the last version that worked
 	Attempt  *Attempt        `json:"attempt,omitempty"`  // the last try
+	// Broken is the trigger of the last deploy that failed since Deployed. The app
+	// may run that version, or none, until a deploy works. Attempt alone does not
+	// say so: a later one that was blocked replaces it.
+	Broken Trigger `json:"broken,omitempty"`
 }
 
 // DeployedRecord is the last version that worked.
@@ -154,7 +158,14 @@ func (r *DeployedRecord) entryDiffers(stack config.Stack) bool {
 }
 
 // end closes the attempt.
-func (a *Attempt) end(outcome Outcome, message string) {
+func (r *Record) end(outcome Outcome, message string) {
+	a := r.Attempt
+	switch outcome {
+	case Failed:
+		r.Broken = a.Trigger
+	case Deployed:
+		r.Broken = ""
+	}
 	if len(message) > maxMessage {
 		message = strings.ToValidUTF8(message[:maxMessage], "") + " …"
 	}
@@ -286,6 +297,6 @@ func (i Instance) endInterrupted() (*Attempt, error) {
 	if err != nil || rec.Attempt == nil || !rec.Attempt.Ended.IsZero() {
 		return nil, err
 	}
-	rec.Attempt.end(Failed, "Herald stopped during this step")
+	rec.end(Failed, "Herald stopped during this step")
 	return rec.Attempt, i.save(rec)
 }

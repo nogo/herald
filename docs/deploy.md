@@ -47,7 +47,7 @@ What happens between a push and a running app, and the words Herald uses for it.
 | Term | Meaning |
 |---|---|
 | **new** | It has an entry, and no human has approved it. |
-| **changed** | Its entry or its directory differs from the last version that was deployed, or that version was never reached: the last deploy `failed`. A failed app push does not count, because only an app push may deploy an app repo's code. |
+| **changed** | Its entry or its directory differs from the last version that was deployed, or the app may not run that version: a deploy `failed`, and none has worked since. A failed app push does not count, because only an app push may deploy an app repo's code. |
 | **same** | Nothing to do. |
 | **orphan** | It has no entry any more. |
 
@@ -195,13 +195,15 @@ One file per stack, `<services_dir>/<stack>/record.json`. No database.
     "message": "no such image",
     "started": "2026-12-22T10:00:00Z",
     "ended": "2026-12-22T10:00:41Z"
-  }
+  },
+  "broken": "app push"
 }
 ```
 
 - **`approved`**: when a human approved the stack. Missing after `herald down`.
 - **`deployed`**: the last version that worked, with the entry it used. The entry names secrets and never holds a value.
 - **`attempt`**: the last try. Herald writes it before each step, so an attempt without `ended` runs or was interrupted. `commit` is the pushed commit that waits for the answer.
+- **`broken`**: the trigger of a deploy that `failed`, until one works. The app may still run the failed version, also after a later attempt was `blocked`.
 
 It holds one attempt and no history, so it never grows. Only the herald user can read it, because an error can contain output of the app. If the file is lost, the app keeps running and the stack waits for a human again.
 
