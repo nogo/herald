@@ -528,7 +528,7 @@ Every compose stack gets its own isolated Docker network. The main service (the 
 |---|---|---|
 | Stack | `herald-<name>-internal` | `herald down <name>` |
 
-The `caddy` network is a shared external network created once by herald. Stack-internal networks are project-scoped and removed automatically by `docker compose down`.
+The `caddy` network is a shared external network created once by herald, with IPv6, so that apps see the address of an IPv6 visitor and not the gateway's. For a network from before 6.0, see [migration.md](migration.md#give-the-caddy-network-ipv6). Stack-internal networks are project-scoped and removed automatically by `docker compose down`.
 
 This means:
 - Containers from different stacks cannot reach each other directly

@@ -60,6 +60,22 @@ When Docker is no longer needed, uninstall it and run the installer again: the u
 
 **`auto_deploy: true` works on repo stacks.** It used to be accepted and ignored. Now a push that changes such a stack's entry in `config.yml`, a new `tag:` above all, deploys it.
 
+### Give the `caddy` network IPv6
+
+Herald creates the `caddy` network with IPv6 now, and leaves an existing one as it is. Without IPv6, every IPv6 visitor reaches the apps with the address of Docker's gateway, so a rate limit per address counts them as one. If the server has a public IPv6 address, `herald status` warns about it. This needs Docker 27 or later and cuts off every compose stack for some seconds. Run it as root in `sh` or `bash`:
+
+```sh
+subnet=$(docker network inspect caddy -f '{{(index .IPAM.Config 0).Subnet}}')
+apps=$(docker network inspect caddy -f '{{range .Containers}}{{.Name}} {{end}}')
+for app in $apps; do docker network disconnect caddy "$app"; done
+docker network rm caddy
+docker network create --ipv6 --subnet "$subnet" caddy
+for app in $apps; do docker network connect caddy "$app"; done
+docker restart herald-caddy
+```
+
+It keeps the IPv4 subnet, because native stacks let Caddy in by that range. A stack that was stopped at the time needs a `herald deploy`. Docker still runs a `docker-proxy` for `::`, but visitors no longer pass through it.
+
 ## 5.0 to 5.1
 
 **Quadlet stacks run under rootful Podman.** 5.0 ran them rootless in each stack user's own systemd manager, which needs unprivileged user namespaces; hardened servers turn those off. Now root's Podman runs them as the stack user's uid and gid, with no capabilities and no user namespace. The helper accepts only checked keys: see [runtime: quadlet](config.md#runtime-quadlet--stacks-as-podman-units). For a stack deployed under 5.0:

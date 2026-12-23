@@ -77,19 +77,29 @@ func (m *CaddyManager) composeFilePath() string {
 	return filepath.Join(m.Config.Server.ServicesDir, "caddy", "compose.yml")
 }
 
-// EnsureNetwork creates the caddy Docker network if it doesn't exist.
+// EnsureNetwork creates the caddy Docker network if it doesn't exist. It has IPv6:
+// without it, Docker relays IPv6 clients through a process of its own, and every one
+// of them reaches Caddy and the apps with the address of the network's gateway.
 func EnsureNetwork(ctx context.Context, logger *slog.Logger) error {
 	cmd := exec.CommandContext(ctx, "docker", "network", "inspect", caddyNetwork)
 	if err := cmd.Run(); err == nil {
 		return nil
 	}
+	err := runner.RunCmd(ctx, logger, "", "docker", "network", "create", "--ipv6", caddyNetwork)
+	if err == nil {
+		return nil
+	}
+	// Docker before 27 picks no IPv6 subnet by itself, and a kernel can have IPv6
+	// off. A proxy for IPv4 alone is better than none.
+	logger.Warn("creating the caddy network without IPv6", "error", err)
 	return runner.RunCmd(ctx, logger, "", "docker", "network", "create", caddyNetwork)
 }
 
-// NetworkExists reports whether the caddy Docker network exists. Read-only: unlike
-// EnsureNetwork it never creates the network, so it is safe for diagnosis.
-func NetworkExists(ctx context.Context) bool {
-	return exec.CommandContext(ctx, "docker", "network", "inspect", caddyNetwork).Run() == nil
+// Network reports whether the caddy Docker network exists and has IPv6. Read-only:
+// unlike EnsureNetwork it never creates the network, so it is safe for diagnosis.
+func Network(ctx context.Context) (exists, ipv6 bool) {
+	out, err := runCmdOutput(ctx, "docker", "network", "inspect", caddyNetwork, "--format", "{{.EnableIPv6}}")
+	return err == nil, strings.TrimSpace(out) == "true"
 }
 
 // EnsureNetwork creates the caddy Docker network. Quadlet mode has no Docker

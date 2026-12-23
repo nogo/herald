@@ -303,3 +303,43 @@ esac
 		t.Fatalf("want compose up, then docker update --restart=always, got:\n%s", calls)
 	}
 }
+
+// fakeNetworkDocker fakes a server without the caddy network. create is the
+// shell that answers `docker network create`.
+func fakeNetworkDocker(t *testing.T, create string) (log string) {
+	t.Helper()
+	dir := t.TempDir()
+	log = filepath.Join(dir, "docker.log")
+	script := fmt.Sprintf("#!/bin/sh\necho \"$*\" >> %q\ncase \"$2\" in\n inspect) exit 1 ;;\n create) %s ;;\nesac\n", log, create)
+	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte(script), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return log
+}
+
+// Without IPv6 on the network, every IPv6 visitor reaches the apps with the
+// gateway's address.
+func TestEnsureNetwork_CreatesItWithIPv6(t *testing.T) {
+	log := fakeNetworkDocker(t, "true")
+	if err := EnsureNetwork(t.Context(), slog.New(slog.DiscardHandler)); err != nil {
+		t.Fatal(err)
+	}
+	calls, _ := os.ReadFile(log)
+	if want := "network inspect caddy\nnetwork create --ipv6 caddy\n"; string(calls) != want {
+		t.Errorf("docker calls:\n%swant:\n%s", calls, want)
+	}
+}
+
+// Docker before 27 has no IPv6 addresses to give out by itself. A server on IPv4
+// alone is better than one without a proxy.
+func TestEnsureNetwork_FallsBackToIPv4(t *testing.T) {
+	log := fakeNetworkDocker(t, `case "$*" in *--ipv6*) echo "could not find an available IPv6 pool" >&2; exit 1 ;; esac`)
+	if err := EnsureNetwork(t.Context(), slog.New(slog.DiscardHandler)); err != nil {
+		t.Fatal(err)
+	}
+	calls, _ := os.ReadFile(log)
+	if !strings.HasSuffix(string(calls), "network create --ipv6 caddy\nnetwork create caddy\n") {
+		t.Errorf("docker calls:\n%s", calls)
+	}
+}

@@ -338,6 +338,36 @@ func acmeLogHint(mgr *caddy.CaddyManager) string {
 	return "journalctl --user -u herald-caddy | grep -iE 'challenge|caa|renew'"
 }
 
+// hostAddrs lists this server's addresses. Tests replace it.
+var hostAddrs = net.InterfaceAddrs
+
+// checkCaddyNetwork warns when IPv6 clients would all look like one: Herald gives
+// a new network IPv6, but leaves one from before 6.0 as it is, because replacing it
+// disconnects every app.
+func (di *Diagnosis) checkCaddyNetwork(ctx context.Context) {
+	exists, ipv6 := caddy.Network(ctx)
+	switch {
+	case !exists:
+		di.fail(catCaddy, "network", "docker network 'caddy' does not exist", "herald caddy start creates it")
+	case !ipv6 && hasPublicIPv6():
+		di.warn(catCaddy, "network without IPv6",
+			"this server has a public IPv6 address, but the caddy network has none: apps see every IPv6 visitor with the gateway's address",
+			"replace the network: https://github.com/nogo/herald/blob/main/docs/migration.md#give-the-caddy-network-ipv6")
+	default:
+		di.pass(catCaddy, "network")
+	}
+}
+
+func hasPublicIPv6() bool {
+	addrs, _ := hostAddrs()
+	for _, a := range addrs {
+		if n, ok := a.(*net.IPNet); ok && n.IP.To4() == nil && n.IP.IsGlobalUnicast() && !n.IP.IsPrivate() {
+			return true
+		}
+	}
+	return false
+}
+
 func (di *Diagnosis) checkCaddy(ctx context.Context, d Deps) {
 	mgr := &caddy.CaddyManager{Config: d.Config, Logger: d.Logger, HeraldPort: d.HeraldPort, Secrets: d.Secrets}
 	if warning := mgr.DNSWarning(); warning != "" {
@@ -357,11 +387,7 @@ func (di *Diagnosis) checkCaddy(ctx context.Context, d Deps) {
 	// The caddy network carries compose stacks to Caddy; Quadlet Caddy runs on
 	// the host network and has none.
 	if mgr.UsesDocker() {
-		if !caddy.NetworkExists(ctx) {
-			di.fail(catCaddy, "network", "docker network 'caddy' does not exist", "herald caddy start creates it")
-		} else {
-			di.pass(catCaddy, "network")
-		}
+		di.checkCaddyNetwork(ctx)
 	}
 
 	// Both read out of the running container, so they are meaningless when it is down.

@@ -478,3 +478,45 @@ esac`})
 		t.Errorf("checks = %q, want %q: %+v", got, want, di.Checks)
 	}
 }
+
+func TestCheckCaddyNetwork(t *testing.T) {
+	saved := hostAddrs
+	t.Cleanup(func() { hostAddrs = saved })
+	addrs := func(cidrs ...string) func() ([]net.Addr, error) {
+		return func() ([]net.Addr, error) {
+			var out []net.Addr
+			for _, c := range cidrs {
+				ip, n, err := net.ParseCIDR(c)
+				if err != nil {
+					t.Fatal(err)
+				}
+				out = append(out, &net.IPNet{IP: ip, Mask: n.Mask})
+			}
+			return out, nil
+		}
+	}
+	const private = "fd00::1/64"
+	for name, tt := range map[string]struct {
+		docker string
+		addrs  []string
+		want   Severity
+	}{
+		"dual stack":                     {"echo true", []string{"2001:db8::1/64"}, SeverityOK},
+		"IPv4 only, public IPv6 address": {"echo false", []string{"192.0.2.1/24", "2001:db8::1/64"}, SeverityWarning},
+		"IPv4 only, no public IPv6":      {"echo false", []string{"192.0.2.1/24", "fe80::1/64", private, "::1/128"}, SeverityOK},
+		"no network":                     {"exit 1", nil, SeverityAttention},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fakeBinDir(t, map[string]string{"docker": tt.docker})
+			hostAddrs = addrs(tt.addrs...)
+			di := &Diagnosis{}
+			di.checkCaddyNetwork(t.Context())
+			if len(di.Checks) != 1 || di.Checks[0].Severity != tt.want {
+				t.Fatalf("checks = %+v, want one of severity %v", di.Checks, tt.want)
+			}
+			if tt.want == SeverityWarning && !strings.Contains(di.Checks[0].Fix, "migration.md#") {
+				t.Errorf("fix %q does not name the migration steps", di.Checks[0].Fix)
+			}
+		})
+	}
+}
