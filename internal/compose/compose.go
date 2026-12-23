@@ -259,7 +259,14 @@ func mergeNodes(dst, src *yaml.Node) {
 	}
 }
 
-// WriteEnvFile writes KEY=value pairs to .env in the given root, sorted by key.
+// QuoteEnv quotes a value for .env, so that compose reads exactly v. Unquoted, it
+// would replace $name, cut off a comment at " #" and strip quotes.
+func QuoteEnv(v string) string {
+	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`, `$`, `\$`).Replace(v) + `"`
+}
+
+// WriteEnvFile writes KEY=value pairs to .env in the given root, sorted by key. The
+// values are written as they are: one from a config: file may use ${NAME} on purpose.
 func WriteEnvFile(root *os.Root, envVars map[string]string) error {
 	f, err := root.OpenFile(".env", os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0600)
 	if err != nil {

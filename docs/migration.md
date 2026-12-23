@@ -46,6 +46,8 @@ When Docker is no longer needed, uninstall it and run the installer again: the u
 
 **`uninstall.sh --purge` stops Quadlet and native stacks.** It used to leave them running without their firewall.
 
+**Secrets reach a compose stack unchanged.** Compose used to replace `$name` in a value, drop what follows ` #`, and strip quotes. If you wrote a secret with a workaround, such as `$$` for `$`, set it again without. Values in a `config:` file still work as before, `${NAME}` included. A `$` in `native.env` is no longer doubled.
+
 **A deploy looks at the app again** 10 seconds after the start, and fails if it does not run. Every deploy takes that much longer.
 
 **One invalid entry blocks its own stack,** and no longer the whole `config.yml`. The `pre-receive` hook of a bare server repo lets such a push land.

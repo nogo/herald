@@ -125,9 +125,9 @@ func TestNativeUnit_ValuesStayValues(t *testing.T) {
 	unit := nativeUnit(NativeApply{
 		Stack: "anvil", Binary: strings.Repeat("a", 64),
 		Args: []string{`a"b`, "%h", "$HOME", `c\d`},
-		Env:  map[string]string{"X": `"; rm -rf /`},
+		Env:  map[string]string{"X": `"; rm -rf /`, "Y": "a$b%c"},
 	}, "/bin/anvil", "/usr/local/bin/herald", nil)
-	for _, want := range []string{`"a\"b" "%%h" "$$HOME" "c\\d"`, `Environment="X=\"; rm -rf /"`} {
+	for _, want := range []string{`"a\"b" "%%h" "$$HOME" "c\\d"`, `Environment="X=\"; rm -rf /"`, `Environment="Y=a$b%%c"`} {
 		if !strings.Contains(unit, want) {
 			t.Errorf("unit lacks %q:\n%s", want, unit)
 		}

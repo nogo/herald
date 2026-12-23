@@ -290,3 +290,9 @@ func TestDeepMergeYAML_EmptyOverlay(t *testing.T) {
 		})
 	}
 }
+
+func TestQuoteEnv(t *testing.T) {
+	if got, want := QuoteEnv(`a$b "c" \d 'e' #f`), `"a\$b \"c\" \\d 'e' #f"`; got != want {
+		t.Errorf("QuoteEnv = %s, want %s", got, want)
+	}
+}

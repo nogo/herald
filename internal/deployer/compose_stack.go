@@ -46,6 +46,9 @@ func (r *deployment) checkCompose(ctx context.Context) (func(context.Context) er
 			return "", fmt.Errorf("resolving secrets: %w", err)
 		}
 		dockerSecrets = files
+		for name, value := range secretEnv {
+			secretEnv[name] = compose.QuoteEnv(value)
+		}
 		if env, err = BuildEnvMap(r.stack.ConfigFile, r.serverRepo(), secretEnv, r.d.Logger); err != nil {
 			return "", err
 		}

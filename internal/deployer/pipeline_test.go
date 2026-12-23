@@ -207,7 +207,7 @@ func TestDeploy_RepoStack(t *testing.T) {
 	}
 
 	dir := filepath.Join(e.servicesDir, "app")
-	if env := readFile(t, filepath.Join(dir, ".env")); !strings.Contains(env, "DB_PASSWORD=hunter2") {
+	if env := readFile(t, filepath.Join(dir, ".env")); !strings.Contains(env, "DB_PASSWORD=\"hunter2\"") {
 		t.Errorf(".env missing resolved env secret:\n%s", env)
 	}
 	if got := readFile(t, filepath.Join(dir, "secrets", "api_key")); got != "k-123" {

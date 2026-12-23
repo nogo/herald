@@ -302,14 +302,18 @@ func (rt *Runtime) downNative(ctx context.Context, stack string) error {
 	return run(ctx, "systemctl", "daemon-reload")
 }
 
-// quoteUnit quotes one value for a systemd unit line: inside double quotes,
-// with backslash and quote escaped, and % and $ doubled so systemd expands
-// neither a specifier nor a variable.
+// quoteUnit quotes one argument of ExecStart=, where systemd also expands $NAME.
 func quoteUnit(v string) string {
+	return quoteEnvironment(strings.ReplaceAll(v, "$", "$$"))
+}
+
+// quoteEnvironment quotes one value for a systemd unit line: inside double quotes,
+// with backslash and quote escaped, and % doubled so systemd expands no specifier.
+// Environment= takes a $ as it is.
+func quoteEnvironment(v string) string {
 	v = strings.ReplaceAll(v, `\`, `\\`)
 	v = strings.ReplaceAll(v, `"`, `\"`)
 	v = strings.ReplaceAll(v, "%", "%%")
-	v = strings.ReplaceAll(v, "$", "$$")
 	return `"` + v + `"`
 }
 
@@ -362,7 +366,7 @@ func nativeUnit(in NativeApply, bin, heraldBin string, creds map[string]string) 
 		line("Environment=%s=%%S/%s", k, state)
 	}
 	for _, k := range slices.Sorted(maps.Keys(in.Env)) {
-		line("Environment=%s", quoteUnit(k+"="+in.Env[k]))
+		line("Environment=%s", quoteEnvironment(k+"="+in.Env[k]))
 	}
 	for _, t := range slices.Sorted(maps.Keys(creds)) {
 		line("LoadCredentialEncrypted=%s:%s", t, creds[t])
