@@ -58,6 +58,8 @@ var unitDeps = []string{"Wants", "Requires", "BindsTo", "PartOf"}
 // z/Z (relabel it) and idmap would have root change or remap host files.
 var mountOptions = []string{"ro", "rw", "noexec", "nosuid", "nodev"}
 
+const helperService = "herald-helper.service"
+
 var logDrivers = []string{"journald", "k8s-file", "none", "passthrough"}
 
 // unitLine is one key=value line of a Quadlet file.
@@ -239,6 +241,14 @@ func planQuadlet(stack string, units map[string]string, uid, gid string) (*quadl
 			// Blocks user namespaces for podman, conmon and the container,
 			// whatever the host's sysctls say.
 			f.add("Service", "RestrictNamespaces", "~user")
+			if slices.ContainsFunc(f.values("Container", "Network"), func(n string) bool { return n != "none" }) {
+				// At boot the helper restores the egress firewall. Without the
+				// stack's chain the container does not start. Not Requires=: that
+				// would restart every stack with the helper.
+				f.add("Unit", "Wants", helperService)
+				f.add("Unit", "After", helperService)
+				f.add("Service", "ExecStartPre", "nft list chain inet "+egressTable+" "+egressChain(stack))
+			}
 		case ".network":
 			if d := f.values("Network", "Driver"); len(d) > 0 && (len(d) > 1 || d[0] != "bridge") {
 				return nil, refuse("%s: Driver= must be bridge", f.name)

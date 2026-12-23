@@ -195,9 +195,6 @@ Description=Herald helper - secrets and stack users (root)
 Documentation=https://github.com/${REPO}
 Requires=herald-helper.socket
 After=herald-helper.socket
-# User managers start after systemd-user-sessions.service: the egress
-# firewall is back before a lingering stack user starts its containers.
-Before=systemd-user-sessions.service
 
 [Service]
 Type=simple
@@ -224,7 +221,7 @@ StandardError=journal
 SyslogIdentifier=herald-helper
 
 # Started at boot, not only on the first connection: it restores the egress
-# firewall of Quadlet stacks before their containers reach the network.
+# firewall of Quadlet stacks, whose containers wait for it.
 [Install]
 WantedBy=multi-user.target
 EOF

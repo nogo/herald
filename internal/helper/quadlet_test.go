@@ -121,6 +121,22 @@ func TestPlanQuadlet_Refuses(t *testing.T) {
 	}
 }
 
+// nftables forgets the firewall on a reboot, and the stack must not be faster than
+// the helper that restores it.
+func TestPlanQuadlet_WaitsForTheFirewall(t *testing.T) {
+	plan, err := planQuadlet("mail", map[string]string{
+		"mail.container": "[Container]\nImage=x\nNetwork=mail.network\n", "mail.network": "[Network]\n"}, "990", "991")
+	if err != nil {
+		t.Fatal(err)
+	}
+	unit := plan.units["mail.container"]
+	for _, want := range []string{"After=herald-helper.service", "Wants=herald-helper.service", "ExecStartPre=nft list chain inet herald_egress " + egressChain("mail")} {
+		if !strings.Contains(unit, want+"\n") {
+			t.Errorf("unit lacks %s:\n%s", want, unit)
+		}
+	}
+}
+
 // The installed unit carries the confinement even when the stack wrote its
 // own [Service] section, and repeats every line it checked.
 func TestPlanQuadlet_RendersConfinement(t *testing.T) {
