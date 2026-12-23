@@ -401,7 +401,7 @@ func printCompletion(w io.Writer, cfg *config.Config, opts Options) {
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "Next steps:")
 	fmt.Fprintln(w, "  1. Set any required secrets:")
-	fmt.Fprintln(w, `     herald secret set <stack>/<key> "value"`)
+	fmt.Fprintln(w, "     sudo herald secret set <stack>/<key>     # asks for the value")
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "  2. Start the herald daemon (wires Caddy + webhooks on first start):")
 	fmt.Fprintln(w, "     sudo systemctl enable --now herald")
