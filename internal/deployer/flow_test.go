@@ -499,3 +499,57 @@ func TestOrphansAndDown(t *testing.T) {
 		t.Errorf("down of a stack that is nowhere: %v", err)
 	}
 }
+
+// Compose is fake here, but it answers with the paths of the directory it was
+// asked about, as the real one does.
+func (e *gitEnv) mountsData(t *testing.T, running string) {
+	t.Helper()
+	script := "#!/bin/sh\necho \"$*\" >> " + e.dockerLog + `
+case " $* " in
+*" ps -q "*) echo abc ;;
+*" inspect --format "*) echo "` + running + `" ;;
+*" config "*) echo "{\"services\":{\"web\":{\"image\":\"x\",\"volumes\":[{\"type\":\"bind\",\"source\":\"$PWD/data/files\"}]}}}" ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(e.bin, "docker"), []byte(script), 0755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The next version is checked in a clean clone. The clone that compose up uses
+// also holds what the app's containers left in it.
+func TestDeploy_LinkLeftInTheCloneIsNoMount(t *testing.T) {
+	e := newGitEnv(t)
+	d := e.deployer(map[string]config.Stack{"app": appStack()})
+	e.mountsData(t, "")
+	if err := deploy(d, "app"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/", filepath.Join(e.servicesDir, "app", "repo", "data")); err != nil {
+		t.Fatal(err)
+	}
+	ups := len(e.composeUpCalls(t))
+	e.push(t, "v2")
+	res := d.Deploy(t.Context(), appPush())
+	if res.Outcome != Failed || !strings.Contains(res.Message, "outside the repo") {
+		t.Errorf("result = %+v, want a refused mount", res)
+	}
+	if len(e.composeUpCalls(t)) != ups {
+		t.Error("compose up ran")
+	}
+}
+
+// A running container could put the link there between the check and compose up.
+func TestDeploy_MountBelowARunningMountIsBlocked(t *testing.T) {
+	e := newGitEnv(t)
+	d := e.deployer(map[string]config.Stack{"app": appStack()})
+	e.mountsData(t, "")
+	if err := deploy(d, "app"); err != nil {
+		t.Fatal(err)
+	}
+	e.mountsData(t, filepath.Join(e.servicesDir, "app", "repo", "data"))
+	res := d.Deploy(t.Context(), appPush())
+	if res.Outcome != Blocked || !strings.Contains(res.Message, "herald down") {
+		t.Errorf("result = %+v, want blocked", res)
+	}
+}

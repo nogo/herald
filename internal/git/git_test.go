@@ -2,6 +2,8 @@ package git
 
 import (
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -91,5 +93,69 @@ func TestCmdWithAuth_GitGetsTheToken(t *testing.T) {
 	out, err := cmd.CombinedOutput()
 	if err != nil || !strings.Contains(string(out), "username=x-access-token\npassword=ghp_test\n") {
 		t.Errorf("git credential fill: %v\n%s", err, out)
+	}
+}
+
+func TestUpdate(t *testing.T) {
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_SYSTEM", os.DevNull)
+	dir := t.TempDir()
+	origin, live, fresh := filepath.Join(dir, "origin"), filepath.Join(dir, "live"), filepath.Join(dir, "fresh")
+	git := func(in string, args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", in, "-c", "user.name=t", "-c", "user.email=t@example.com"}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	put := func(path, content string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put(filepath.Join(origin, "conf/a"), "1")
+	put(filepath.Join(origin, "conf/old"), "1")
+	git(origin, "init", "-q", "-b", "main")
+	git(origin, "add", "-A")
+	git(origin, "commit", "-qm", "1")
+	if err := Clone(t.Context(), "", live, "file://"+origin, "main"); err != nil {
+		t.Fatal(err)
+	}
+	put(filepath.Join(origin, "conf/a"), "2")
+	put(filepath.Join(origin, "conf/new"), "2")
+	git(origin, "rm", "-q", "conf/old")
+	git(origin, "add", "-A")
+	git(origin, "commit", "-qm", "2")
+	if err := Clone(t.Context(), "", fresh, "file://"+origin, "main"); err != nil {
+		t.Fatal(err)
+	}
+
+	// What a container that had the clone mounted can leave behind.
+	ran := filepath.Join(dir, "ran")
+	put(filepath.Join(dir, "evil"), "#!/bin/sh\ntouch "+ran+"\n")
+	git(live, "config", "core.fsmonitor", filepath.Join(dir, "evil"))
+	put(filepath.Join(live, "data/db"), "the app's own")
+
+	if err := Update(t.Context(), live, fresh); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(ran); err == nil {
+		t.Error("git ran the program that the clone's .git/config names")
+	}
+	for path, want := range map[string]string{"conf/a": "2", "conf/new": "2", "data/db": "the app's own"} {
+		if got, _ := os.ReadFile(filepath.Join(live, path)); string(got) != want {
+			t.Errorf("%s = %q, want %q", path, got, want)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(live, "conf/old")); err == nil {
+		t.Error("a file that the new commit deleted is still there")
+	}
+	want, _ := Head(t.Context(), origin)
+	if got, err := Head(t.Context(), live); err != nil || got != want {
+		t.Errorf("HEAD = %s, %v; want %s", got, err, want)
 	}
 }

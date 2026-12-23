@@ -18,8 +18,8 @@ import (
 // fills in every volume's and network's name as <project>_<key>, so a name
 // that differs from that form points at another project's resource.
 type hostModel struct {
-	Name     string                 `json:"name"`
-	Services map[string]hostService `json:"services"`
+	Name     string                     `json:"name"`
+	Services map[string]json.RawMessage `json:"services"`
 	Volumes  map[string]struct {
 		Name       string            `json:"name"`
 		External   bool              `json:"external"`
@@ -46,9 +46,18 @@ type hostService struct {
 	PostStart    []hook   `json:"post_start"`
 	PreStop      []hook   `json:"pre_stop"`
 	Volumes      []struct {
-		Type   string `json:"type"`
-		Source string `json:"source"`
+		Type     string `json:"type"`
+		Source   string `json:"source"`
+		ReadOnly bool   `json:"read_only"`
 	} `json:"volumes"`
+	LabelFile []string `json:"label_file"`
+	Deploy    struct {
+		Resources struct {
+			Reservations struct {
+				Devices []any `json:"devices"`
+			} `json:"reservations"`
+		} `json:"resources"`
+	} `json:"deploy"`
 	EnvFile []struct {
 		Path string `json:"path"`
 	} `json:"env_file"`
@@ -57,7 +66,36 @@ type hostService struct {
 		Target    int    `json:"target"`
 		Published string `json:"published"`
 	} `json:"ports"`
-	Build *hostBuild `json:"build"`
+	Build json.RawMessage `json:"build"`
+}
+
+// A compose key that is in neither list is refused: compose gets new keys, and
+// one that nobody has looked at may reach the host. The keys that hostService and
+// hostBuild name are allowed with the values that service and build accept.
+var (
+	modelKeys = keys("name services networks volumes secrets configs")
+
+	serviceKeys = keys(`privileged cap_add devices security_opt network_mode pid ipc uts userns_mode cgroup
+		use_api_socket volumes_from post_start pre_stop volumes label_file deploy env_file ports build
+		annotations attach blkio_config cap_drop command configs container_name cpu_count cpu_percent
+		cpu_period cpu_quota cpu_rt_period cpu_rt_runtime cpu_shares cpus cpuset depends_on develop dns
+		dns_opt dns_search domainname entrypoint environment expose extra_hosts group_add healthcheck
+		hostname image init isolation labels links logging mac_address mem_limit mem_reservation
+		mem_swappiness memswap_limit networks oom_kill_disable oom_score_adj pids_limit platform profiles
+		pull_policy read_only restart scale secrets shm_size stdin_open stop_grace_period stop_signal
+		storage_opt sysctls tmpfs tty ulimits user working_dir`)
+
+	buildKeys = keys(`context dockerfile additional_contexts network ssh entitlements privileged cache_from
+		cache_to args dockerfile_inline extra_hosts isolation labels no_cache no_cache_filter platforms
+		provenance pull sbom secrets shm_size tags target ulimits`)
+)
+
+func keys(list string) map[string]bool {
+	set := map[string]bool{}
+	for _, k := range strings.Fields(list) {
+		set[k] = true
+	}
+	return set
 }
 
 type hostBuild struct {
@@ -68,6 +106,8 @@ type hostBuild struct {
 	SSH                []string          `json:"ssh"`
 	Entitlements       []string          `json:"entitlements"`
 	Privileged         bool              `json:"privileged"`
+	CacheFrom          []string          `json:"cache_from"`
+	CacheTo            []string          `json:"cache_to"`
 }
 
 // hook is a post_start or pre_stop lifecycle command.
@@ -85,12 +125,53 @@ type hostFileSource struct {
 	Environment string `json:"environment"`
 }
 
+// Checkout is an app's clone, whose compose file is not trusted.
+type Checkout struct {
+	Dir         string
+	ComposeFile string // absolute
+	// Writable lists directories in Dir that a running container can write to,
+	// beside the ones the compose file itself mounts.
+	Writable []string
+}
+
 // hostCheck collects the problems of one model; root is the app checkout with
 // symlinks resolved, project the compose project name.
 type hostCheck struct {
+	dir      string // Checkout.Dir
 	root     string
 	project  string
+	writable []string // relative to root
+	used     []usedPath
 	problems []string
+}
+
+// usedPath is a path that docker or compose opens when the stack starts.
+type usedPath struct {
+	what, path string
+	rel        string // to root, links resolved
+}
+
+func newHostCheck(co Checkout) (*hostCheck, error) {
+	root, err := filepath.EvalSymlinks(co.Dir)
+	if err != nil {
+		return nil, fmt.Errorf("resolving repo dir: %w", err)
+	}
+	c := &hostCheck{dir: co.Dir, root: root}
+	for _, dir := range co.Writable {
+		if rel, ok := relToRoot(root, dir); ok {
+			c.writable = append(c.writable, rel)
+		}
+	}
+	return c, nil
+}
+
+func (c *hostCheck) err() error {
+	if len(c.problems) == 0 {
+		return nil
+	}
+	slices.Sort(c.problems)
+	return errors.New("compose file reaches the host or another stack; grant access in the stack's override in config.yml instead:\n  " +
+		strings.Join(slices.Compact(c.problems), "\n  "))
 }
 
 func (c *hostCheck) add(format string, a ...any) {
@@ -98,9 +179,67 @@ func (c *hostCheck) add(format string, a ...any) {
 }
 
 func (c *hostCheck) path(what, p string) {
-	if !insideRoot(c.root, p) {
+	if _, ok := relToRoot(c.root, p); !ok {
 		c.add("%s %q is outside the repo", what, p)
 	}
+}
+
+// startPath checks a path that is opened each time the stack starts. By then a
+// container may have replaced a part of it with a link, so it must have no link in
+// it and must not be below a directory that a container can write to (see
+// belowWritable).
+func (c *hostCheck) startPath(what, p string) (rel string, ok bool) {
+	rel, ok = relToRoot(c.root, p)
+	if !ok {
+		c.add("%s %q is outside the repo", what, p)
+		return "", false
+	}
+	if plain, err := filepath.Rel(c.dir, filepath.Clean(p)); err != nil || plain != rel {
+		c.add("%s %q goes through a symbolic link", what, p)
+	}
+	c.used = append(c.used, usedPath{what, p, rel})
+	return rel, true
+}
+
+// mount checks a host directory that a container gets. .git is refused because
+// it configures programs that git runs, and Herald runs git as its own user.
+func (c *hostCheck) mount(what, p string, writable bool) {
+	rel, ok := c.startPath(what, p)
+	if !ok {
+		return
+	}
+	if rel == "." || rel == ".git" || strings.HasPrefix(rel, ".git/") {
+		c.add("%s %q contains .git; mount a directory below the repo", what, p)
+		return
+	}
+	if writable {
+		c.writable = append(c.writable, rel)
+	}
+}
+
+func (c *hostCheck) belowWritable() {
+	for _, u := range c.used {
+		for _, w := range c.writable {
+			if u.rel != w && (w == "." || strings.HasPrefix(u.rel, w+"/")) {
+				c.add("%s %q is below %q, which a container can write to; if only the running version mounts that one, run herald down first", u.what, u.path, w)
+			}
+		}
+	}
+}
+
+// allowed refuses every key of raw that is not in the list. Compose prints some
+// keys that nobody set as null, and x- keys mean nothing to it.
+func (c *hostCheck) allowed(at string, raw json.RawMessage, list map[string]bool) error {
+	var have map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &have); err != nil {
+		return fmt.Errorf("parsing compose config: %w", err)
+	}
+	for key, value := range have {
+		if !list[key] && !strings.HasPrefix(key, "x-") && string(value) != "null" {
+			c.add("%s%s is not allowed", at, key)
+		}
+	}
+	return nil
 }
 
 // CheckHostAccess refuses a compose model that reaches past its repo onto the
@@ -109,41 +248,49 @@ func (c *hostCheck) path(what, p string) {
 // server, because Herald's docker access is root. model is the output of
 // `docker compose config --format json --no-env-resolution` for the app's
 // compose file alone, without Herald's override; the override is generated
-// from the server repo, which may grant host access on purpose. repoDir is the
-// app's checkout; every host path must resolve inside it.
-func CheckHostAccess(model []byte, repoDir string) error {
+// from the server repo, which may grant host access on purpose. Every host path
+// must resolve inside the checkout. The model does not show what compose read to
+// make it: call CheckSources before.
+func CheckHostAccess(model []byte, co Checkout) error {
 	var m hostModel
 	if err := json.Unmarshal(model, &m); err != nil {
 		return fmt.Errorf("parsing compose config: %w", err)
 	}
-	root, err := filepath.EvalSymlinks(repoDir)
+	c, err := newHostCheck(co)
 	if err != nil {
-		return fmt.Errorf("resolving repo dir: %w", err)
+		return err
 	}
-
-	c := &hostCheck{root: root, project: m.Name}
+	c.project = m.Name
+	if err := c.allowed("", model, modelKeys); err != nil {
+		return err
+	}
 	for _, name := range slices.Sorted(maps.Keys(m.Services)) {
-		c.service(name, m.Services[name], m.Services)
+		if err := c.service(name, m.Services); err != nil {
+			return err
+		}
 	}
 	c.resources(m)
-
-	if len(c.problems) == 0 {
-		return nil
-	}
-	slices.Sort(c.problems)
-	return errors.New("compose file reaches the host or another stack; grant access in the stack's override in config.yml instead:\n  " +
-		strings.Join(c.problems, "\n  "))
+	c.sources(co.ComposeFile)
+	c.belowWritable()
+	return c.err()
 }
 
-func (c *hostCheck) service(name string, svc hostService, services map[string]hostService) {
+func (c *hostCheck) service(name string, services map[string]json.RawMessage) error {
 	at := "service " + name + ": "
+	var svc hostService
+	if err := json.Unmarshal(services[name], &svc); err != nil {
+		return fmt.Errorf("parsing service %s: %w", name, err)
+	}
+	if err := c.allowed(at, services[name], serviceKeys); err != nil {
+		return err
+	}
 	if svc.Privileged {
 		c.add("%sprivileged", at)
 	}
 	if len(svc.CapAdd) > 0 {
 		c.add(at+"cap_add %v", svc.CapAdd)
 	}
-	if len(svc.Devices) > 0 {
+	if len(svc.Devices)+len(svc.Deploy.Resources.Reservations.Devices) > 0 {
 		c.add("%sdevices", at)
 	}
 	for _, opt := range svc.SecurityOpt {
@@ -184,14 +331,17 @@ func (c *hostCheck) service(name string, svc hostService, services map[string]ho
 	for _, v := range svc.Volumes {
 		switch v.Type {
 		case "bind":
-			c.path(at+"bind mount", v.Source)
+			c.mount(at+"bind mount", v.Source, !v.ReadOnly)
 		case "volume", "tmpfs", "image":
 		default:
 			c.add(at+"volume type %q", v.Type)
 		}
 	}
 	for _, f := range svc.EnvFile {
-		c.path(at+"env_file", f.Path)
+		c.startPath(at+"env_file", f.Path)
+	}
+	for _, f := range svc.LabelFile {
+		c.startPath(at+"label_file", f)
 	}
 	// A published port without a loopback address listens on every
 	// interface, past Caddy and anything it enforces (basic_auth, TLS). A
@@ -201,12 +351,20 @@ func (c *hostCheck) service(name string, svc hostService, services map[string]ho
 			c.add(at+"port %d published on all interfaces; Caddy reaches the container without it, or bind it to 127.0.0.1", port.Target)
 		}
 	}
-	if svc.Build != nil {
-		c.build(at, *svc.Build)
+	if len(svc.Build) > 0 && string(svc.Build) != "null" {
+		return c.build(at, svc.Build)
 	}
+	return nil
 }
 
-func (c *hostCheck) build(at string, b hostBuild) {
+func (c *hostCheck) build(at string, raw json.RawMessage) error {
+	var b hostBuild
+	if err := json.Unmarshal(raw, &b); err != nil {
+		return fmt.Errorf("parsing %sbuild: %w", at, err)
+	}
+	if err := c.allowed(at+"build ", raw, buildKeys); err != nil {
+		return err
+	}
 	// Compose makes a local context absolute; a git URL or a docker-image://
 	// source is not a host directory.
 	local := filepath.IsAbs(b.Context)
@@ -238,6 +396,16 @@ func (c *hostCheck) build(at string, b hostBuild) {
 	if b.Privileged {
 		c.add("%sbuild privileged", at)
 	}
+	// A cache is an image name or a list like type=local,dest=/path, which
+	// reads and writes host files as the herald user.
+	for _, cache := range slices.Concat(b.CacheFrom, b.CacheTo) {
+		if strings.Contains(cache, "=") && !slices.ContainsFunc(strings.Split(cache, ","), func(o string) bool {
+			return o == "type=registry" || o == "type=inline"
+		}) {
+			c.add(at+"build cache %q", cache)
+		}
+	}
+	return nil
 }
 
 func (c *hostCheck) resources(m hostModel) {
@@ -246,7 +414,7 @@ func (c *hostCheck) resources(m hostModel) {
 		c.ownName("volume", name, hostResource{Name: v.Name, External: v.External})
 		// A local-driver volume with a device is a bind mount in disguise.
 		if dev := v.DriverOpts["device"]; dev != "" {
-			c.path("volume "+name+" device", dev)
+			c.mount("volume "+name+" device", dev, true)
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(m.Networks)) {
@@ -256,7 +424,7 @@ func (c *hostCheck) resources(m hostModel) {
 		for _, name := range slices.Sorted(maps.Keys(sources)) {
 			src := sources[name]
 			if src.File != "" {
-				c.path(kind+" "+name+" file", src.File)
+				c.mount(kind+" "+name+" file", src.File, false)
 			}
 			// Herald's own process environment is not the app's to read.
 			if src.Environment != "" {
@@ -301,13 +469,13 @@ func allowedIpc(mode string) bool {
 	return mode == "" || mode == "private" || mode == "shareable" || mode == "none" || strings.HasPrefix(mode, "service:")
 }
 
-// insideRoot reports whether p, with symlinks resolved, lies within root. A
-// symlink committed to the repo ("data -> /") must not carry a bind mount out.
-// Docker creates a missing bind source, so only the part that exists is
-// resolved; the rest is joined back on and cannot contain "..".
-func insideRoot(root, p string) bool {
+// relToRoot returns p, with symlinks resolved, relative to root, or false if it
+// is not within root. A symlink committed to the repo ("data -> /") must not carry
+// a bind mount out. Docker creates a missing bind source, so only the part that
+// exists is resolved; the rest is joined back on and cannot contain "..".
+func relToRoot(root, p string) (string, bool) {
 	if !filepath.IsAbs(p) {
-		return false
+		return "", false
 	}
 	existing, rest := filepath.Clean(p), ""
 	for {
@@ -316,15 +484,15 @@ func insideRoot(root, p string) bool {
 		}
 		parent := filepath.Dir(existing)
 		if parent == existing {
-			return false
+			return "", false
 		}
 		rest = filepath.Join(filepath.Base(existing), rest)
 		existing = parent
 	}
 	resolved, err := filepath.EvalSymlinks(existing)
 	if err != nil {
-		return false
+		return "", false
 	}
 	rel, err := filepath.Rel(root, filepath.Join(resolved, rest))
-	return err == nil && filepath.IsLocal(rel)
+	return rel, err == nil && filepath.IsLocal(rel)
 }

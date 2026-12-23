@@ -61,7 +61,7 @@ func (r *deployment) checkCompose(ctx context.Context) (func(context.Context) er
 	if r.stack.Repo != "" {
 		// Whoever can push to the app repo controls this file. A path stack comes
 		// from the server repo, which is trusted like root.
-		if err := r.step("Host access check", func() error { return checkHostAccess(ctx, next, composeFile) }); err != nil {
+		if err := r.step("Host access check", func() error { return r.checkHostAccess(ctx, next, composeFile) }); err != nil {
 			return nil, err
 		}
 	}
@@ -82,16 +82,16 @@ func (r *deployment) checkCompose(ctx context.Context) (func(context.Context) er
 	}
 
 	return func(ctx context.Context) error {
-		return r.applyCompose(ctx, commit, env, dockerSecrets)
+		return r.applyCompose(ctx, env, dockerSecrets)
 	}, nil
 }
 
-func (r *deployment) applyCompose(ctx context.Context, commit string, env, dockerSecrets map[string]string) error {
+func (r *deployment) applyCompose(ctx context.Context, env, dockerSecrets map[string]string) error {
 	var composeFile string
 	var replaced bool
 	if err := r.step("Place files", func() (err error) {
 		if r.stack.Repo != "" {
-			replaced, err = r.placeClone(ctx, commit)
+			replaced, err = r.placeClone(ctx)
 		} else {
 			replaced, err = r.placeLink()
 		}
@@ -107,6 +107,13 @@ func (r *deployment) applyCompose(ctx context.Context, commit string, env, docke
 		return r.writeOverride(r.inst, composeFile, dockerSecrets)
 	}); err != nil {
 		return err
+	}
+	if r.stack.Repo != "" {
+		// Again: this directory also holds what the app's containers left in it,
+		// such as a link where the compose file mounts a directory.
+		if err := r.step("Host access check", func() error { return r.checkHostAccess(ctx, r.inst, composeFile) }); err != nil {
+			return err
+		}
 	}
 	if err := r.step("Compose up", func() error {
 		if err := caddy.EnsureNetwork(ctx, r.d.Logger); err != nil {
@@ -140,38 +147,23 @@ func isClone(dir string) bool {
 	return err == nil && info.IsDir()
 }
 
-// fetchNext puts the wanted commit into next and returns its full hash. The
-// running app's clone gets the objects but keeps its files, which the app may
-// have mounted.
+// fetchNext clones the wanted commit into next and returns its full hash. It does
+// not fetch into the running app's clone: the app may have mounted that one, and
+// a .git that a container can write to can make git run a program.
 func (r *deployment) fetchNext(ctx context.Context, next Instance) (string, error) {
-	token, url := r.cfg.Server.GithubToken, git.RepoURL(r.stack.Repo)
-	live, dir := r.inst.RepoDir(), next.RepoDir()
-	if !isClone(live) {
-		if err := git.Clone(ctx, token, dir, url, r.ref); err != nil {
-			return "", err
-		}
-		return git.Head(ctx, dir)
-	}
-	if err := git.Fetch(ctx, token, live, url, r.ref); err != nil {
-		return "", err
-	}
-	// A copy of .git and not a worktree: a worktree's .git is a file, and a build
-	// that reads the version from git fails on it.
-	if err := os.CopyFS(filepath.Join(dir, ".git"), os.DirFS(filepath.Join(live, ".git"))); err != nil {
-		return "", fmt.Errorf("copying the clone: %w", err)
-	}
-	if err := git.ResetHard(ctx, dir, "FETCH_HEAD"); err != nil {
+	dir := next.RepoDir()
+	if err := git.Clone(ctx, r.cfg.Server.GithubToken, dir, git.RepoURL(r.stack.Repo), r.ref); err != nil {
 		return "", err
 	}
 	return git.Head(ctx, dir)
 }
 
-// placeClone gives the running app's clone the files of commit. It changes the
-// clone in place, because a container keeps the directory it mounted.
-func (r *deployment) placeClone(ctx context.Context, commit string) (replaced bool, err error) {
+// placeClone gives the running app's clone the files of the new version. It
+// changes the clone in place, because a container keeps the directory it mounted.
+func (r *deployment) placeClone(ctx context.Context) (replaced bool, err error) {
 	live := r.inst.RepoDir()
 	if isClone(live) {
-		return false, git.ResetHard(ctx, live, commit)
+		return false, git.Update(ctx, live, r.inst.next().RepoDir())
 	}
 	if replaced, err = moveAside(live); err != nil {
 		return false, err
@@ -270,14 +262,48 @@ func (r *deployment) writeOverride(inst Instance, composeFile string, dockerSecr
 // checkHostAccess refuses an app's compose file that reaches the host. Herald's
 // override is left out on purpose: it comes from config.yml and may grant host
 // access.
-func checkHostAccess(ctx context.Context, inst Instance, composeFile string) error {
+func (r *deployment) checkHostAccess(ctx context.Context, inst Instance, composeFile string) error {
+	writable, err := writableMounts(ctx, inst.Project)
+	if err != nil {
+		return err
+	}
+	checkout := compose.Checkout{Dir: inst.RepoDir(), ComposeFile: composeFile}
+	for _, dir := range writable {
+		// inst may be next(), where the running app's directories do not exist.
+		if rel, err := filepath.Rel(r.inst.RepoDir(), dir); err == nil && filepath.IsLocal(rel) {
+			checkout.Writable = append(checkout.Writable, filepath.Join(inst.RepoDir(), rel))
+		}
+	}
+	// Before compose reads the files: rendering them would already bring what an
+	// include finds outside the repo into the app.
+	if err := compose.CheckSources(checkout); err != nil {
+		return err
+	}
 	cctx := inst.composeContext(composeFile)
 	cctx.OverrideFile = ""
 	out, err := renderCompose(ctx, cctx)
 	if err != nil {
 		return err
 	}
-	return compose.CheckHostAccess(out, inst.RepoDir())
+	return compose.CheckHostAccess(out, checkout)
+}
+
+// writableMounts lists the host directories that running containers of a project
+// have mounted and can write to.
+func writableMounts(ctx context.Context, project string) ([]string, error) {
+	out, err := exec.CommandContext(ctx, "docker", "ps", "-q", "--filter", "label=com.docker.compose.project="+project).Output()
+	if err != nil {
+		return nil, fmt.Errorf("listing the stack's containers: %w", err)
+	}
+	ids := strings.Fields(string(out))
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	args := append([]string{"inspect", "--format", `{{range .Mounts}}{{if and .RW (eq .Type "bind")}}{{println .Source}}{{end}}{{end}}`}, ids...)
+	if out, err = exec.CommandContext(ctx, "docker", args...).Output(); err != nil {
+		return nil, fmt.Errorf("reading the mounts of the stack's containers: %w", err)
+	}
+	return strings.FieldsFunc(string(out), func(r rune) bool { return r == '\n' }), nil
 }
 
 // servicesToPull lists the services whose image compose up would have to pull:

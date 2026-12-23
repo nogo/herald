@@ -13,6 +13,18 @@ func TestCheckHostAccess(t *testing.T) {
 	if err := os.Symlink("/", filepath.Join(repo, "escape")); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Symlink("data", filepath.Join(repo, "alias")); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{"data", "running"} {
+		if err := os.Mkdir(filepath.Join(repo, dir), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checkout := Checkout{Dir: repo, ComposeFile: filepath.Join(repo, "compose.yml"), Writable: []string{filepath.Join(repo, "running")}}
+	if err := os.WriteFile(checkout.ComposeFile, nil, 0644); err != nil {
+		t.Fatal(err)
+	}
 	// $REPO stands for the repo dir, as compose prints absolute paths.
 	cases := []struct {
 		name  string
@@ -21,7 +33,7 @@ func TestCheckHostAccess(t *testing.T) {
 	}{
 		{"plain service", `{"services":{"app":{"image":"x"}}}`, ""},
 		{"repo contents", `{"services":{"app":{
-			"volumes":[{"type":"bind","source":"$REPO"},{"type":"bind","source":"$REPO/data/new"},
+			"volumes":[{"type":"bind","source":"$REPO/data/new"},
 				{"type":"volume","source":"db"},{"type":"tmpfs"}],
 			"env_file":[{"path":"$REPO/.env.app"}],
 			"build":{"context":"$REPO","dockerfile":"Dockerfile","additional_contexts":{"img":"docker-image://alpine"}},
@@ -75,12 +87,33 @@ func TestCheckHostAccess(t *testing.T) {
 		{"volume device", `{"volumes":{"v":{"driver_opts":{"type":"none","o":"bind","device":"/"}}}}`, "volume v device"},
 		{"secret file outside", `{"secrets":{"s":{"file":"/etc/herald/age.key"}}}`, "secret s file"},
 		{"config file outside", `{"configs":{"c":{"file":"/etc/passwd"}}}`, "config c file"},
+		{"provider", `{"services":{"app":{"provider":{"type":"$REPO/evil.sh"}}}}`, "service app: provider is not allowed"},
+		{"device cgroup rules", `{"services":{"app":{"device_cgroup_rules":["b *:* rwm"]}}}`, "device_cgroup_rules is not allowed"},
+		{"a key nobody has looked at", `{"services":{"app":{"new_in_compose_9":true}}}`, "new_in_compose_9 is not allowed"},
+		{"unset key", `{"services":{"app":{"credential_spec":null,"x-note":1}}}`, ""},
+		{"top-level key nobody has looked at", `{"models":{"m":{}},"services":{}}`, "models is not allowed"},
+		{"reserved gpu", `{"services":{"app":{"deploy":{"resources":{"reservations":{"devices":[{"count":1}]}}}}}}`, "devices"},
+		{"label_file outside", `{"services":{"app":{"label_file":["/opt/deploy/budget/.env"]}}}`, "label_file"},
+		{"build key nobody has looked at", `{"services":{"app":{"build":{"context":"$REPO","new":1}}}}`, "build new is not allowed"},
+		{"build cache on the host", `{"services":{"app":{"build":{"context":"$REPO","cache_to":["type=local,dest=/opt/deploy/x"]}}}}`, "build cache"},
+		{"build cache in a registry", `{"services":{"app":{"build":{"context":"$REPO","cache_from":["a/b:c","type=registry,ref=a/b"],"cache_to":["type=inline"]}}}}`, ""},
+		{"repo mount", `{"services":{"app":{"volumes":[{"type":"bind","source":"$REPO"}]}}}`, "contains .git"},
+		{"read-only repo mount", `{"services":{"app":{"volumes":[{"type":"bind","source":"$REPO/data/..","read_only":true}]}}}`, "contains .git"},
+		{"mount in .git", `{"services":{"app":{"volumes":[{"type":"bind","source":"$REPO/.git/hooks"}]}}}`, "contains .git"},
+		{"repo as volume device", `{"volumes":{"v":{"driver_opts":{"type":"none","o":"bind","device":"$REPO"}}}}`, "contains .git"},
+		{".github", `{"services":{"app":{"volumes":[{"type":"bind","source":"$REPO/.github"}]}}}`, ""},
+		{"mount through a link in the repo", `{"services":{"app":{"volumes":[{"type":"bind","source":"$REPO/alias/x"}]}}}`, "symbolic link"},
+		{"mount below another service's mount", `{"services":{"a":{"volumes":[{"type":"bind","source":"$REPO/data"}]},"b":{"volumes":[{"type":"bind","source":"$REPO/data/db"}]}}}`, `below "data"`},
+		{"mount below a read-only mount", `{"services":{"a":{"volumes":[{"type":"bind","source":"$REPO/data","read_only":true},{"type":"bind","source":"$REPO/data/db"}]}}}`, ""},
+		{"the same mount twice", `{"services":{"a":{"volumes":[{"type":"bind","source":"$REPO/data"}]},"b":{"volumes":[{"type":"bind","source":"$REPO/data"}]}}}`, ""},
+		{"mount below one of the running version", `{"services":{"a":{"volumes":[{"type":"bind","source":"$REPO/running/db"}]}}}`, "herald down"},
+		{"env_file a container can replace", `{"services":{"a":{"env_file":[{"path":"$REPO/data/.env"}],"volumes":[{"type":"bind","source":"$REPO/data"}]}}}`, "env_file"},
 		{"secret from herald env", `{"secrets":{"s":{"environment":"GITHUB_TOKEN"}}}`, "reads environment variable"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			model := strings.ReplaceAll(tc.model, "$REPO", repo)
-			err := CheckHostAccess([]byte(model), repo)
+			err := CheckHostAccess([]byte(model), checkout)
 			if tc.want == "" {
 				if err != nil {
 					t.Fatalf("want allowed, got %v", err)
@@ -98,7 +131,7 @@ func TestCheckHostAccess(t *testing.T) {
 // fixes them in one round instead of one per failed deploy.
 func TestCheckHostAccess_ReportsEveryProblem(t *testing.T) {
 	model := `{"services":{"app":{"privileged":true,"pid":"host","volumes":[{"type":"bind","source":"/"}]}}}`
-	err := CheckHostAccess([]byte(model), t.TempDir())
+	err := CheckHostAccess([]byte(model), Checkout{Dir: t.TempDir()})
 	if err == nil {
 		t.Fatal("want error")
 	}

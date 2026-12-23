@@ -3,9 +3,13 @@ package git
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 )
 
@@ -82,20 +86,56 @@ func Clone(ctx context.Context, token, dir, url, ref string) error {
 		"--branch", strings.TrimPrefix(ref, "refs/tags/"), "--single-branch", "--depth", "1", url, dir), "git clone")
 }
 
-// Fetch brings the head of ref from url into the clone at dir as FETCH_HEAD. It
-// changes no file of the working tree. git's cleanup, when it is due, ends before
-// Fetch does, so the caller can copy the repository.
-func Fetch(ctx context.Context, token, dir, url, ref string) error {
-	if err := ValidateRef(ref); err != nil {
+// Update gives the clone at live the commit and the .git of the clone at fresh,
+// and leaves fresh without its .git. It changes live in place and keeps the files
+// that git does not track.
+//
+// A container may have written to live. So git runs with fresh's configuration and
+// takes from live's .git only the index, the list of files the old commit had: a
+// .git/config can name programs that git starts.
+func Update(ctx context.Context, live, fresh string) error {
+	gitDir := filepath.Join(fresh, ".git")
+	if err := copyIndex(live, gitDir); err != nil {
 		return err
 	}
-	return run(CmdWithAuth(ctx, token, dir, "-c", "gc.autoDetach=false", "-c", "maintenance.autoDetach=false",
-		"fetch", url, ref), "git fetch")
+	if err := run(CmdWithAuth(ctx, "", fresh, "--git-dir="+gitDir, "--work-tree="+live, "reset", "--hard", "HEAD"), "git reset"); err != nil {
+		return err
+	}
+	// Two renames, so that live is without a .git for as short as possible.
+	if err := os.Rename(filepath.Join(live, ".git"), filepath.Join(fresh, ".git.old")); err != nil {
+		return fmt.Errorf("replacing the clone's .git: %w", err)
+	}
+	if err := os.Rename(gitDir, filepath.Join(live, ".git")); err != nil {
+		return fmt.Errorf("replacing the clone's .git: %w", err)
+	}
+	return nil
 }
 
-// ResetHard makes the working tree at dir the tree of commit.
-func ResetHard(ctx context.Context, dir, commit string) error {
-	return run(CmdWithAuth(ctx, "", dir, "reset", "--hard", commit), "git reset")
+// copyIndex replaces the index in gitDir with live's. Without one, git would leave
+// files behind that the new commit deleted.
+func copyIndex(live, gitDir string) error {
+	root, err := os.OpenRoot(live) // a link out of live is an error
+	if err != nil {
+		return fmt.Errorf("opening the clone: %w", err)
+	}
+	defer root.Close()
+	in, err := root.Open(filepath.Join(".git", "index"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("reading the clone's index: %w", err)
+	}
+	defer in.Close()
+	out, err := os.Create(filepath.Join(gitDir, "index"))
+	if err != nil {
+		return fmt.Errorf("writing the index: %w", err)
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		out.Close()
+		return fmt.Errorf("copying the index: %w", err)
+	}
+	return out.Close()
 }
 
 // Head returns the full hash of HEAD in dir.

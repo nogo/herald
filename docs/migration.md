@@ -34,6 +34,10 @@ When Docker is no longer needed, uninstall it and run the installer again: the u
 
 **Everything that can be checked is checked before the app changes.** Images are pulled and built first. A deploy that stops there is `blocked` and the old version runs on; only `failed` means that the app may be down. An app repo is built from a clean checkout of the commit, so a build can no longer use a file that somebody put into the clone on the server.
 
+**An app repo's compose file may do less.** The check now refuses every key it does not know, and these mounts: the repo itself (`.:/app`), because it contains `.git`; one that goes through a symbolic link; and one below another directory that a container can write to. Such a stack is `blocked` at its next deploy, and its running version stays. Mount a directory below the repo instead, or grant the access in the stack's `override:` in `config.yml`. If the running version mounts the whole repo, run `herald down <stack>` before you deploy the fixed one. [security.md](security.md#app-repos-moderate-trust) has the rules. Path stacks are not affected.
+
+**Each deploy of an app repo clones it anew** (one commit deep), where it used to fetch into the running clone.
+
 **`native.allow` and `allow_private` take no address with a zone** (`fe80::1%eth0`), and a Quadlet `Secret=` line names one secret, without spaces or quotes.
 
 **A deploy looks at the app again** 10 seconds after the start, and fails if it does not run. Every deploy takes that much longer.

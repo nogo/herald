@@ -53,13 +53,15 @@ The server repo (`config.yml`, compose files, Quadlet files, deploy scripts) has
 
 App repos contain Dockerfiles and application code. Herald clones and builds them. Mitigations:
 
-- **Git hooks are disabled** (`core.hooksPath=/dev/null`) on all clone/fetch operations, preventing code execution during git operations
-- **Host access is refused.** Before `compose up`, herald renders the app's compose file with `docker compose config` and refuses the deploy if it reaches the host or another stack: `privileged`, `cap_add`, `devices`, `use_api_socket`, any `security_opt` but `no-new-privileges`, host or foreign `network_mode`/`pid`/`ipc`/`uts`/`userns_mode`/`cgroup`, `volumes_from` another project's container, a published port not bound to `127.0.0.1` or `::1` (it would bypass Caddy), a privileged `post_start`/`pre_stop` hook, a build with host network, `ssh`, `entitlements` or `privileged`, an external or foreign-named volume or network, or a bind mount, `env_file`, build context, dockerfile, volume device, secret or config file outside the repo (symlinks resolved). This covers every deploy of a repo stack. Path stacks live in the server repo and are not checked.
+- **Git hooks are disabled** (`core.hooksPath=/dev/null`) on all git operations. Each deploy clones the app repo anew, and git never uses the configuration of the clone that the app runs from: a container that could write to it could name programs there that git starts
+- **Host access is refused.** Before `compose up`, herald renders the app's compose file with `docker compose config` and refuses the deploy if it reaches the host or another stack: `privileged`, `cap_add`, `devices`, `use_api_socket`, any `security_opt` but `no-new-privileges`, host or foreign `network_mode`/`pid`/`ipc`/`uts`/`userns_mode`/`cgroup`, `volumes_from` another project's container, a published port not bound to `127.0.0.1` or `::1` (it would bypass Caddy), a privileged `post_start`/`pre_stop` hook, a build with host network, `ssh`, `entitlements` or `privileged`, an external or foreign-named volume or network, or a bind mount, `env_file`, build context, dockerfile, volume device, secret or config file outside the repo (symlinks resolved). A key that the check does not know is refused too, `provider`, `device_cgroup_rules`, `gpus` and `runtime` among them. This covers every deploy of a repo stack. Path stacks live in the server repo and are not checked.
+- **Mounts stay where they were checked.** A mount that contains `.git`, goes through a symbolic link, or is below a directory that a container can write to is refused: the container could replace it with a link to the host. The check runs in the new clone, and again in the app's own directory right before `compose up`.
+- **Compose reads only the repo.** `include` and `extends` may name only files of the repo, without variables, and so may an include's `env_file`. This is checked before compose reads anything.
 - **Host access is granted only in the server repo**, through the stack's `override` in `config.yml`. The check runs on the app's file alone, so the override is not refused.
 
 A compromised app repo can run arbitrary code **inside its container** but cannot reach the host through its compose file (assuming no Docker vulnerabilities).
 
-**Not covered:** the check lists what it refuses, so a compose key it does not know passes. An app's compose file can also set Caddy labels that claim another domain. Treat push access to an app repo as access to the server's domains.
+**Not covered:** the check does not look at the drivers of networks and volumes. An app's compose file can also set Caddy labels that claim another domain. Treat push access to an app repo as access to the server's domains.
 
 ### Stacks
 
