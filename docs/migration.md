@@ -44,6 +44,8 @@ When Docker is no longer needed, uninstall it and run the installer again: the u
 
 **Deploy each Quadlet stack once after the upgrade.** Its containers then wait at boot for their egress firewall, and do not start without it. A stack that you have not deployed since can start before the firewall is back.
 
+**`uninstall.sh --purge` stops Quadlet and native stacks.** It used to leave them running without their firewall.
+
 **A deploy looks at the app again** 10 seconds after the start, and fails if it does not run. Every deploy takes that much longer.
 
 **One invalid entry blocks its own stack,** and no longer the whole `config.yml`. The `pre-receive` hook of a bare server repo lets such a push land.

@@ -11,7 +11,8 @@ set -eu
 # /etc/herald and deployed stacks under /opt/deploy are PRESERVED.
 # --purge: also removes the herald user, /etc/herald, /opt/deploy and
 # /var/lib/herald (the helper's store, incl. the age key), /etc/containers/systemd/herald
-# (the Quadlet stacks' units) and /var/lib/herald-stacks (5.0's stack user homes). The stack
+# (the Quadlet stacks' units) and /var/lib/herald-stacks (5.0's stack user homes). Quadlet and
+# native stacks are stopped first. The stack
 # users (herald-<stack>), Podman's volumes and secrets stay; remove them with userdel and podman.
 
 INSTALL_DIR="/usr/local/bin"
@@ -20,6 +21,7 @@ DEPLOY_DIR="/opt/deploy"
 USER="herald"
 UNIT_PATH="/etc/systemd/system/herald.service"
 HELPER_DIR="/var/lib/herald"
+QUADLET_DIR="/etc/containers/systemd/herald"
 
 info() { printf '  \033[36m%s\033[0m\n' "$*"; }
 ok()   { printf '  \033[32m✓\033[0m %s\n' "$*"; }
@@ -51,7 +53,8 @@ if [ "$PURGE" = true ] && [ "$ASSUME_YES" != true ]; then
     printf '      %s\n' "$INSTALL_DIR/herald    (binary)"
     printf '      %s\n' "$DATA_DIR              (age key + secrets — UNRECOVERABLE, config, webhook state)"
     printf '      %s\n' "$HELPER_DIR         (helper's age key + secrets — UNRECOVERABLE)"
-    printf '      %s\n' "/etc/containers/systemd/herald (Quadlet stacks' units)"
+    printf '      %s\n' "$QUADLET_DIR (Quadlet stacks' units; the stacks stop)"
+    printf '      %s\n' "/etc/systemd/system/herald-<stack>.service (native stacks; they stop)"
     printf '      %s\n' "$DEPLOY_DIR            (all deployed stack directories)"
     id "$USER" >/dev/null 2>&1 && printf '      %s\n' "system user '$USER'"
     printf '\n'
@@ -66,6 +69,27 @@ if [ "$PURGE" = true ] && [ "$ASSUME_YES" != true ]; then
         y|Y|yes|YES) ;;
         *) die "Aborted. Nothing was removed." ;;
     esac
+fi
+
+# --- stop the stacks that run without Docker (only with --purge) ---
+
+# Before anything else: a Quadlet stack must not outlive its egress firewall, and a
+# native one needs the herald binary to start.
+if [ "$PURGE" = true ] && command -v systemctl >/dev/null 2>&1; then
+    for f in "$QUADLET_DIR"/*/*.container; do
+        [ -e "$f" ] || continue
+        service="$(basename "$f" .container).service"
+        systemctl stop "$service" || die "Could not stop $service. Nothing was removed."
+        ok "Stopped $service"
+    done
+    for f in /etc/systemd/system/herald-*.service; do
+        [ -e "$f" ] || continue
+        head -n 1 "$f" | grep -q '^# Written by the herald helper for native stack ' || continue
+        service="$(basename "$f")"
+        systemctl disable --now "$service" || die "Could not stop $service. Its data is untouched."
+        rm -f "$f"
+        ok "Stopped and removed $service"
+    done
 fi
 
 # --- stop and remove the service ---
@@ -96,7 +120,7 @@ fi
 # --- purge data + user (only with --purge) ---
 
 if [ "$PURGE" = true ]; then
-    rm -rf "$DATA_DIR" "$DEPLOY_DIR" "$HELPER_DIR" /var/lib/herald-stacks /usr/local/lib/herald /etc/containers/systemd/herald
+    rm -rf "$DATA_DIR" "$DEPLOY_DIR" "$HELPER_DIR" /var/lib/herald-stacks /usr/local/lib/herald "$QUADLET_DIR"
     ok "Removed $DATA_DIR, $HELPER_DIR, /usr/local/lib/herald and $DEPLOY_DIR"
     if command -v nft >/dev/null 2>&1; then
         nft delete table inet herald_egress 2>/dev/null || true
@@ -119,6 +143,9 @@ if [ "$PURGE" = true ]; then
     fi
 else
     info "Preserved: $DATA_DIR (age key, secrets, config) and $DEPLOY_DIR (stacks)"
+    if [ -d "$QUADLET_DIR" ]; then
+        info "Quadlet stacks run on. After a reboot they do not start: nothing restores their egress firewall."
+    fi
     info "To remove everything: curl -fsSL https://raw.githubusercontent.com/nogo/herald/main/scripts/uninstall.sh | sudo sh -s -- --purge"
 fi
 
