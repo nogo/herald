@@ -26,6 +26,9 @@ func Client(path string, timeout time.Duration) *http.Client {
 		Timeout: timeout,
 		Transport: &http.Transport{
 			Proxy: nil,
+			// Callers dial a client per call or keep one for months. An idle
+			// connection of a dropped client would stay open for ever.
+			DisableKeepAlives: true,
 			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 				var d net.Dialer
 				return d.DialContext(ctx, "unix", path)

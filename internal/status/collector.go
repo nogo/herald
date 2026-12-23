@@ -305,11 +305,14 @@ func StackState(ctx context.Context, stack config.Stack, inst deployer.Instance,
 	return up, total, state, nil
 }
 
+// helperSocket is where the helper listens. Tests replace it.
+var helperSocket = helper.DefaultSocket
+
 // quadletStates maps a Quadlet stack's services to their ActiveState. The
 // stack runs in another user's manager, which only the helper may query.
 // Tests replace it.
 var quadletStates = func(ctx context.Context, stack string) (map[string]string, error) {
-	c, err := helper.Dial(helper.DefaultSocket)
+	c, err := helper.Dial(helperSocket)
 	if err != nil {
 		return nil, err
 	}

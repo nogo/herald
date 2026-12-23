@@ -4,8 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -418,5 +422,48 @@ func TestStackState_Quadlet(t *testing.T) {
 	up, total, state, err := StackState(context.Background(), stack, deployer.Instance{Project: "herald-mail"}, "mail")
 	if err != nil || up != 1 || total != 2 || state != "degraded" {
 		t.Errorf("StackState = %d/%d %q, %v; want 1/2 degraded", up, total, state, err)
+	}
+}
+
+// The daemon checks every stack each minute for months, so a check must not
+// leave its connection behind.
+func TestQuadletState_LeavesNoConnection(t *testing.T) {
+	socket := filepath.Join(t.TempDir(), "helper.sock")
+	l, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var open atomic.Int64
+	srv := &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Write([]byte(`{"services":{"mail.service":"active"}}`))
+		}),
+		ConnState: func(_ net.Conn, s http.ConnState) {
+			switch s {
+			case http.StateNew:
+				open.Add(1)
+			case http.StateClosed:
+				open.Add(-1)
+			}
+		},
+	}
+	go srv.Serve(l)
+	t.Cleanup(func() { srv.Close() })
+	saved := helperSocket
+	t.Cleanup(func() { helperSocket = saved })
+	helperSocket = socket
+
+	before := runtime.NumGoroutine()
+	for range 100 {
+		if _, err := quadletStates(t.Context(), "mail"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for open.Load() > 0 || runtime.NumGoroutine() > before {
+		if time.Now().After(deadline) {
+			t.Fatalf("100 checks left %d connections and %d goroutines", open.Load(), runtime.NumGoroutine()-before)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
