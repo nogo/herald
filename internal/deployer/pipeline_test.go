@@ -417,6 +417,41 @@ func TestDeployAsync_WaitingDeployTakesTheNewestRef(t *testing.T) {
 	}
 }
 
+// With auto_deploy off a sync may not deploy the stack, but the app push that it
+// joins may.
+func TestDeployAsync_SyncKeepsTheWaitingAppPush(t *testing.T) {
+	e := newPipelineEnv(t)
+	stack := repoStack()
+	stack.Secrets, stack.AutoDeploy = nil, false
+	d := e.deployer(map[string]config.Stack{"app": stack})
+	if err := deploy(d, "app"); err != nil {
+		t.Fatal(err)
+	}
+	ups := len(e.composeUpCalls(t))
+	gate := filepath.Join(t.TempDir(), "gate")
+	t.Setenv("HERALD_TEST_DOCKER_GATE", gate)
+	running := d.DeployAsync(Request{Stack: "app", Trigger: TriggerAppPush, Ref: "refs/tags/v1"})
+	for deadline := time.Now().Add(5 * time.Second); len(e.composeUpCalls(t)) == ups; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the first deploy never reached compose up")
+		}
+	}
+	push := d.DeployAsync(Request{Stack: "app", Trigger: TriggerAppPush, Ref: "refs/tags/v2", Commit: "abc"})
+	sync := d.DeployAsync(Request{Stack: "app", Trigger: TriggerServerPush, Commit: "def"})
+	if err := os.WriteFile(gate, nil, 0644); err != nil {
+		t.Fatal(err)
+	}
+	for name, wait := range map[string]func(context.Context) Result{"running": running, "app push": push, "sync": sync} {
+		if res := wait(t.Context()); res.Outcome != Deployed {
+			t.Errorf("%s = %+v, want deployed", name, res)
+		}
+	}
+	rec := record(t, filepath.Join(e.servicesDir, "app"))
+	if !strings.HasPrefix(rec.Deployed.Version, "refs/tags/v2@") || rec.Attempt.Trigger != TriggerAppPush || rec.Attempt.Commit != "abc" {
+		t.Errorf("record = %+v, %+v; want the app push of v2", rec.Deployed, rec.Attempt)
+	}
+}
+
 // Whoever waits for a deploy is far from the log: the error must say where it
 // stopped and why.
 func TestDeployAsync_FailureNamesStepAndCause(t *testing.T) {

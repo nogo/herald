@@ -98,7 +98,7 @@ The quick checks all run before Herald reports, so one push shows every reason a
 
 Only a real start shows a crash, a port in use or a broken migration. Everything else belongs in the check.
 
-A stack has at most one deploy at a time, whoever started it. In the daemon, the newest request waits and replaces an older one that waits. A command waits for the daemon and the other way round: they share a lock file in the stack's directory.
+A stack has at most one deploy at a time, whoever started it. In the daemon, the newest request waits and replaces an older one that waits. A sync does not replace an app push: it waits for that deploy, which uses the new entry too. A command waits for the daemon and the other way round: they share a lock file in the stack's directory.
 
 A stack with a `tag_pattern` stays on its tag. When a server push or a person deploys it, it gets the last tag that a push asked for, not the head of its branch.
 

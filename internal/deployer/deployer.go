@@ -88,12 +88,12 @@ func (d *Deployer) DeployAsync(req Request) (wait func(context.Context) Result) 
 	defer q.mu.Unlock()
 	if q.waiting != nil {
 		d.Logger.Info("deploy already waiting, joining it", "stack", req.Stack)
-		if req.Ref == "" {
-			// A server push names no version; it must not drop the one an app
-			// push is waiting to deploy.
-			req.Ref = q.waiting.req.Ref
+		// Only an app push names a version, and it may deploy whatever auto_deploy
+		// says. A sync must not take that away: the waiting deploy reads the new
+		// entry anyway when it starts.
+		if q.waiting.req.Trigger != TriggerAppPush || req.Trigger == TriggerAppPush {
+			q.waiting.req = req
 		}
-		q.waiting.req = req
 		return q.waiting.wait
 	}
 	a := &asyncDeploy{req: req, done: make(chan struct{})}
