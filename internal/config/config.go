@@ -594,10 +594,8 @@ func validateQuadletStack(name string, stack Stack) error {
 		}
 	}
 	for _, a := range stack.AllowPrivate {
-		if _, err := netip.ParsePrefix(a); err != nil {
-			if _, err := netip.ParseAddr(a); err != nil {
-				return fmt.Errorf("stack %q: allow_private %q is not an IP address or CIDR range", name, a)
-			}
+		if !IsAddrOrRange(a) {
+			return fmt.Errorf("stack %q: allow_private %q is not an IP address or CIDR range", name, a)
 		}
 	}
 	// The stack runs as its own user, herald-<name>; useradd caps names at 32.

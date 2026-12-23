@@ -9,7 +9,6 @@ import (
 	"io"
 	"maps"
 	"net/http"
-	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -154,10 +153,8 @@ func checkNative(in NativeApply) error {
 		}
 	}
 	for _, a := range in.Allow {
-		if _, err := netip.ParsePrefix(a); err != nil {
-			if _, err := netip.ParseAddr(a); err != nil {
-				return refuse("allow %q is not an IP address or CIDR range", a)
-			}
+		if !config.IsAddrOrRange(a) {
+			return refuse("allow %q is not an IP address or CIDR range", a)
 		}
 	}
 	for _, i := range in.Interfaces {

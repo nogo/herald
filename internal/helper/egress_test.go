@@ -104,3 +104,28 @@ func TestApplyQuadlet_RefusesBadAllowPrivate(t *testing.T) {
 		t.Error("units installed despite the refusal")
 	}
 }
+
+// nft would run what follows the line break, and an include prints a root file in
+// its error.
+func TestCheckAllowPrivate_RefusesAZone(t *testing.T) {
+	for _, a := range []string{"fe80::1%eth0", "fe80::1%x } accept\n } }\ninclude \"/var/lib/herald/age.key\"\n#"} {
+		if err := checkAllowPrivate([]string{a}); !errors.Is(err, errRefused) {
+			t.Errorf("%q: err = %v, want refused", a, err)
+		}
+	}
+	if err := checkAllowPrivate([]string{"fe80::1", "fd00::/8", "10.0.0.5", "10.1.0.0/16"}); err != nil {
+		t.Error(err)
+	}
+}
+
+// An older helper recorded them, and the file is applied at each boot.
+func TestLoadEgress_DropsAZone(t *testing.T) {
+	rt := &Runtime{EgressFile: filepath.Join(t.TempDir(), "egress.json")}
+	if err := os.WriteFile(rt.EgressFile, []byte(`{"mail":{"interfaces":["hz1"],"allow":["fe80::1%x\nflush ruleset","10.0.0.5"]}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	rules, err := rt.loadEgress()
+	if err != nil || len(rules["mail"].Allow) != 1 || rules["mail"].Allow[0] != "10.0.0.5" {
+		t.Errorf("rules = %+v, %v; want only 10.0.0.5", rules, err)
+	}
+}

@@ -146,6 +146,8 @@ func TestApplyNative_Refusals(t *testing.T) {
 		"newline in env":      {Stack: "anvil", Binary: sum, Env: map[string]string{"A": "x\ny"}},
 		"bad env name":        {Stack: "anvil", Binary: sum, Env: map[string]string{"A=B": "x"}},
 		"hostname allow":      {Stack: "anvil", Binary: sum, Allow: []string{"any"}},
+		"unit line in a zone": {Stack: "anvil", Binary: sum, Allow: []string{"fe80::1%x\nExecStartPre=+/bin/sh"}},
+		"address with a zone": {Stack: "anvil", Binary: sum, Allow: []string{"fe80::1%eth0"}},
 		"bad interface":       {Stack: "anvil", Binary: sum, Interfaces: []string{"lo wt0"}},
 		"another stack's key": {Stack: "anvil", Binary: sum, Secrets: []config.SecretRef{{Key: "budget/x", Type: "env", Target: "X"}}},
 		"daemon key":          {Stack: "anvil", Binary: sum, Secrets: []config.SecretRef{{Key: "herald/github_token", Type: "env", Target: "X"}}},

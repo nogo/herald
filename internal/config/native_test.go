@@ -3,6 +3,8 @@ package config_test
 import (
 	"strings"
 	"testing"
+
+	"github.com/nogo/herald/internal/config"
 )
 
 func TestLoad_NativeStack(t *testing.T) {
@@ -124,5 +126,16 @@ stacks:
 				t.Fatalf("err = %v, want %q", err, tt.wantErr)
 			}
 		})
+	}
+}
+
+func TestIsAddrOrRange(t *testing.T) {
+	for s, want := range map[string]bool{
+		"10.0.0.5": true, "10.0.0.0/8": true, "fe80::1": true, "fd00::/8": true,
+		"fe80::1%eth0": false, "fe80::1%x\nExecStartPre=+/bin/sh": false, "fe80::%x/64": false, "any": false, "": false,
+	} {
+		if got := config.IsAddrOrRange(s); got != want {
+			t.Errorf("IsAddrOrRange(%q) = %v, want %v", s, got, want)
+		}
 	}
 }

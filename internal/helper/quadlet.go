@@ -347,6 +347,10 @@ func checkContainer(stack string, f *quadletFile, units map[string]string) ([]st
 // checkSecretMount keeps Secret= to the stack's own Podman secrets: the
 // helper stores them as <stack>.<target> in root's shared store.
 func checkSecretMount(stack, v string) error {
+	// Quadlet splits the line into words, and each word is a secret of its own.
+	if strings.ContainsAny(v, " \t\"'\\") {
+		return fmt.Errorf("secret %s: one Secret= line names one secret, without spaces, quotes or backslashes", v)
+	}
 	name, opts, _ := strings.Cut(v, ",")
 	if !strings.HasPrefix(name, stack+".") {
 		return fmt.Errorf("secret %s: name it %s.<target>, the stack's own secret", name, stack)
@@ -382,7 +386,7 @@ func checkPublish(v string) error {
 		host, rest = parts[0], parts[1]
 	}
 	addr, err := netip.ParseAddr(host)
-	if err != nil {
+	if err != nil || addr.Zone() != "" { // a zone can hold any text
 		return fmt.Errorf("give host address, host port and container port, e.g. 127.0.0.1:8080:80")
 	}
 	if !addr.IsLoopback() && !addr.IsPrivate() {

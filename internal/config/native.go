@@ -100,10 +100,8 @@ func validateNativeStack(name string, stack Stack) error {
 		}
 	}
 	for _, a := range n.Allow {
-		if _, err := netip.ParsePrefix(a); err != nil {
-			if _, err := netip.ParseAddr(a); err != nil {
-				return fmt.Errorf("stack %q: native.allow %q is not an IP address or CIDR range", name, a)
-			}
+		if !IsAddrOrRange(a) {
+			return fmt.Errorf("stack %q: native.allow %q is not an IP address or CIDR range", name, a)
 		}
 	}
 	for _, i := range n.Interfaces {
@@ -156,4 +154,16 @@ func validateNativeStack(name string, stack Stack) error {
 		}
 	}
 	return nil
+}
+
+// IsAddrOrRange reports whether s is a plain IP address or CIDR range. An address
+// with a zone (fe80::1%eth0) is not one: netip takes any text as the zone, line
+// breaks included, and the helper writes these values into root's unit files and
+// firewall rules.
+func IsAddrOrRange(s string) bool {
+	if _, err := netip.ParsePrefix(s); err == nil {
+		return true
+	}
+	a, err := netip.ParseAddr(s)
+	return err == nil && a.Zone() == ""
 }

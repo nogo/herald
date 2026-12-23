@@ -15,6 +15,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/nogo/herald/internal/config"
 )
 
 // A Quadlet stack's containers reach the network only through the bridges
@@ -44,10 +46,8 @@ type egressRule struct {
 
 func checkAllowPrivate(allow []string) error {
 	for _, a := range allow {
-		if _, err := netip.ParsePrefix(a); err != nil {
-			if _, err := netip.ParseAddr(a); err != nil {
-				return refuse("allow_private %q is not an IP address or CIDR range", a)
-			}
+		if !config.IsAddrOrRange(a) {
+			return refuse("allow_private %q is not an IP address or CIDR range", a)
 		}
 	}
 	return nil
@@ -81,6 +81,12 @@ func (rt *Runtime) loadEgress() (map[string]egressRule, error) {
 	}
 	if err := json.Unmarshal(data, &rules); err != nil {
 		return nil, fmt.Errorf("decoding %s: %w", rt.EgressFile, err)
+	}
+	// Helpers before 6.0 recorded addresses with a zone unchecked. Dropping such
+	// an exception only closes the firewall further.
+	for stack, r := range rules {
+		r.Allow = slices.DeleteFunc(r.Allow, func(a string) bool { return !config.IsAddrOrRange(a) })
+		rules[stack] = r
 	}
 	return rules, nil
 }

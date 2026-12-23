@@ -34,6 +34,8 @@ When Docker is no longer needed, uninstall it and run the installer again: the u
 
 **Everything that can be checked is checked before the app changes.** Images are pulled and built first. A deploy that stops there is `blocked` and the old version runs on; only `failed` means that the app may be down. An app repo is built from a clean checkout of the commit, so a build can no longer use a file that somebody put into the clone on the server.
 
+**`native.allow` and `allow_private` take no address with a zone** (`fe80::1%eth0`), and a Quadlet `Secret=` line names one secret, without spaces or quotes.
+
 **A deploy looks at the app again** 10 seconds after the start, and fails if it does not run. Every deploy takes that much longer.
 
 **One invalid entry blocks its own stack,** and no longer the whole `config.yml`. The `pre-receive` hook of a bare server repo lets such a push land.
