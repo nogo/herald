@@ -40,6 +40,8 @@ When Docker is no longer needed, uninstall it and run the installer again: the u
 
 **`native.allow` and `allow_private` take no address with a zone** (`fe80::1%eth0`), and a Quadlet `Secret=` line names one secret, without spaces or quotes.
 
+**`sudo herald deploy`, `down` and `status` work as the herald user,** and are root only towards the helper. An `update:` script that relied on root under `sudo` no longer has it.
+
 **A deploy looks at the app again** 10 seconds after the start, and fails if it does not run. Every deploy takes that much longer.
 
 **One invalid entry blocks its own stack,** and no longer the whole `config.yml`. The `pre-receive` hook of a bare server repo lets such a push land.

@@ -251,7 +251,6 @@ func (r *deployment) clearNext() error {
 	if err := os.Mkdir(next, 0700); err != nil {
 		return fmt.Errorf("creating %s: %w", next, err)
 	}
-	r.inst.giveToOwner(next)
 	return nil
 }
 

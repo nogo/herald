@@ -19,6 +19,10 @@ import (
 // the call and the caller may not make it.
 var ErrRefused = errors.New("refused")
 
+// Connect runs every dial. The server sees who connects, so a command that root
+// started and that works as another user becomes root here for the dial alone.
+var Connect = func(dial func() (net.Conn, error)) (net.Conn, error) { return dial() }
+
 // Client returns an HTTP client that sends every request to the Unix socket
 // at path, whatever the URL's host. Proxies never apply.
 func Client(path string, timeout time.Duration) *http.Client {
@@ -31,7 +35,7 @@ func Client(path string, timeout time.Duration) *http.Client {
 			DisableKeepAlives: true,
 			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 				var d net.Dialer
-				return d.DialContext(ctx, "unix", path)
+				return Connect(func() (net.Conn, error) { return d.DialContext(ctx, "unix", path) })
 			},
 		},
 	}

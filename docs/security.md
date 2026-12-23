@@ -33,6 +33,10 @@ It identifies each caller by the kernel (`SO_PEERCRED`): root, the herald user, 
 
 The helper builds every unit itself; the daemon supplies values only. For native stacks those are checked fields. For Quadlet stacks they are unit file contents, which rootful Podman would run as root: the helper parses each, refuses every key outside a fixed list, checks the values that reach the host or another stack (networks, volumes, host paths, published ports, secrets, dependencies, unit names), and installs its own rendering with the confining keys added. It takes unit contents and binaries in the request, never a path to read, and writes only into root-owned directories, so no stack user and no daemon can point it at another file. Secret keys of a Quadlet or native stack must start with `<stack>/`: a deploy can never hand one stack another's secrets.
 
+### Commands that root runs
+
+`sudo herald deploy`, `down` and `status` work as the herald user, because they read and write directories that this user owns: a link or a git setting that a compromised daemon left there must not act as root. The process keeps root only for the moment it connects to the helper, which is how a pinned stack accepts the deploy. Programs that it starts do not get it.
+
 ### The herald daemon (high trust)
 
 Runs `herald serve` as the `herald` user, hardened by systemd (`NoNewPrivileges`, `ProtectSystem=strict`, `PrivateTmp`, …).

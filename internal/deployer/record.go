@@ -116,7 +116,6 @@ func (i Instance) save(rec *Record) error {
 	if err := os.WriteFile(tmp, data, 0600); err != nil {
 		return fmt.Errorf("writing the stack's record: %w", err)
 	}
-	i.giveToOwner(tmp)
 	if err := os.Rename(tmp, path); err != nil {
 		return fmt.Errorf("writing the stack's record: %w", err)
 	}
@@ -172,22 +171,6 @@ func (r *Record) end(outcome Outcome, message string) {
 	a.Outcome, a.Message, a.Ended = outcome, message, time.Now().UTC()
 }
 
-// giveToOwner hands a file that root wrote to whoever owns the services dir, or
-// the daemon could not replace it after a `sudo herald deploy`. Best-effort: an
-// owner that stays wrong shows as an error of the next deploy.
-func (i Instance) giveToOwner(path string) {
-	if os.Geteuid() != 0 {
-		return
-	}
-	info, err := os.Stat(filepath.Dir(i.Dir))
-	if err != nil {
-		return
-	}
-	if st, ok := info.Sys().(*syscall.Stat_t); ok {
-		_ = os.Lchown(path, int(st.Uid), int(st.Gid))
-	}
-}
-
 // createDir makes the deploy dir.
 func (i Instance) createDir() error {
 	if _, err := os.Stat(i.Dir); err == nil {
@@ -196,7 +179,6 @@ func (i Instance) createDir() error {
 	if err := os.MkdirAll(i.Dir, 0755); err != nil {
 		return fmt.Errorf("creating deploy dir: %w", err)
 	}
-	i.giveToOwner(i.Dir)
 	return nil
 }
 
@@ -209,7 +191,6 @@ func (i Instance) tryLock() (unlock func(), ok bool, err error) {
 	if err != nil {
 		return nil, false, fmt.Errorf("locking the stack: %w", err)
 	}
-	i.giveToOwner(path)
 	err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
 	if err == nil {
 		return func() { f.Close() }, true, nil

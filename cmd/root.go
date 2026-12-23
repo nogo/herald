@@ -68,6 +68,11 @@ var rootCmd = &cobra.Command{
 	// pointer to --help instead (see usageHint).
 	SilenceUsage: true,
 	PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
+		if cmd.HasParent() && !cmd.Parent().HasParent() && ownerCommands[cmd.Name()] {
+			if err := actAsOwner(); err != nil {
+				return err
+			}
+		}
 		if shouldSkipConfig(cmd) {
 			return nil
 		}
