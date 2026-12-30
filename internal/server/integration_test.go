@@ -153,7 +153,7 @@ esac
 	put(t, filepath.Join(infra, "stacks/web/compose.yml"), "services:\n  app:\n    image: '@IMAGE@'\n")
 	approved := commit(infra, "agent proposal")
 	receipt := push(true)
-	if !strings.Contains(receipt, "pending https://review.example.com/#") {
+	if !strings.Contains(receipt, "infrastructure "+short(approved)+" waits for approval") || !strings.Contains(receipt, "→ https://review.example.com/#") {
 		t.Fatal(receipt)
 	}
 	if err := s.locked(t.Context(), "deploy", "web"); err == nil {
@@ -183,7 +183,7 @@ esac
 		t.Fatal(err)
 	}
 	receipt = out.String()
-	for _, want := range []string{"web deployed " + first, "job deployed", "cache deployed"} {
+	for _, want := range []string{"  web     deployed " + short(first), "  job     deployed", "  cache   deployed"} {
 		if !strings.Contains(receipt, want) {
 			t.Fatalf("missing %q in %s", want, receipt)
 		}

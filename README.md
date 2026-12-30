@@ -51,7 +51,7 @@ Build with `mise run build` on Linux, or verify a Linux release. Copy the binary
 sudo ./herald install lab review.example.com agent.pub
 ```
 
-Open https://review.example.com/ within ten minutes and create your passkey with the code. If the code expired, run `sudo -u hreview herald enroll` for a new one.
+Open https://review.example.com/ within ten minutes and create your passkey with the code. If the code expired, run `sudo herald enroll` for a new one.
 
 Two options grant more access:
 
@@ -72,7 +72,7 @@ git push lab main
 The push prints a link. Sign in, read the diff and confirm with your passkey or in a local operator session. Then check the result on the server:
 
 ```sh
-sudo -u herald herald status
+sudo herald
 ```
 
 ## Read next

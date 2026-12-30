@@ -28,7 +28,7 @@ func (s server) report(ctx context.Context, repo, name, sha, state string) {
 		return
 	}
 	if err := s.post(ctx, strings.TrimSpace(string(token)), repo, name, sha, state); err != nil {
-		fmt.Fprintln(s.out, name, "could not post GitHub status", state)
+		s.say(name, "could not post the GitHub status "+state)
 	}
 }
 

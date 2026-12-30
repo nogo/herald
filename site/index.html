@@ -132,8 +132,9 @@
           <h3>1. Propose</h3>
           <p class="who">agent, on any machine</p>
           <pre><span class="prompt">$</span> git push lab main
-remote: lab pending
-https://review.example.com/#2OYLBG…</pre>
+remote: lab  infrastructure 8407ac0
+remote:      waits for approval, 24 h left
+remote:      <span class="hl">→</span> https://review.example.com/…</pre>
           <p class="limit">The key reaches one repository. It opens no shell, reads no secret and approves nothing.</p>
         </li>
         <li class="pane">
@@ -148,10 +149,11 @@ https://review.example.com/#2OYLBG…</pre>
         <li class="pane">
           <h3>3. Deploy</h3>
           <p class="who">herald, on your server</p>
-          <pre><span class="prompt">$</span> herald status
-approved 8407ac02…
-cache quadlet <span class="hl">deployed</span>
-web compose <span class="hl">awaiting approval</span></pre>
+          <pre><span class="prompt">$</span> sudo herald
+lab · <span class="hl">1 needs you</span>
+<span class="hl">web</span>    release 9e01b7c waits for approval
+       <span class="hl">→</span> https://review.example.com/…
+cache  deployed 8407ac0 just now</pre>
           <p class="limit">The worker checks your decision against its own journal. Then it starts the app and confirms that it still runs.</p>
         </li>
       </ol>

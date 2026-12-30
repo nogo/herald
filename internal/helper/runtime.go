@@ -605,6 +605,11 @@ func run(ctx context.Context, name string, args ...string) error {
 // systemd to schedule or perform its restart.
 const SettleTime = 5 * time.Second
 
+// OutputHint starts the last part of an error about a stack that does not run.
+// The command that shows the app's output follows it. The worker never gets
+// that output, because it may hold secrets.
+const OutputHint = "the app's output is on the server: "
+
 // start restarts the services and looks again once they had time to crash.
 // systemctl reports success as soon as the process exists, also for a binary
 // of the wrong architecture and for an app that exits on a missing setting.
@@ -620,7 +625,7 @@ func (rt *Runtime) start(ctx context.Context, services ...string) error {
 		}
 		state := strings.Fields(string(out))
 		if !slices.Contains(state, "ActiveState=active") || !slices.Contains(state, "NRestarts=0") {
-			return fmt.Errorf("%s stopped after its start; the app's output is on the server: sudo journalctl -u %s", svc, svc)
+			return fmt.Errorf("%s stopped after its start; "+OutputHint+"sudo journalctl -u %s", svc, svc)
 		}
 	}
 	return nil
@@ -641,7 +646,7 @@ func restartServices(ctx context.Context, services ...string) error {
 	if cause := podmanErrors(ctx, since, services); cause != "" {
 		return fmt.Errorf("%w\n%s", err, cause)
 	}
-	return fmt.Errorf("%w\nthe app's output is on the server: sudo journalctl -u %s", err, strings.Join(services, " -u "))
+	return fmt.Errorf("%w\n"+OutputHint+"sudo journalctl -u %s", err, strings.Join(services, " -u "))
 }
 
 // podmanErrors returns the last error Podman itself logged for each service since

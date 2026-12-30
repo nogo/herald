@@ -34,6 +34,12 @@ you -----> caddy --> approvals --> decision
 - Caddy routes come from successful deploys, not from the manifest. The routes file is never empty, because Caddy 2.6 refuses an empty import.
 - The helper identifies callers by their kernel user ID. It parses each Quadlet unit and installs its own version of it.
 
+## Operator commands
+
+Each account owns its own files, so a command has to run as the right one. When root calls Herald, it starts itself again as `herald` or `hreview`. The `herald` process gets a pipe and a session of its own, never root's terminal. A compromised worker could otherwise read what root types, or type into root's shell. Keep this for every new command.
+
+`status` reads the journal and the worker lock. It does not ask the runtimes.
+
 ## Packages
 
 | Package | Owns |
@@ -51,6 +57,6 @@ you -----> caddy --> approvals --> decision
 
 ## Local approval
 
-The installer omits the HTTP sockets and Caddy integration. The operator runs `herald approve SHA` as root. Git resolves the prefix as `herald`. The process switches to `hreview` to display the request and record the decision. Both modes use the same journal checks and worker.
+The installer omits the HTTP sockets and Caddy integration. The operator runs `sudo herald approve SHA`. Git resolves the prefix as `herald`. The process switches to `hreview` to display the request and record the decision. This one keeps the terminal, because it reads the answer there. Then it follows the journal as `herald` until the worker is done. Both modes use the same journal checks and worker.
 
 For host-managed Podman, the helper checks the root-owned unit and environment file, fetches the approved digest, updates the file and restarts the unit.

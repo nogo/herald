@@ -28,7 +28,7 @@ func usageHint(c *cobra.Command) {
 		check := c.Args
 		c.Args = func(cmd *cobra.Command, args []string) error {
 			if err := check(cmd, args); err != nil {
-				return fmt.Errorf("%w\nrun '%s --help' for usage", err, cmd.CommandPath())
+				return fmt.Errorf("%w, see %s --help", err, cmd.CommandPath())
 			}
 			return nil
 		}
@@ -38,11 +38,20 @@ func usageHint(c *cobra.Command) {
 	}
 }
 
-// Execute runs one independent Herald invocation.
+// usageTemplate matches the look of herald help.
+const usageTemplate = `{{if .HasAvailableSubCommands}}{{range .Commands}}{{if .IsAvailableCommand}}  {{rpad .Name .NamePadding}} {{.Short}}
+{{end}}{{end}}
+  {{.CommandPath}} COMMAND --help explains one command.
+{{else}}  {{.UseLine}}
+{{end}}{{if .HasAvailableLocalFlags}}
+{{.LocalFlags.FlagUsages | trimTrailingWhitespaces}}
+{{end}}`
+
+// Execute runs one independent Herald invocation. The caller prints the error.
 func Execute(ctx context.Context, args []string) error {
 	cli := application{}
-	root := &cobra.Command{Use: "herald", SilenceUsage: true}
-	root.AddGroup(&cobra.Group{ID: "secrets", Title: "Secrets:"})
+	root := &cobra.Command{Use: "herald", SilenceUsage: true, SilenceErrors: true}
+	root.SetUsageTemplate(usageTemplate)
 	cli.addSecret(root)
 	cli.addHelper(root)
 	cli.addExecCreds(root)

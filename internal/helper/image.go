@@ -88,7 +88,7 @@ func (rt *Runtime) image(ctx context.Context, in ImageApply, down bool) error {
 		return err
 	}
 	if err := rt.start(ctx, unit); err != nil {
-		return errors.New(unit + " failed, inspect the service journal on the host")
+		return errors.New(unit + " failed; " + OutputHint + "sudo journalctl -u " + unit)
 	}
 	if in.Image != current {
 		rt.pruneHostImages(ctx, repo, current)

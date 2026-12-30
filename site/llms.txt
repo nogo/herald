@@ -5,9 +5,9 @@ Herald deploys Podman Quadlet, native and Docker Compose stacks on one server. A
 ## If you are the agent
 
 - Edit server.json and stacks/NAME/{app.container,app,compose.yml,image}. Push main to herald@DOMAIN:/var/lib/herald-server/server.git.
-- Give the operator the link or herald approve SHA command that the push prints. You cannot approve. Never ask for the enrollment code or a passkey.
+- Give the operator the line after the arrow that the push prints: a link, or a sudo herald approve command. You cannot approve. Never ask for the enrollment code or a passkey.
 - Never commit a secret. Reference it in server.json and ask the operator to run: sudo herald secret set NAME/KEY
-- Report "pending" until `sudo -u herald herald status` shows a result. "deployed" means that the app still ran after 5 seconds. Check the public URL separately. If status shows "unfinished work" and no worker is active, run sync.
+- Report "pending" until `sudo -u herald herald status` shows a result for your commit. It prints the first 7 digits. The exit code is 1 when something failed or stopped halfway. "deployed" means that the app still ran after 5 seconds. Check the public URL separately. An arrow marks the next step. You may run the sync or deploy it names. The approve and review commands and every other sudo command belong to the operator.
 - Never bypass a hold, a pin or an approval.
 
 ## Facts
@@ -20,7 +20,7 @@ Herald deploys Podman Quadlet, native and Docker Compose stacks on one server. A
 - compose and quadlet stacks with repo need @IMAGE@. compose builds the Dockerfile. quadlet pulls ghcr.io/OWNER/REPO:COMMIT.
 - Bind apps to 127.0.0.1 on a port from 1024. domain and port publish the app over HTTPS.
 - quadlet and native apps reach the internet, but no private address. native apps also reach localhost and take no arguments.
-- Commands on the server, as sudo -u herald herald: status, sync, deploy NAME, down NAME.
+- Commands on the server, with sudo herald or as sudo -u herald herald: status, sync, deploy NAME, down NAME. deploy, down and sync wait for the result.
 - Run down NAME before you delete a stack from the repository.
 
 ## Setup

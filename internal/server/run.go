@@ -11,36 +11,27 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/nogo/herald/internal/approval"
 	"github.com/nogo/herald/internal/helper"
+	"golang.org/x/term"
 )
+
+const defaultDir = "/var/lib/herald-server"
 
 type server struct {
 	dir, id, inbox, origin, helperSocket, routes string
 	reviews                                      approval.Paths
 	out                                          io.Writer
 	settle                                       time.Duration // wait before checking that a started app still runs
+	patience                                     time.Duration // how long follow waits for an idle worker
+	terminal, color                              bool
+	width                                        int // aligns the names of several stacks
 }
-
-const usage = `Herald · one server, one approval inbox
-
-  herald install --help      Set up a fresh Linux server
-  herald upgrade             Update an existing Herald 6 installation
-  herald init                Create the bare server repository
-  herald approve SHA         Confirm a local infrastructure proposal
-  herald review [ID]         Review a pending request on a local-only host
-  herald enroll              Issue a one-time registration code
-  herald status              Show approvals and last deployment results
-  herald sync                Reconcile approved infrastructure
-  herald deploy STACK        Request a release or resume a stopped stack
-  herald down STACK          Stop and hold a stack
-  herald secret --help       Manage encrypted secrets
-  herald helper --help       Manage the privileged helper
-  herald version             Show build information`
 
 func setting(name, fallback string) string {
 	if v := os.Getenv(name); v != "" {
@@ -50,12 +41,8 @@ func setting(name, fallback string) string {
 }
 
 func Run(parent context.Context, args []string) error {
-	if len(args) == 0 || args[0] == "--help" || args[0] == "help" {
-		fmt.Println(usage)
-		return nil
-	}
 	s := server{
-		dir:          setting("HERALD_DIR", "/var/lib/herald-server"),
+		dir:          setting("HERALD_DIR", defaultDir),
 		id:           os.Getenv("HERALD_SERVER"),
 		origin:       os.Getenv("HERALD_ORIGIN"),
 		inbox:        setting("HERALD_INBOX", "/run/herald-inbox"),
@@ -64,39 +51,107 @@ func Run(parent context.Context, args []string) error {
 		reviews:      approval.Paths{State: setting("HERALD_REVIEW_STATE", "/var/lib/herald-review"), Inbox: setting("HERALD_PENDING", "/var/lib/herald-requests/pending.json"), Decisions: setting("HERALD_DECISIONS", "/var/lib/herald-decisions")},
 		out:          os.Stdout,
 		settle:       helper.SettleTime,
+		patience:     30 * time.Second,
 	}
-	// SSH hooks and systemd get explicit settings. Operator commands can
-	// also read the same root-owned settings without sourcing a shell file.
-	if s.dir == "/var/lib/herald-server" {
-		data, err := os.ReadFile("/etc/herald/server")
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
+	// See no-color.org and bixense.com/clicolors.
+	s.terminal = term.IsTerminal(int(os.Stdout.Fd())) || setting("CLICOLOR_FORCE", "0") != "0"
+	s.color = s.terminal && os.Getenv("NO_COLOR") == ""
+
+	// Answer questions about the commands first. They need no installed server.
+	name := ""
+	if len(args) > 0 {
+		name = args[0]
+	}
+	if name == "help" || name == "-h" || name == "--help" {
+		s.help()
+		return nil
+	}
+	v, ok := find(name)
+	if name != "" {
+		if !ok {
+			return fmt.Errorf("unknown command %q, herald help lists all commands", name)
 		}
-		for line := range strings.SplitSeq(string(data), "\n") {
-			key, value, _ := strings.Cut(line, "=")
-			switch key {
-			case "HERALD_SERVER":
-				s.id = value
-			case "HERALD_ORIGIN":
-				s.origin = value
-			case "HERALD_ROUTES":
-				s.routes = value
-			}
+		if slices.Contains(args[1:], "--help") || slices.Contains(args[1:], "-h") {
+			s.explain(v)
+			return nil
+		}
+		if !v.takes(len(args) - 1) {
+			return errors.New("usage: " + v.usage())
 		}
 	}
-	if len(args) <= 2 && (args[0] == "review" || args[0] == "approve") {
+	if err := s.readSettings(); err != nil {
+		return err
+	}
+	if name == "" {
+		return s.home(parent)
+	}
+	return s.run(parent, v, args)
+}
+
+// SSH hooks and systemd get explicit settings. Operator commands can also read
+// the same root-owned settings without sourcing a shell file.
+func (s *server) readSettings() error {
+	if s.dir != defaultDir {
+		return nil
+	}
+	data, err := os.ReadFile("/etc/herald/server")
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	for line := range strings.SplitSeq(string(data), "\n") {
+		key, value, _ := strings.Cut(line, "=")
+		switch key {
+		case "HERALD_SERVER":
+			s.id = value
+		case "HERALD_ORIGIN":
+			s.origin = value
+		case "HERALD_ROUTES":
+			s.routes = value
+		}
+	}
+	return nil
+}
+
+// home is herald without a command. Whoever may read the journal gets the
+// news, everyone else the list of commands.
+func (s server) home(ctx context.Context) error {
+	switch {
+	case s.id == "":
+	case s.dir != defaultDir || !needsRoot(worker):
+		return s.status(ctx, true)
+	case os.Geteuid() == 0:
+		return s.handOver(ctx, worker)
+	}
+	s.help()
+	return nil
+}
+
+func (s server) run(parent context.Context, v verb, args []string) error {
+	if s.id == "" && s.dir == defaultDir {
+		return errors.New("no Herald server on this machine, see herald install --help")
+	}
+	if v.account == reviewer && v.name != "enroll" {
 		return s.reviewLocal(parent, args)
 	}
-	if s.local() && (args[0] == "enroll" || args[0] == "approvals" || args[0] == "webhook") {
-		return errors.New("HTTP services are disabled on a local-only host")
+	if s.local() && (v.name == "enroll" || v.name == "approvals" || v.name == "webhook") {
+		return errors.New("this server takes approvals in the terminal and has no HTTP services")
 	}
-	if len(args) == 1 && args[0] == "webhook" {
+	if v.account != "" && s.dir == defaultDir && needsRoot(v.account) {
+		if os.Geteuid() != 0 {
+			return rootHint(args)
+		}
+		return s.handOver(parent, v.account, args...)
+	}
+	switch v.name {
+	case "webhook":
 		return s.webhook()
-	}
-	if len(args) == 1 && args[0] == "enroll" {
-		return s.reviews.Enrollment(s.out)
-	}
-	if len(args) == 1 && args[0] == "approvals" {
+	case "enroll":
+		if err := s.reviews.Enrollment(s.out); err != nil {
+			return err
+		}
+		fmt.Fprintln(s.out, s.orange("→")+" "+s.origin)
+		return nil
+	case "approvals":
 		return s.serve()
 	}
 	if !nameOK(s.id) || !filepath.IsAbs(s.dir) || (!s.local() && !validOrigin(s.origin)) {
@@ -107,22 +162,24 @@ func Run(parent context.Context, args []string) error {
 	}
 	ctx, cancel := context.WithTimeout(parent, 30*time.Minute)
 	defer cancel()
-	if len(args) == 1 {
-		switch args[0] {
-		case "init":
-			return s.init(ctx)
-		case "check-push":
-			return s.checkPush(ctx, os.Stdin)
-		case "status":
-			return s.status()
-		case "receive", "sync", "drain":
-			return s.locked(ctx, args[0], "")
+	switch v.name {
+	case "init":
+		return s.init(ctx)
+	case "check-push":
+		return s.checkPush(ctx, os.Stdin)
+	case "status":
+		return s.status(ctx, false)
+	case "follow":
+		return s.follow(ctx)
+	case "receive", "sync", "drain":
+		return s.locked(ctx, v.name, "")
+	case "deploy", "down":
+		if !nameOK(args[1]) {
+			return fmt.Errorf("%q is not a stack name", args[1])
 		}
+		return s.locked(ctx, v.name, args[1])
 	}
-	if len(args) == 2 && nameOK(args[1]) && (args[0] == "deploy" || args[0] == "down") {
-		return s.locked(ctx, args[0], args[1])
-	}
-	return fmt.Errorf("unknown command or arguments\n%s", usage)
+	return errors.New("run it through the herald binary: " + v.usage())
 }
 
 func (s server) serve() error {
@@ -153,10 +210,13 @@ func (s server) locked(ctx context.Context, operation, stack string) error {
 		return err
 	}
 	defer f.Close()
-	for {
+	for try := 0; ; try++ {
 		err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
 		if !errors.Is(err, syscall.EWOULDBLOCK) {
 			break
+		}
+		if try == 5 { // herald status also takes the lock, but only for a moment
+			fmt.Fprintln(s.out, "  another operation runs, waiting for it to end")
 		}
 		select {
 		case <-ctx.Done():

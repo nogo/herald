@@ -36,6 +36,7 @@ func (s server) apply(ctx context.Context, rev, name string, spec stack, version
 		return s.quadlet(ctx, name, definition, spec)
 	}
 	if spec.Repo != "" {
+		s.say(name, "building the image")
 		image, err := s.build(ctx, name, version, spec)
 		if err != nil {
 			return err
@@ -128,7 +129,7 @@ func (s server) compose(ctx context.Context, name, definition string, refs []con
 	c.Env = append(c.Env, env...)
 	c.Dir = dir
 	if err := c.Run(); err != nil {
-		return fmt.Errorf("compose up failed, inspect herald-%s locally", name)
+		return composeError("compose up failed", name)
 	}
 	return s.settled(ctx, name)
 }
@@ -143,15 +144,21 @@ func (s server) settled(ctx context.Context, name string) error {
 	}
 	out, err := read(s.project(ctx, name, "ps", "--all", "--format", "{{.Service}} {{.State}} {{.ExitCode}}"), 1<<20)
 	if err != nil {
-		return fmt.Errorf("cannot read the state of herald-%s", name)
+		return composeError("cannot read the state after the start", name)
 	}
 	for line := range strings.Lines(out) {
 		f := strings.Fields(line)
 		if len(f) != 3 || f[1] != "running" && (f[1] != "exited" || f[2] != "0") {
-			return fmt.Errorf("a service stopped after the start, inspect herald-%s locally", name)
+			return composeError("a service stopped after the start", name)
 		}
 	}
 	return nil
+}
+
+// composeError names the command that shows what the app printed. Herald does
+// not read that output, because it may hold secrets.
+func composeError(cause, name string) error {
+	return errors.New(cause + "; " + helper.OutputHint + "sudo docker compose -p herald-" + name + " logs")
 }
 
 // project addresses running containers by label. It needs neither the compose
@@ -210,7 +217,7 @@ func (s server) native(ctx context.Context, rev, name string, spec stack) error 
 func (s server) stop(ctx context.Context, name, runtime string) error {
 	if runtime == "compose" {
 		if err := s.project(ctx, name, "down").Run(); err != nil {
-			return fmt.Errorf("compose down failed, inspect herald-%s locally", name)
+			return composeError("compose down failed", name)
 		}
 		return nil
 	}

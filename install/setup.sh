@@ -137,8 +137,8 @@ if policy=$(sshd -T -C user=herald,host=localhost,addr=127.0.0.1 2>/dev/null); t
     fi
 fi
 if [ "$origin" = local ]; then
-    echo "Local approvals enabled. Run herald approve SHA or herald review from a root terminal."
+    echo "Herald is ready. Push your infrastructure, then run sudo herald to see what needs you."
     exit 0
 fi
-echo "Open https://$domain/ to enroll your passkey."
+echo "Herald is ready. Create your passkey now."
 runuser -u hreview -- /usr/local/bin/herald enroll

@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/nogo/herald/internal/approval"
 )
@@ -38,6 +39,20 @@ type record struct {
 	Held                              bool
 	Rejected, Domain                  string
 	Port                              int
+	At                                time.Time `json:",omitzero"`  // when the outcome came, zero in older journals
+	Reason                            string    `json:",omitempty"` // why it failed
+}
+
+const maxReason = 1 << 10
+
+// result notes how an operation ended, when and why.
+func (r *record) result(outcome string, err error) {
+	r.Outcome, r.At, r.Reason = outcome, time.Now().UTC(), ""
+	if err != nil {
+		// A terminal will print this. It may quote the output of other programs.
+		text := visible(err.Error())
+		r.Reason = strings.ToValidUTF8(text[:min(len(text), maxReason)], "")
+	}
 }
 
 func (s server) load() (journal, error) {
@@ -67,23 +82,12 @@ func (s server) write(j journal) error {
 	return save(filepath.Join(s.dir, "journal.json"), data, 0600)
 }
 
-func (s server) status() error {
-	j, err := s.load()
-	if err != nil {
-		return err
+// noStack helps with a mistyped name.
+func noStack[V any](name string, known map[string]V) error {
+	if len(known) == 0 {
+		return fmt.Errorf("there is no stack %s, this server has none yet", name)
 	}
-	fmt.Fprintln(s.out, "approved", j.Approved)
-	if j.Owed.any() {
-		fmt.Fprintln(s.out, "unfinished work, run sync if no worker is active")
-	}
-	for _, req := range j.Pending {
-		fmt.Fprintln(s.out, req.Stack, "pending", req.Revision, s.reviewLink(req))
-	}
-	for _, name := range slices.Sorted(maps.Keys(j.Records)) {
-		r := j.Records[name]
-		fmt.Fprintf(s.out, "%s %s %s last-success=%s held=%t\n", name, r.Runtime, r.Outcome, r.Version, r.Held)
-	}
-	return nil
+	return fmt.Errorf("there is no stack %s, this server has %s", name, strings.Join(slices.Sorted(maps.Keys(known)), ", "))
 }
 
 func (s server) down(ctx context.Context, name string) error {
@@ -93,25 +97,36 @@ func (s server) down(ctx context.Context, name string) error {
 	}
 	r, ok := j.Records[name]
 	if !ok {
-		return errors.New("unknown stack")
+		return noStack(name, j.Records)
 	}
 	// A failed stop must not re-enable automatic deployment.
 	delete(j.Pending, name)
 	delete(j.Owed.Allowed, name)
 	r.Held = true
-	r.Outcome = "stop pending"
+	r.result("stop pending", nil)
 	j.Records[name] = r
 	if err := s.write(j); err != nil {
 		return err
 	}
-	err = s.stop(ctx, name, r.Runtime)
-	r.Outcome = "stopped"
-	if err != nil {
-		r.Outcome = "stop failed"
+	s.say(name, "stopping")
+	if err = s.stop(ctx, name, r.Runtime); err != nil {
+		r.result("stop failed", err)
+		err = Shown{err}
+	} else {
+		r.result("stopped", nil)
 	}
 	j.Records[name] = r
-	fmt.Fprintln(s.out, name, r.Outcome)
-	return errors.Join(err, s.write(j), s.publish(j), s.writeRoutes(j))
+	s.tell(recordNews(name, r, true))
+	return withShown(err, s.write(j), s.publish(j), s.writeRoutes(j))
+}
+
+// withShown returns shown alone when nothing else failed. Otherwise the caller
+// has to print the errors that the output does not explain.
+func withShown(shown error, others ...error) error {
+	if err := errors.Join(others...); err != nil {
+		return err
+	}
+	return shown
 }
 
 func (s server) reconcile(ctx context.Context, operation, target string) error {
@@ -144,7 +159,7 @@ func (s server) reconcile(ctx context.Context, operation, target string) error {
 	}
 	if j.Approved == "" {
 		if target != "" {
-			return errors.New("infrastructure needs approval")
+			return errors.New("approve the infrastructure first, sudo herald shows the request")
 		}
 		j.Owed = owed{}
 		return s.write(j)
@@ -156,10 +171,15 @@ func (s server) reconcile(ctx context.Context, operation, target string) error {
 	}
 	if target != "" {
 		if _, ok := cfg.Stacks[target]; !ok {
-			return errors.New("stack absent from approved infrastructure")
+			return noStack(target, cfg.Stacks)
 		}
 	}
-	var failures []error
+	for name := range cfg.Stacks {
+		if target == "" {
+			s.width = max(s.width, len(name)) // align the lines of all stacks
+		}
+	}
+	var failures, others []error
 	for _, name := range slices.Sorted(maps.Keys(cfg.Stacks)) {
 		spec := cfg.Stacks[name]
 		if target != "" && name != target {
@@ -171,22 +191,29 @@ func (s server) reconcile(ctx context.Context, operation, target string) error {
 			continue
 		}
 		if err := s.release(ctx, &j, name, spec, target != "", pushed, allowed); err != nil {
+			r := j.Records[name]
+			r.result("failed", err)
+			s.tell(recordNews(name, r, true))
 			failures = append(failures, fmt.Errorf("%s: %w", name, err))
 		}
 	}
 	// A pass that ran out of time did not reach every stack.
 	if target == "" && ctx.Err() == nil {
 		j.Owed = owed{}
-		failures = append(failures, s.write(j))
+		others = append(others, s.write(j))
 	}
 	if full {
 		for _, name := range slices.Sorted(maps.Keys(j.Records)) {
 			if _, ok := cfg.Stacks[name]; !ok {
-				fmt.Fprintln(s.out, name, "orphan, left alone")
+				s.say(name, "not in the infrastructure any more, left alone")
 			}
 		}
 	}
-	return errors.Join(errors.Join(failures...), s.publish(j), s.writeRoutes(j))
+	var failed error
+	if len(failures) > 0 {
+		failed = Shown{errors.Join(failures...)}
+	}
+	return withShown(failed, append(others, s.publish(j), s.writeRoutes(j))...)
 }
 
 // release decides whether a stack changes, and to which exact version. Only
@@ -196,11 +223,11 @@ func (s server) release(ctx context.Context, j *journal, name string, spec stack
 	// Only an explicit deploy opens a request for a held stack, so an approval
 	// may resume it. Until then the hold stays and no route is published.
 	if r.Held && !manual && allowed == "" {
-		fmt.Fprintln(s.out, name, "held")
+		s.say(name, "stays stopped, sudo herald deploy "+name+" resumes it")
 		return nil
 	}
 	if spec.Release == "manual" && !manual {
-		fmt.Fprintln(s.out, name, "manual")
+		s.say(name, "waits for sudo herald deploy "+name)
 		return nil
 	}
 	if r.Runtime != "" && r.Runtime != spec.Runtime {
@@ -212,7 +239,7 @@ func (s server) release(ctx context.Context, j *journal, name string, spec stack
 	}
 	settled := !manual && inputs == r.Inputs && r.Outcome == "deployed"
 	if settled && !push && allowed == "" {
-		fmt.Fprintln(s.out, name, "unchanged")
+		s.say(name, "unchanged")
 		return nil
 	}
 	lastSuccess := r.Version
@@ -221,19 +248,21 @@ func (s server) release(ctx context.Context, j *journal, name string, spec stack
 	if err != nil {
 		// The event or approval that led here is already consumed. Without this
 		// record, status would show the old outcome and sync would not retry.
-		r.Outcome = "failed"
+		r.result("failed", err)
 		j.Records[name] = r
 		return errors.Join(err, s.write(*j))
 	}
 	if settled && version == r.Version {
-		fmt.Fprintln(s.out, name, "unchanged")
+		s.say(name, "unchanged")
 		delete(j.Pending, name)
 		return s.write(*j)
 	}
 	if spec.Release == "approval" && version != allowed {
 		if !manual && version == r.Rejected {
 			delete(j.Pending, name)
-			r.Outcome = "rejected"
+			if r.Outcome != "rejected" { // keep the time of the decision
+				r.result("rejected", nil)
+			}
 			j.Records[name] = r
 			return s.write(*j)
 		}
@@ -241,11 +270,13 @@ func (s server) release(ctx context.Context, j *journal, name string, spec stack
 	}
 
 	r.Held = false
-	r.Outcome = "pending"
+	r.result("pending", nil)
 	j.Records[name] = r
 	if err := s.write(*j); err != nil {
 		return err
 	}
+	s.say(name, "deploying "+short(version))
+	started := time.Now()
 	report := push || allowed != ""
 	if report {
 		s.report(ctx, spec.Repo, name, version, "pending")
@@ -254,9 +285,9 @@ func (s server) release(ctx context.Context, j *journal, name string, spec stack
 	state := "success"
 	if err != nil {
 		state = "failure"
-		r.Outcome = "failed"
+		r.result("failed", err)
 	} else {
-		r.Outcome = "deployed"
+		r.result("deployed", nil)
 		r.Inputs = inputs
 		r.Version = version
 		r.Rejected = ""
@@ -269,7 +300,9 @@ func (s server) release(ctx context.Context, j *journal, name string, spec stack
 	if report {
 		s.report(ctx, spec.Repo, name, version, state)
 	}
-	fmt.Fprintln(s.out, name, r.Outcome, version)
+	if err == nil {
+		s.say(name, "deployed "+short(version)+" in "+time.Since(started).Round(time.Second).String())
+	}
 	return err
 }
 
@@ -278,7 +311,7 @@ func (s server) requestRelease(ctx context.Context, j *journal, name string, spe
 	if manual {
 		r.Rejected = ""
 	}
-	r.Outcome = "awaiting approval"
+	r.result("awaiting approval", nil)
 	j.Records[name] = r
 	detail := fmt.Sprintf("%s · %s\nPrevious release %s\nhttps://github.com/%s/commit/%s", spec.Repo, spec.Branch, r.Version, spec.Repo, version)
 	if r.Version != "" {

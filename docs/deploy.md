@@ -4,9 +4,9 @@ A stack is one named workload. Infrastructure is `server.json` and `stacks/`. A 
 
 ## Local approval
 
-On a host installed with `--local-approval`, a push prints a command with twelve digits. Sign in separately as the operator. In an interactive root terminal run `herald approve abc1234` with the actual infrastructure commit prefix. Git must resolve the 7–40 hexadecimal digits to one object. Herald requires a pending infrastructure request for that exact commit.
+On a host installed with `--local-approval`, a push prints a command with twelve digits. Sign in separately as the operator. In an interactive terminal run `sudo herald approve abc1234` with the actual infrastructure commit prefix. Git must resolve the 7–40 hexadecimal digits to one object. Herald requires a pending infrastructure request for that exact commit.
 
-Read the full revision and diff. Type `yes` to submit or press Enter to cancel. Use `herald review [ID]` to reject a proposal or decide an app release. Check `runuser -u herald -- herald status` for the worker result. Local hosts have no webhook. Run `sync` as the worker to check app repositories.
+Read the full revision and diff. Type `yes` to submit or press Enter to cancel. Herald then waits for the worker and shows the result. Ctrl-C stops only the waiting. Use `sudo herald review [ID]` to reject a proposal or decide an app release. Local hosts have no webhook. Run `sudo herald sync` to check app repositories.
 
 ## Infrastructure
 
@@ -28,14 +28,18 @@ For `approval`, open the approval page yourself. Herald sends no notification. T
 
 ## Commands
 
-Run them on the server as the worker: `sudo -u herald herald COMMAND`.
+Run `sudo herald` on the server. It shows first what needs you, each with the reason and the next command, and then every other stack. Use `sudo herald COMMAND` for the rest. Herald changes to the right account itself. A caller without root can use `sudo -u herald herald COMMAND`.
 
 | Command | Effect |
 | --- | --- |
-| `status` | Shows the approved commit, open requests, results and holds |
+| `status` | The same news as `herald` alone |
 | `sync` | Applies approved infrastructure, retries failed stacks and renews an expired request. Skips unchanged stacks |
 | `deploy NAME` | Releases the current commit, or requests approval. Resumes a stopped stack |
 | `down NAME` | Stops the stack and holds it across pushes |
+
+`deploy`, `down` and `sync` wait for the result. Ctrl-C stops the operation, and `sudo herald` shows what is unfinished. The exit code is 1 after a failure or an interrupted operation. An open request is not a failure.
+
+In a pipe or a log, the output has no drawing and no colors. `NO_COLOR=1` turns off the colors in a terminal.
 
 A held stack with the `approval` policy stays stopped until you approve its release.
 
@@ -43,16 +47,18 @@ To remove a stack, run `down NAME` first. Then delete it from the repository. He
 
 ## Results
 
-| Outcome | Meaning |
+| `sudo herald` says | Meaning |
 | --- | --- |
-| `pending` | Work started and has no result. After a crash, run `sync` |
-| `unfinished work` | The worker still runs, or it stopped before it reached every stack. Approvals and pushes are kept. If no worker is active, run `sync` |
+| `approved, but never deployed` | A `manual` stack waits for its first `deploy NAME` |
+| `deploying` | A worker is busy with it now |
+| `deploy was interrupted` | The worker stopped before it had a result. Run `deploy NAME` |
+| `the worker stopped before it reached every stack` | Approvals and pushes are kept. Run `sync` |
 | `deployed` | The runtime confirmed the start, and the app still ran 5 seconds later |
-| `failed` | Herald could not read the app repository, or the new version did not start. `last-success` names the version before it. Fix the cause and run `sync`, or `deploy NAME` for a `manual` stack |
-| `awaiting approval`, `rejected` | The current commit has no approval |
-| `stopped`, `stop failed` | The result of `down` |
+| `failed` | Herald could not read the app repository, or the new version did not start. The line says why and when. `last good` names the version before it. Fix the cause and run `sync`, or `deploy NAME` for a `manual` stack |
+| `waits for approval`, `rejected` | The current commit has no approval |
+| `stopped`, `could not be stopped` | The result of `down` |
 
-`deployed` does not prove that the public URL works. Herald does not roll back. Push a fix, or revert and push.
+Commits show their first 7 digits. `deployed` does not prove that the app still runs or that the public URL works. Herald does not roll back. Push a fix, or revert and push.
 
 Where to look when something fails:
 
@@ -68,7 +74,7 @@ Herald keeps app output out of its own log. It may contain secrets.
 - **Request expired.** Requests live for 24 hours. Run `sync` for infrastructure or `deploy NAME` for an app.
 - **Rejected by mistake.** For infrastructure, push a new commit. For an app, run `deploy NAME`.
 - **Reboot.** Stacks start again by themselves. A Quadlet unit needs `WantedBy=default.target`, a Compose service needs `restart`. The helper restores the firewall before Quadlet stacks start.
-- **Lost passkey.** On the server, as root: remove `/var/lib/herald-review/operator.json`, restart `herald.approvals.service`, then run `sudo -u hreview herald enroll`. Root access is the only way back in, so keep it separate from the passkey.
+- **Lost passkey.** On the server, as root: remove `/var/lib/herald-review/operator.json`, restart `herald.approvals.service`, then run `sudo herald enroll`. Root access is the only way back in, so keep it separate from the passkey.
 - **Lost journal.** Without `/var/lib/herald-server/journal.json`, nothing is approved. Running apps continue. Run `sync` and approve again.
 
 Back up these paths, encrypted:
@@ -95,6 +101,6 @@ Herald validates the Caddy configuration and packaged units. If a deployment hol
 
 Herald replaces the executable, managed systemd units, Caddy service override and tmpfiles rules. Use separate systemd drop-ins for local settings. The command keeps your Caddyfile, SSH key, passkey registration, repository, secrets and app data. It preserves the optional webhook socket's active state.
 
-The helper and approval service restart. Sign in again to review pending changes. Running apps keep their current units. To apply new native sandbox rules to an existing app, run `sudo -u herald herald deploy NAME` when you can restart it.
+The helper and approval service restart. Sign in again to review pending changes. Running apps keep their current units. To apply new native sandbox rules to an existing app, run `sudo herald deploy NAME` when you can restart it.
 
 If activation fails, Herald restores the previous files and tries to restart the services. Check `systemctl --failed` and the journal if recovery fails. After a power loss, inspect any adjacent `.herald-old` backups and `.herald-new` files before retrying. Herald refuses to overwrite these files. The upgrade never reverts app releases.

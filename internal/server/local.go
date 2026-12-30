@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"os/user"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -31,9 +33,9 @@ func (s server) reviewLink(r approval.Request) string {
 		return s.origin + "/#" + r.ID
 	}
 	if r.Kind == infrastructure && objectPattern.MatchString(r.Revision) {
-		return "herald approve " + r.Revision[:12]
+		return "sudo herald approve " + r.Revision[:12]
 	}
-	return "herald review " + r.ID
+	return "sudo herald review " + r.ID
 }
 
 // Ask Git as the worker, never as root. A branch or tag with a hex name
@@ -50,7 +52,7 @@ func (s server) resolveSHA(ctx context.Context, prefix string) (string, error) {
 	raw, err := read(c, 41)
 	full := strings.TrimSpace(raw)
 	if err != nil || !objectPattern.MatchString(full) || !strings.HasPrefix(full, prefix) {
-		return "", errors.New("unknown or ambiguous Git object, check herald status and use a longer SHA")
+		return "", errors.New("unknown or ambiguous commit, sudo herald shows the open request")
 	}
 	return full, nil
 }
@@ -58,14 +60,11 @@ func (s server) resolveSHA(ctx context.Context, prefix string) (string, error) {
 // The host authenticates the operator. Read worker-controlled files only
 // after dropping root, using the same account as the web approval service.
 func (s server) reviewLocal(ctx context.Context, args []string) error {
-	if !s.local() || s.dir != "/var/lib/herald-server" {
-		return errors.New("use the configured passkey page")
+	if !s.local() || s.dir != defaultDir {
+		return errors.New("this server takes approvals on its passkey page: " + s.origin)
 	}
 	if !term.IsTerminal(int(os.Stdin.Fd())) || !term.IsTerminal(int(os.Stdout.Fd())) {
 		return errors.New("review needs an interactive terminal")
-	}
-	if args[0] == "approve" && len(args) != 2 {
-		return errors.New("usage: herald approve SHA")
 	}
 	if os.Geteuid() == 0 {
 		if args[0] == "approve" {
@@ -75,14 +74,18 @@ func (s server) reviewLocal(ctx context.Context, args []string) error {
 			}
 			args = []string{"approve", full}
 		}
-		c := exec.CommandContext(ctx, "runuser", append([]string{"-u", "hreview", "--", "/usr/local/bin/herald"}, args...)...)
+		// The answer has to come from the terminal itself. This account runs
+		// nothing else on a server without the web page.
+		c := as(ctx, reviewer, args...)
 		c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
-		c.Env = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin"}
-		return c.Run()
+		if err := c.Run(); err != nil {
+			return explained(err)
+		}
+		return s.handOver(ctx, worker, "follow")
 	}
 	u, err := user.Current()
-	if err != nil || u.Username != "hreview" {
-		return errors.New("run herald review as root in your operator session")
+	if err != nil || u.Username != reviewer {
+		return rootHint(args)
 	}
 	lock, err := os.Open(s.reviews.State)
 	if err != nil {
@@ -113,6 +116,9 @@ func (s server) confirm(id, sha string, in io.Reader) error {
 		return errors.New("no pending requests")
 	}
 	for _, r := range items {
+		s.width = max(s.width, len(r.Stack))
+	}
+	for _, r := range items {
 		if !reviewable(r.Kind+r.Stack+r.ID+r.Revision+r.Base+r.Detail) || !objectPattern.MatchString(r.Revision) {
 			return errors.New("invalid request")
 		}
@@ -120,13 +126,17 @@ func (s server) confirm(id, sha string, in io.Reader) error {
 			continue
 		}
 		if id == "" && sha == "" && len(items) > 1 {
-			fmt.Fprintln(s.out, r.Stack, r.Revision, s.reviewLink(r))
+			s.tell(s.requestNews(r))
 			continue
 		}
 		if id != "" && r.ID != id {
 			continue
 		}
-		fmt.Fprintf(s.out, "%s · %s\nBase %s\nRevision %s\n\n%s\n", r.Kind, r.Stack, r.Base, r.Revision, r.Detail)
+		base := r.Base
+		if base == "" {
+			base = "none, this is the first approval"
+		}
+		fmt.Fprintf(s.out, "%s · %s\nBase     %s\nRevision %s\n\n%s\n", r.Kind, s.orange(r.Stack), base, r.Revision, s.diff(r.Detail))
 		short := r.Revision[:12]
 		if sha != "" {
 			fmt.Fprint(s.out, "Approve this infrastructure revision? Type yes to proceed.\n> ")
@@ -134,26 +144,71 @@ func (s server) confirm(id, sha string, in io.Reader) error {
 			fmt.Fprintf(s.out, "Type approve %s or reject %s. Enter cancels.\n> ", short, short)
 		}
 		line, err := bufio.NewReader(io.LimitReader(in, 128)).ReadString('\n')
+		if errors.Is(err, io.EOF) {
+			return errCancelled
+		}
 		if err != nil {
 			return err
 		}
 		action, revision, _ := strings.Cut(strings.TrimSpace(line), " ")
 		if sha != "" {
 			if strings.TrimSpace(line) != "yes" {
-				return errors.New("cancelled")
+				return errCancelled
 			}
 			action = "approve"
 		} else if revision != short || action != "approve" && action != "reject" {
-			return errors.New("cancelled")
+			return errCancelled
 		}
 		if err := s.reviews.Decide(r, action); err != nil {
 			return err
 		}
-		fmt.Fprintln(s.out, "Decision submitted. Check herald status for the result.")
+		fmt.Fprintln(s.out, "\nDecision submitted, waiting for the worker.")
 		return nil
 	}
+	// Success means a decision, and the caller then waits for its result.
 	if id == "" && sha == "" {
-		return nil
+		return errors.New("choose one of these requests")
 	}
-	return errors.New("request expired or superseded")
+	return errors.New("request expired or superseded, sudo herald shows the open ones")
+}
+
+var errCancelled = errors.New("cancelled, nothing changed")
+
+// follow waits until the worker has applied every decision, then shows the
+// result. The decision itself started the worker through its path unit.
+func (s server) follow(ctx context.Context) error {
+	told := map[string]time.Time{}
+	for busy := time.Now(); ; {
+		j, active, err := s.snapshot()
+		if err != nil {
+			return err
+		}
+		open, err := os.ReadDir(s.reviews.Decisions)
+		if err != nil {
+			return err
+		}
+		for _, name := range slices.Sorted(maps.Keys(j.Records)) {
+			if r := j.Records[name]; r.Outcome == "pending" && active && !r.At.Equal(told[name]) {
+				s.say(name, "deploying")
+				told[name] = r.At
+			}
+		}
+		if active {
+			busy = time.Now()
+		} else if len(open) == 0 && !j.Owed.any() {
+			break
+		} else if time.Since(busy) > s.patience {
+			if len(open) > 0 {
+				return errors.New("the worker did not start, see sudo systemctl status herald.drain.path herald.drain.service")
+			}
+			break // status tells what the worker left
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+	fmt.Fprintln(s.out)
+	return s.status(ctx, false)
 }

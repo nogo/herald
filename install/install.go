@@ -22,7 +22,7 @@ func Run(ctx context.Context, action string, args []string) error {
 	}
 	script := "setup.sh"
 	if action == "upgrade" {
-		if len(args) == 1 && args[0] == "--help" {
+		if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
 			fmt.Println("sudo ./herald upgrade\nRun the verified new binary on an existing Herald 6 host. Updates the binary and managed units.")
 			return nil
 		}
@@ -30,7 +30,7 @@ func Run(ctx context.Context, action string, args []string) error {
 			return errors.New("usage: sudo ./herald upgrade")
 		}
 		script = "upgrade.sh"
-	} else if len(args) == 0 || args[0] == "--help" {
+	} else if len(args) == 0 || args[0] == "--help" || args[0] == "-h" {
 		fmt.Println("herald install SERVER DOMAIN SSH_PUBLIC_KEY [--with-docker] [--webhook]\nherald install SERVER --local-approval SSH_PUBLIC_KEY [--with-docker]\nFresh Herald installation only. Domain mode takes over native Caddy. Local mode uses the operator terminal without HTTP.")
 		return nil
 	}

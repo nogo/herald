@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -27,7 +28,7 @@ func (cli *application) addHelper(rootCmd *cobra.Command) {
 	opts := new(helperOptions)
 	helperCmd := &cobra.Command{
 		Use:   "helper",
-		Short: "Run and manage the root helper that holds secrets and stack users",
+		Short: "Protect a stack against changes with pin and unpin",
 		Long: `The helper is herald's root half. It reads the secret store and does what
 needs root: it creates each Quadlet stack's own user, installs its units and
 hands it its secrets. The herald worker reaches it over /run/herald/helper.sock
@@ -65,13 +66,12 @@ as root.`,
 	helperCmd.AddCommand(helperServeCmd, helperRestoreEgressCmd,
 		pinCommand("pin", "Refuse every change to a Quadlet, native or Podman stack", true),
 		pinCommand("unpin", "Allow changes to a stack again", false))
-	helperCmd.GroupID = "secrets"
 	rootCmd.AddCommand(helperCmd)
 }
 
 func requireRoot() error {
 	if os.Geteuid() != 0 {
-		return errors.New("run this as root, with sudo herald")
+		return errors.New("run this as root: sudo herald " + strings.Join(os.Args[1:], " "))
 	}
 	return nil
 }
@@ -91,7 +91,7 @@ func inDockerGroup(u *user.User) bool {
 
 func pinCommand(use, short string, pinned bool) *cobra.Command {
 	return &cobra.Command{
-		Use:   use + " <stack>",
+		Use:   use + " STACK",
 		Short: short,
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -105,7 +105,7 @@ func pinCommand(use, short string, pinned bool) *cobra.Command {
 			if err := c.Pin(cmd.Context(), args[0], pinned); err != nil {
 				return err
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "%s %sned\n", args[0], use)
+			fmt.Fprintf(cmd.OutOrStdout(), "  %s   %sned\n", args[0], use)
 			return nil
 		},
 	}

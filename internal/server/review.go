@@ -49,7 +49,7 @@ func (s server) request(j *journal, key, kind, rev, base, detail string) error {
 	if err := s.publish(*j); err != nil {
 		return err
 	}
-	fmt.Fprintf(s.out, "%s pending %s\n", r.Stack, s.reviewLink(r))
+	s.tell(s.requestNews(r))
 	return nil
 }
 
@@ -115,14 +115,14 @@ func (s server) decisions(ctx context.Context, j *journal, tip string) error {
 			delete(j.Pending, key)
 			switch {
 			case !time.Now().Before(r.Expires) || r.Base != j.Approved || key == "" && r.Revision != tip:
-				fmt.Fprintln(s.out, r.Stack, "superseded")
+				s.say(r.Stack, "decision for "+short(r.Revision)+" ignored, the request expired or a newer one replaced it")
 			case action == "reject":
-				fmt.Fprintln(s.out, r.Stack, "rejected")
+				s.say(r.Stack, "rejected "+short(r.Revision))
 				if key == "" {
 					j.Rejected = r.Revision
 				} else {
 					rec := j.Records[key]
-					rec.Outcome = "rejected"
+					rec.result("rejected", nil)
 					rec.Rejected = r.Revision
 					j.Records[key] = rec
 					if cfg, err := s.verify(ctx, j.Approved); err == nil {
@@ -131,7 +131,7 @@ func (s server) decisions(ctx context.Context, j *journal, tip string) error {
 				}
 			case key == "":
 				if _, err := s.verify(ctx, tip); err != nil {
-					fmt.Fprintln(s.out, r.Stack, "approval not applied:", err)
+					s.say(r.Stack, "approval of "+short(r.Revision)+" not applied: "+visible(err.Error()))
 					break
 				}
 				j.Approved = tip

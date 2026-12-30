@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"testing"
@@ -14,6 +15,7 @@ func TestHeraldProcess(t *testing.T) {
 	for i, arg := range os.Args {
 		if arg == "--" {
 			if err := Execute(t.Context(), os.Args[i+1:]); err != nil {
+				fmt.Fprintln(os.Stderr, err)
 				os.Exit(1)
 			}
 			os.Exit(0)

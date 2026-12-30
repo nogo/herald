@@ -22,7 +22,7 @@ func (cli *application) addSecret(rootCmd *cobra.Command) {
 	}
 
 	secretSetCmd := &cobra.Command{
-		Use:   "set <key>",
+		Use:   "set STACK/NAME",
 		Short: "Set a secret via hidden prompt, standard input or generation",
 		Long: `Set a secret in the encrypted store.
 
@@ -36,8 +36,8 @@ Generation preserves existing keys unless you pass --force.`,
 	}
 
 	secretGetCmd := &cobra.Command{
-		Use:   "get <key>",
-		Short: "Get a secret",
+		Use:   "get STACK/NAME",
+		Short: "Print a secret",
 		Args:  cobra.ExactArgs(1),
 		RunE:  cli.runSecretGet,
 	}
@@ -50,14 +50,14 @@ Generation preserves existing keys unless you pass --force.`,
 	}
 
 	secretImportCmd := &cobra.Command{
-		Use:   "import <key> <file>",
+		Use:   "import STACK/NAME FILE",
 		Short: "Import a file as a secret",
 		Args:  cobra.ExactArgs(2),
 		RunE:  cli.runSecretImport,
 	}
 
 	secretDeleteCmd := &cobra.Command{
-		Use:   "delete <key>",
+		Use:   "delete STACK/NAME",
 		Short: "Delete a secret",
 		Args:  cobra.ExactArgs(1),
 		RunE:  cli.runSecretDelete,
@@ -67,7 +67,6 @@ Generation preserves existing keys unless you pass --force.`,
 	secretSetCmd.Flags().Int("length", 32, "Length for --generate (16–512)")
 	secretSetCmd.Flags().Bool("force", false, "Overwrite the key if it already exists (with --generate)")
 	secretCmd.AddCommand(secretSetCmd, secretGetCmd, secretListCmd, secretImportCmd, secretDeleteCmd)
-	secretCmd.GroupID = "secrets"
 	rootCmd.AddCommand(secretCmd)
 }
 
@@ -103,14 +102,14 @@ func (cli *application) runSecretSet(cmd *cobra.Command, args []string) error {
 				return fmt.Errorf("secret %q already exists; pass --force to overwrite", key)
 			}
 		}
-		fmt.Fprintf(cmd.OutOrStdout(), "secret '%s' generated (%s, %d)\n", key, generate, length)
+		changed(cmd, key, fmt.Sprintf("generated, %d characters of %s", length, generate))
 		return nil
 	}
 
 	var value string
 	if term.IsTerminal(int(os.Stdin.Fd())) {
 		// Interactive: prompt with hidden input
-		fmt.Fprintf(cmd.OutOrStdout(), "Enter value for '%s': ", key)
+		fmt.Fprintf(cmd.OutOrStdout(), "Value for %s, hidden while you type: ", key)
 		pass, err := term.ReadPassword(int(os.Stdin.Fd()))
 		fmt.Fprintln(cmd.OutOrStdout()) // newline after hidden input
 		if err != nil {
@@ -134,8 +133,14 @@ func (cli *application) runSecretSet(cmd *cobra.Command, args []string) error {
 	if err := store.Set(cmd.Context(), key, value); err != nil {
 		return err
 	}
-	fmt.Fprintf(cmd.OutOrStdout(), "secret '%s' set\n", key)
+	changed(cmd, key, "set")
 	return nil
+}
+
+// changed reports a new value and how it reaches an app that already runs.
+func changed(cmd *cobra.Command, key, how string) {
+	stack, _, _ := strings.Cut(key, "/")
+	fmt.Fprintf(cmd.OutOrStdout(), "  %s   %s\n  A running app gets it with sudo herald deploy %s\n", key, how, stack)
 }
 
 func (cli *application) runSecretGet(cmd *cobra.Command, args []string) error {
@@ -162,7 +167,7 @@ func (cli *application) runSecretList(cmd *cobra.Command, args []string) error {
 	}
 	if len(keys) == 0 {
 		// stderr: scripts read the key list from stdout.
-		fmt.Fprintln(cmd.ErrOrStderr(), "no secrets yet: set one with sudo herald secret set STACK/KEY")
+		fmt.Fprintln(cmd.ErrOrStderr(), "no secrets yet, set one with sudo herald secret set STACK/NAME")
 	}
 	for _, k := range keys {
 		fmt.Fprintln(cmd.OutOrStdout(), k)
@@ -184,7 +189,7 @@ func (cli *application) runSecretImport(cmd *cobra.Command, args []string) error
 	if err := store.Set(cmd.Context(), key, string(data)); err != nil {
 		return err
 	}
-	fmt.Fprintf(cmd.OutOrStdout(), "secret '%s' imported from %s (%d bytes)\n", key, filePath, len(data))
+	changed(cmd, key, fmt.Sprintf("imported from %s, %d bytes", filePath, len(data)))
 	return nil
 }
 
@@ -197,6 +202,6 @@ func (cli *application) runSecretDelete(cmd *cobra.Command, args []string) error
 	if err := store.Delete(key); err != nil {
 		return err
 	}
-	fmt.Fprintf(cmd.OutOrStdout(), "secret '%s' deleted\n", key)
+	fmt.Fprintf(cmd.OutOrStdout(), "  %s   deleted\n", key)
 	return nil
 }

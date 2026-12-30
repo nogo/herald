@@ -42,6 +42,11 @@ func TestTerminalApproval(t *testing.T) {
 	if err := s.request(&j, "app", "Release", rev, "", "app change"); err != nil {
 		t.Fatal(err)
 	}
+	// Success would make root wait for a result that never comes.
+	out.Reset()
+	if err := s.confirm("", "", strings.NewReader(proof)); err == nil || !strings.Contains(out.String(), "herald approve "+rev[:12]) || !strings.Contains(out.String(), "herald review "+j.Pending["app"].ID) {
+		t.Fatalf("two requests without a choice: %v\n%s", err, &out)
+	}
 	delete(j.Pending, "")
 	if err := s.publish(j); err != nil {
 		t.Fatal(err)
