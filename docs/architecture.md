@@ -28,6 +28,7 @@ you -----> caddy --> approvals --> decision
 
 - The parts exchange files, not calls. The worker publishes open requests. The approval service creates a directory `ID.approve` or `ID.reject`. Both use atomic operations.
 - The journal is the only authority. The worker writes it before runtime work and again with the result. A file lock serializes all worker processes.
+- A push or decision enters the journal before its marker goes, and leaves it when a pass over all stacks ends. A worker that dies in between loses nothing.
 - The worker consumes every marker, valid or not. The path unit starts it again while one exists.
 - `herald.drain.service` waits 2 seconds to collect a burst. It has no start limit, because systemd would then disable the path unit and with it all approvals.
 - Caddy routes come from successful deploys, not from the manifest. The routes file is never empty, because Caddy 2.6 refuses an empty import.

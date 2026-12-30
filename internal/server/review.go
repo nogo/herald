@@ -90,18 +90,16 @@ func (s server) reviewDiff(ctx context.Context, base, tip string) (string, error
 	return diff, nil
 }
 
-func (s server) decisions(ctx context.Context, j *journal, tip string) (bool, map[string]string, error) {
+func (s server) decisions(ctx context.Context, j *journal, tip string) error {
 	dir, err := os.Open(s.reviews.Decisions)
 	if err != nil {
-		return false, nil, err
+		return err
 	}
 	defer dir.Close()
 	files, err := dir.Readdirnames(514)
 	if err != nil && !errors.Is(err, io.EOF) {
-		return false, nil, err
+		return err
 	}
-	allowed := map[string]string{}
-	approved := false
 	for _, file := range files {
 		// The path unit starts the worker while a marker exists. Every marker is
 		// consumed, even an invalid one, or it would block all later decisions.
@@ -139,22 +137,24 @@ func (s server) decisions(ctx context.Context, j *journal, tip string) (bool, ma
 				j.Approved = tip
 				j.Rejected = ""
 				clear(j.Pending)
-				clear(allowed)
-				approved = true
+				j.Owed.All, j.Owed.Allowed = true, nil
 			default:
-				allowed[key] = r.Revision
+				if j.Owed.Allowed == nil {
+					j.Owed.Allowed = map[string]string{}
+				}
+				j.Owed.Allowed[key] = r.Revision
 			}
 			break
 		}
 		if err := s.write(*j); err != nil {
-			return false, nil, err
+			return err
 		}
 		if err := s.publish(*j); err != nil {
-			return false, nil, err
+			return err
 		}
 		if err := os.Remove(filepath.Join(s.reviews.Decisions, file)); err != nil {
-			return false, nil, err
+			return err
 		}
 	}
-	return approved, allowed, s.publish(*j)
+	return s.publish(*j)
 }

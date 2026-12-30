@@ -20,9 +20,10 @@ import (
 	"github.com/nogo/herald/internal/helper"
 )
 
-// Installed hooks run this executable in a fresh process, just as on a server.
+// Installed hooks and the worker run this executable in a fresh process, just
+// as on a server.
 func TestMain(m *testing.M) {
-	if len(os.Args) > 1 && (os.Args[1] == "check-push" || os.Args[1] == "receive") {
+	if len(os.Args) > 1 && (os.Args[1] == "check-push" || os.Args[1] == "receive" || os.Args[1] == "drain") {
 		if err := Run(context.Background(), os.Args[1:]); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)

@@ -46,6 +46,7 @@ To remove a stack, run `down NAME` first. Then delete it from the repository. He
 | Outcome | Meaning |
 | --- | --- |
 | `pending` | Work started and has no result. After a crash, run `sync` |
+| `unfinished work` | The worker still runs, or it stopped before it reached every stack. Approvals and pushes are kept. If no worker is active, run `sync` |
 | `deployed` | The runtime confirmed the start, and the app still ran 5 seconds later |
 | `failed` | Herald could not read the app repository, or the new version did not start. `last-success` names the version before it. Fix the cause and run `sync`, or `deploy NAME` for a `manual` stack |
 | `awaiting approval`, `rejected` | The current commit has no approval |

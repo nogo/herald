@@ -132,31 +132,40 @@ func (s server) enqueue(key string) int {
 	return http.StatusAccepted
 }
 
-func (s server) takeEvents() (map[string]bool, error) {
+// takeEvents moves the markers into the journal. They go before any fetch, so
+// that a push in the meantime leaves a new one.
+func (s server) takeEvents(j *journal) error {
 	f, err := os.Open(s.inbox)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer f.Close()
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
-		return nil, err
+		return err
 	}
 	names, err := f.Readdirnames(maxEvents)
 	if err != nil && !errors.Is(err, io.EOF) {
-		return nil, err
+		return err
 	}
-	batch := map[string]bool{}
+	if len(names) == 0 {
+		return nil
+	}
+	if j.Owed.Events == nil {
+		j.Owed.Events = map[string]bool{}
+	}
 	for _, name := range names {
-		if len(name) != 64 {
-			return nil, errors.New("unexpected inbox entry")
+		if _, err := hex.DecodeString(name); err != nil || len(name) != 64 {
+			return errors.New("unexpected inbox entry")
 		}
-		if _, err := hex.DecodeString(name); err != nil {
-			return nil, errors.New("malformed inbox entry")
-		}
-		if err := os.Remove(filepath.Join(s.inbox, name)); err != nil {
-			return nil, err
-		}
-		batch[name] = true
+		j.Owed.Events[name] = true
 	}
-	return batch, nil
+	if err := s.write(*j); err != nil {
+		return err
+	}
+	for _, name := range names {
+		if err := os.Remove(filepath.Join(s.inbox, name)); err != nil {
+			return err
+		}
+	}
+	return nil
 }

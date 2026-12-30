@@ -15,7 +15,7 @@ import (
 )
 
 func TestReceiverAcknowledgesOnlyQueuedWork(t *testing.T) {
-	s := server{inbox: t.TempDir()}
+	s := server{dir: t.TempDir(), inbox: t.TempDir()}
 	key := []byte(t.Name())
 	request := func(branch string, tamper bool) int {
 		body := fmt.Sprintf(`{"ref":"refs/heads/%s","repository":{"full_name":"demo/web"}}`, branch)
@@ -53,8 +53,9 @@ func TestReceiverAcknowledgesOnlyQueuedWork(t *testing.T) {
 	if code := request("main", false); code != 202 {
 		t.Fatalf("duplicate: %d", code)
 	}
-	events, err := s.takeEvents()
-	if err != nil || len(events) != maxEvents || !events[eventKey("demo/web", "main")] {
+	var j journal
+	err := s.takeEvents(&j)
+	if events := j.Owed.Events; err != nil || len(events) != maxEvents || !events[eventKey("demo/web", "main")] {
 		t.Fatalf("drained %d: %v", len(events), err)
 	}
 	if code := request("next", false); code != 202 {

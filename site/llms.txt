@@ -7,7 +7,7 @@ Herald deploys Podman Quadlet, native and Docker Compose stacks on one server. A
 - Edit server.json and stacks/NAME/{app.container,app,compose.yml,image}. Push main to herald@DOMAIN:/var/lib/herald-server/server.git.
 - Give the operator the link or herald approve SHA command that the push prints. You cannot approve. Never ask for the enrollment code or a passkey.
 - Never commit a secret. Reference it in server.json and ask the operator to run: sudo herald secret set NAME/KEY
-- Report "pending" until `sudo -u herald herald status` shows a result. "deployed" means that the app still ran after 5 seconds. Check the public URL separately.
+- Report "pending" until `sudo -u herald herald status` shows a result. "deployed" means that the app still ran after 5 seconds. Check the public URL separately. If status shows "unfinished work" and no worker is active, run sync.
 - Never bypass a hold, a pin or an approval.
 
 ## Facts

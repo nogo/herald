@@ -19,7 +19,19 @@ type journal struct {
 	Approved, Rejected string
 	Pending            map[string]approval.Request
 	Records            map[string]record
+	Owed               owed
 }
+
+// owed is work that a push or a decision asked for. The journal has it before
+// the marker goes, and keeps it until a pass over all stacks ends. A worker
+// that dies in between loses nothing: the next drain or sync continues.
+type owed struct {
+	All     bool              // approved infrastructure that no pass has finished
+	Events  map[string]bool   // pushed app branches, see eventKey
+	Allowed map[string]string // stack name to the app commit the operator approved
+}
+
+func (o owed) any() bool { return o.All || len(o.Events)+len(o.Allowed) > 0 }
 
 type record struct {
 	Runtime, Inputs, Version, Outcome string
@@ -61,6 +73,9 @@ func (s server) status() error {
 		return err
 	}
 	fmt.Fprintln(s.out, "approved", j.Approved)
+	if j.Owed.any() {
+		fmt.Fprintln(s.out, "unfinished work, run sync if no worker is active")
+	}
 	for _, req := range j.Pending {
 		fmt.Fprintln(s.out, req.Stack, "pending", req.Revision, s.reviewLink(req))
 	}
@@ -82,6 +97,7 @@ func (s server) down(ctx context.Context, name string) error {
 	}
 	// A failed stop must not re-enable automatic deployment.
 	delete(j.Pending, name)
+	delete(j.Owed.Allowed, name)
 	r.Held = true
 	r.Outcome = "stop pending"
 	j.Records[name] = r
@@ -103,10 +119,8 @@ func (s server) reconcile(ctx context.Context, operation, target string) error {
 	if err != nil {
 		return err
 	}
-	var events map[string]bool
 	if operation == "drain" {
-		events, err = s.takeEvents()
-		if err != nil {
+		if err := s.takeEvents(&j); err != nil {
 			return err
 		}
 	}
@@ -118,16 +132,13 @@ func (s server) reconcile(ctx context.Context, operation, target string) error {
 	if operation == "receive" {
 		return s.propose(ctx, &j, tip)
 	}
-	var allowed map[string]string
-	full := operation == "sync"
-	if full && tip != j.Approved {
+	if operation == "sync" && tip != j.Approved {
 		if err := s.propose(ctx, &j, tip); err != nil {
 			return err
 		}
 	}
 	if operation == "drain" {
-		full, allowed, err = s.decisions(ctx, &j, tip)
-		if err != nil {
+		if err := s.decisions(ctx, &j, tip); err != nil {
 			return err
 		}
 	}
@@ -135,8 +146,10 @@ func (s server) reconcile(ctx context.Context, operation, target string) error {
 		if target != "" {
 			return errors.New("infrastructure needs approval")
 		}
-		return nil
+		j.Owed = owed{}
+		return s.write(j)
 	}
+	full := operation == "sync" || target == "" && j.Owed.All
 	cfg, err := s.verify(ctx, j.Approved)
 	if err != nil {
 		return err
@@ -152,13 +165,19 @@ func (s server) reconcile(ctx context.Context, operation, target string) error {
 		if target != "" && name != target {
 			continue
 		}
-		pushed := spec.Repo != "" && events[eventKey(spec.Repo, spec.ref())]
-		if !full && target == "" && !pushed && allowed[name] == "" {
+		pushed := spec.Repo != "" && j.Owed.Events[eventKey(spec.Repo, spec.ref())]
+		allowed := j.Owed.Allowed[name]
+		if !full && target == "" && !pushed && allowed == "" {
 			continue
 		}
-		if err := s.release(ctx, &j, name, spec, target != "", pushed, allowed[name]); err != nil {
+		if err := s.release(ctx, &j, name, spec, target != "", pushed, allowed); err != nil {
 			failures = append(failures, fmt.Errorf("%s: %w", name, err))
 		}
+	}
+	// A pass that ran out of time did not reach every stack.
+	if target == "" && ctx.Err() == nil {
+		j.Owed = owed{}
+		failures = append(failures, s.write(j))
 	}
 	if full {
 		for _, name := range slices.Sorted(maps.Keys(j.Records)) {
