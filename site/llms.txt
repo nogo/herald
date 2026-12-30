@@ -4,22 +4,25 @@ Herald deploys Podman Quadlet, native and Docker Compose stacks on one server. A
 
 ## If you are the agent
 
-- Edit server.json and stacks/NAME/{app.container,app,compose.yml,image}. Push main to herald@DOMAIN:/var/lib/herald-server/server.git.
+- Each directory stacks/NAME/ is one stack: stack.yml plus the files of its runtime (compose.yml, app.container, app or image). Push main to herald@DOMAIN:/var/lib/herald-server/server.git.
 - Give the operator the line after the arrow that the push prints: a link, or a sudo herald approve command. You cannot approve. Never ask for the enrollment code or a passkey.
-- Never commit a secret. Reference it in server.json and ask the operator to run: sudo herald secret set NAME/KEY
+- Never commit a secret. Name it in stack.yml and ask the operator to run: sudo herald secret set STACK/NAME. If data moves from another server, ask for the old key or password before the first deploy.
 - Report "pending" until `sudo -u herald herald status` shows a result for your commit. It prints the first 7 digits. The exit code is 1 when something failed or stopped halfway. "deployed" means that the app still ran after 5 seconds. Check the public URL separately. An arrow marks the next step. You may run the sync or deploy it names. The approve and review commands and every other sudo command belong to the operator.
 - Never bypass a hold, a pin or an approval.
 
 ## Facts
 
 - Local installs use herald install lab --local-approval agent.pub instead of a domain. Skip Caddy, enrollment, routes and webhooks. Only the operator runs herald approve SHA or herald review.
-- For runtime podman, infrastructure owns the systemd unit and initial repository. Edit only stacks/NAME/image with the same repository and a full sha256 digest. An update keeps the previous image and removes older untagged ones. No repo, secrets or domain.
+- For runtime podman, infrastructure owns the systemd unit and initial repository. Edit only stacks/NAME/image with the same repository and a full sha256 digest. An update keeps the previous image and removes older untagged ones. No repo, secrets or routes.
 
-- server.json, compose.yml and app.container are UTF-8 with LF line ends. Invisible and control characters are refused there and spelled out in the diff of other files. The diff is limited to 192 KiB.
+- stack.yml keys: runtime, repo, branch, release, routes, secrets. Nothing else, no key twice, no anchors, tags or empty values. There is no server.json.
+- routes maps a domain to a port on 127.0.0.1 (1024-65535) or to IP:PORT of another machine. A domain and a local port belong to one stack. A stack without runtime has routes only.
+- secrets maps a name to manual, hex, base64 or alphanumeric. compose: ${APP_NAME}, capital letters. native: a variable. quadlet: Secret=STACK.NAME,type=env,target=VARIABLE.
+- Files that Herald reads are UTF-8 with LF line ends. Invisible and control characters are refused there and spelled out in the diff of other files. The diff is limited to 192 KiB. No symbolic links, no submodules.
 - One stack may take 15 minutes.
 - release is continuous, tagged, manual or approval. It needs repo. native stacks have no repo.
 - compose and quadlet stacks with repo need @IMAGE@. compose builds the Dockerfile. quadlet pulls ghcr.io/OWNER/REPO:COMMIT.
-- Bind apps to 127.0.0.1 on a port from 1024. domain and port publish the app over HTTPS.
+- Bind apps to 127.0.0.1 on a port from 1024. A route publishes the app over HTTPS.
 - quadlet and native apps reach the internet, but no private address. native apps also reach localhost and take no arguments.
 - Commands on the server, with sudo herald or as sudo -u herald herald: status, sync, deploy NAME, down NAME. deploy, down and sync wait for the result.
 - Run down NAME before you delete a stack from the repository.

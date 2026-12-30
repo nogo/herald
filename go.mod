@@ -5,6 +5,7 @@ go 1.27.1
 require (
 	github.com/go-webauthn/webauthn v0.18.2
 	github.com/spf13/cobra v1.10.2
+	go.yaml.in/yaml/v3 v3.0.6
 	golang.org/x/term v0.46.0
 )
 

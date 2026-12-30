@@ -73,9 +73,9 @@ const (
 // path to read, so nothing the worker controls can point it at another file.
 // The helper checks every unit and installs its own rendering of it.
 type QuadletApply struct {
-	Stack   string             `json:"stack"`
-	Units   map[string]string  `json:"units"`
-	Secrets []config.SecretRef `json:"secrets,omitempty"`
+	Stack   string            `json:"stack"`
+	Units   map[string]string `json:"units"`
+	Secrets config.Secrets    `json:"secrets,omitempty"`
 }
 
 // StackCall names a stack.
@@ -127,20 +127,6 @@ func checkUnits(stack string, units map[string]string) error {
 		}
 		if strings.ContainsRune(content, 0) || len(content) > 1<<20 {
 			return refuse("unit %q: not a text file under 1 MB", name)
-		}
-	}
-	return nil
-}
-
-// checkSecretRefs keeps a stack to its own secrets: every key is
-// <stack>/<name>, so a deploy can never hand one stack another's values.
-func checkSecretRefs(stack string, refs []config.SecretRef) error {
-	if err := checkSecretKeys(stack, refs); err != nil {
-		return err
-	}
-	for _, ref := range refs {
-		if ref.Target == "" || strings.ContainsAny(ref.Target, "=/,\x00\n") {
-			return refuse("secret %q: target %q is not a valid Podman secret name", ref.Key, ref.Target)
 		}
 	}
 	return nil
@@ -239,7 +225,7 @@ func (rt *Runtime) checkApply(ctx context.Context, in QuadletApply) (*quadletPla
 	if _, err := planQuadlet(in.Stack, in.Units, "0", "0"); err != nil {
 		return nil, nil, err
 	}
-	if err := checkSecretRefs(in.Stack, in.Secrets); err != nil {
+	if err := checkSecrets(in.Stack, in.Secrets); err != nil {
 		return nil, nil, err
 	}
 	if err := rt.checkCollisions(ctx, in.Stack, in.Units); err != nil {
@@ -466,21 +452,18 @@ const (
 	tasksLimit  = 1024
 )
 
-// deliverSecrets stores each secret as the Podman secret <stack>.<target> in
-// root's store, generating missing values that may be generated. Values
+// deliverSecrets stores each secret as the Podman secret <stack>.<name> in
+// root's store, and creates the missing values that Herald may create. Values
 // travel on stdin. planQuadlet keeps each stack's Secret= to its own prefix.
-func (rt *Runtime) deliverSecrets(ctx context.Context, stack string, refs []config.SecretRef) error {
-	if len(refs) == 0 {
-		return nil
-	}
-	values, err := rt.Store.Values(ctx, refs)
+func (rt *Runtime) deliverSecrets(ctx context.Context, stack string, wanted config.Secrets) error {
+	values, err := rt.Store.Values(ctx, stack, wanted)
 	if err != nil {
 		return err
 	}
-	for _, target := range slices.Sorted(maps.Keys(values)) {
-		name := stack + "." + target
+	for _, secret := range slices.Sorted(maps.Keys(values)) {
+		name := stack + "." + secret
 		cmd := exec.CommandContext(ctx, "podman", "secret", "create", "--replace", name, "-")
-		cmd.Stdin = strings.NewReader(values[target])
+		cmd.Stdin = strings.NewReader(values[secret])
 		if out, err := cmd.CombinedOutput(); err != nil {
 			return fmt.Errorf("storing podman secret %s: %w: %s", name, err, strings.TrimSpace(string(out)))
 		}

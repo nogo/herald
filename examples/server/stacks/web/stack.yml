@@ -1,0 +1,8 @@
+runtime: compose
+repo: example/web
+branch: main
+release: approval
+routes:
+  web.example.com: 8080
+secrets:
+  APP_SESSION: hex

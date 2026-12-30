@@ -3,6 +3,8 @@ services:
     image: '@IMAGE@'
     pull_policy: never
     restart: unless-stopped
+    environment:
+      SESSION_SECRET: ${APP_SESSION}
     ports:
       - "127.0.0.1:8080:8080"
     cap_drop: [ALL]

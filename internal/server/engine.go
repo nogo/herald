@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -35,12 +34,13 @@ type owed struct {
 func (o owed) any() bool { return o.All || len(o.Events)+len(o.Allowed) > 0 }
 
 type record struct {
-	Runtime, Inputs, Version, Outcome string
-	Held                              bool
-	Rejected, Domain                  string
-	Port                              int
-	At                                time.Time `json:",omitzero"`  // when the outcome came, zero in older journals
-	Reason                            string    `json:",omitempty"` // why it failed
+	Runtime, Version, Outcome string
+	Inputs                    string // the stack directory of the last good version
+	Held                      bool
+	Rejected                  string
+	Routes                    map[string]route `json:",omitempty"` // what the last good version serves, by domain
+	At                        time.Time        `json:",omitzero"`  // when the outcome came, zero in older journals
+	Reason                    string           `json:",omitempty"` // why it failed
 }
 
 const maxReason = 1 << 10
@@ -175,23 +175,23 @@ func (s server) reconcile(ctx context.Context, operation, target string) error {
 		return s.write(j)
 	}
 	full := operation == "sync" || target == "" && j.Owed.All
-	cfg, err := s.verify(ctx, j.Approved)
+	stacks, err := s.verify(ctx, j.Approved)
 	if err != nil {
 		return err
 	}
 	if target != "" {
-		if _, ok := cfg.Stacks[target]; !ok {
-			return noStack(target, cfg.Stacks)
+		if _, ok := stacks[target]; !ok {
+			return noStack(target, stacks)
 		}
 	}
-	for name := range cfg.Stacks {
+	for name := range stacks {
 		if target == "" {
 			s.width = max(s.width, len(name)) // align the lines of all stacks
 		}
 	}
 	var failures, others []error
-	for _, name := range slices.Sorted(maps.Keys(cfg.Stacks)) {
-		spec := cfg.Stacks[name]
+	for _, name := range slices.Sorted(maps.Keys(stacks)) {
+		spec := stacks[name]
 		if target != "" && name != target {
 			continue
 		}
@@ -213,7 +213,7 @@ func (s server) reconcile(ctx context.Context, operation, target string) error {
 	}
 	if full {
 		for _, name := range slices.Sorted(maps.Keys(j.Records)) {
-			if _, ok := cfg.Stacks[name]; !ok {
+			if _, ok := stacks[name]; !ok {
 				s.say(name, "not in the infrastructure any more, left alone")
 			}
 		}
@@ -242,11 +242,7 @@ func (s server) release(ctx context.Context, j *journal, name string, spec stack
 	if r.Runtime != "" && r.Runtime != spec.Runtime {
 		return errors.New("use a new name to change runtime")
 	}
-	inputs, err := s.inputs(ctx, j.Approved, name, spec)
-	if err != nil {
-		return err
-	}
-	settled := !manual && inputs == r.Inputs && r.Outcome == "deployed"
+	settled := !manual && spec.tree == r.Inputs && r.Outcome == "deployed"
 	if settled && !push && allowed == "" {
 		s.say(name, "unchanged")
 		return nil
@@ -255,7 +251,7 @@ func (s server) release(ctx context.Context, j *journal, name string, spec stack
 	defer cancel()
 	lastSuccess := r.Version
 	r.Runtime = spec.Runtime
-	version, err := s.resolve(work, j.Approved, name, spec)
+	version, err := s.resolve(work, j.Approved, spec)
 	if err != nil {
 		err = s.late(work, err)
 		// The event or approval that led here is already consumed. Without this
@@ -293,17 +289,22 @@ func (s server) release(ctx context.Context, j *journal, name string, spec stack
 	if report {
 		s.report(ctx, spec.Repo, name, version, "pending")
 	}
-	err = s.late(work, s.apply(work, j.Approved, name, spec, version, lastSuccess))
+	routes, err := routesOf(spec)
+	if err == nil {
+		err = s.apply(work, name, spec, version, lastSuccess)
+	}
+	err = s.late(work, err)
 	state := "success"
 	if err != nil {
 		state = "failure"
 		r.result("failed", err)
 	} else {
+		j.Records = reroute(j.Records, name, routes)
 		r.result("deployed", nil)
-		r.Inputs = inputs
+		r.Inputs = spec.tree
 		r.Version = version
 		r.Rejected = ""
-		r.Domain, r.Port = spec.Domain, spec.Port
+		r.Routes = routes
 	}
 	j.Records[name] = r
 	if saveErr := s.write(*j); saveErr != nil {
@@ -337,48 +338,12 @@ func (s server) requestRelease(ctx context.Context, j *journal, name string, spe
 
 // resolve names what a release would run: an app commit, a pinned image or, for
 // a stack without an app repository, the approved infrastructure commit.
-func (s server) resolve(ctx context.Context, rev, name string, spec stack) (string, error) {
+func (s server) resolve(ctx context.Context, rev string, spec stack) (string, error) {
 	switch {
 	case spec.Runtime == "podman":
-		return s.image(ctx, rev, name)
+		return s.image(ctx, spec)
 	case spec.Repo != "":
 		return spec.commit(ctx)
 	}
 	return rev, nil
-}
-
-func (s server) inputs(ctx context.Context, rev, name string, spec stack) (string, error) {
-	tree, err := read(s.git(ctx, "rev-parse", "--verify", rev+":stacks/"+name), 64)
-	if err != nil {
-		return "", errors.New("missing stack directory")
-	}
-	data, err := json.Marshal(spec)
-	if err != nil {
-		return "", err
-	}
-	return fmt.Sprintf("%s-%x", strings.TrimSpace(tree), sha256.Sum256(data)), nil
-}
-
-func (s server) writeRoutes(j journal) error {
-	if s.routes == "" {
-		return nil
-	}
-	var b strings.Builder
-	b.WriteString("# Written by Herald.\n")
-	seen := map[string]bool{}
-	for _, name := range slices.Sorted(maps.Keys(j.Records)) {
-		r := j.Records[name]
-		if r.Held || r.Domain == "" {
-			continue
-		}
-		if seen[r.Domain] || !domainPattern.MatchString(r.Domain) || r.Port < 1024 || r.Port > 65535 {
-			return errors.New("invalid or duplicate live domain, check for orphan stacks")
-		}
-		seen[r.Domain] = true
-		fmt.Fprintf(&b, "%s {\n reverse_proxy 127.0.0.1:%d\n}\n", r.Domain, r.Port)
-	}
-	if old, err := os.ReadFile(s.routes); err == nil && string(old) == b.String() {
-		return nil
-	}
-	return save(s.routes, []byte(b.String()), 0640)
 }

@@ -27,8 +27,8 @@ func (cli *application) addSecret(rootCmd *cobra.Command) {
 		Long: `Set a secret in the encrypted store.
 
 Use the hidden prompt or pipe the value directly from a credential manager.
-  sudo herald secret set web/token
-  sudo herald secret set web/token --generate base64 --length 48
+  sudo herald secret set web/APP_TOKEN
+  sudo herald secret set web/APP_TOKEN --generate base64 --length 48
 
 Generation preserves existing keys unless you pass --force.`,
 		Args: cobra.ExactArgs(1),

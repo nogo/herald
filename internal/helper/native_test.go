@@ -54,7 +54,7 @@ func upload(t *testing.T, rt *Runtime, content string) string {
 func TestApplyNative(t *testing.T) {
 	log := fakeNativeBin(t)
 	rt := nativeRuntime(t)
-	if err := rt.Store.Set(t.Context(), "anvil/session", "s3cret"); err != nil {
+	if err := rt.Store.Set(t.Context(), "anvil/ANVIL_SESSION_SECRET", "s3cret"); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(rt.ResolvConf, []byte("nameserver 192.168.42.1\n"), 0644); err != nil {
@@ -70,10 +70,7 @@ func TestApplyNative(t *testing.T) {
 	sum := upload(t, rt, "ELF binary")
 	err := rt.applyNative(context.Background(), NativeApply{
 		Stack: "anvil", Binary: sum,
-		Secrets: []config.SecretRef{
-			{Key: "anvil/session", Type: "env", Target: "ANVIL_SESSION_SECRET"},
-			{Key: "anvil/token", Type: "credential", Target: "ANVIL_TOKEN", Generate: "hex"},
-		},
+		Secrets: config.Secrets{"ANVIL_SESSION_SECRET": "manual", "ANVIL_TOKEN": "hex"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -81,11 +78,11 @@ func TestApplyNative(t *testing.T) {
 	unit := readLog(t, filepath.Join(rt.UnitDir, "herald-anvil.service"))
 	bin := filepath.Join(rt.NativeDir, "anvil", sum)
 	for _, want := range []string{
-		`ExecStart="/usr/local/bin/herald" "exec-creds" "--env" "ANVIL_SESSION_SECRET" "--" "` + bin + `"`,
+		`ExecStart="/usr/local/bin/herald" "exec-creds" "--env" "ANVIL_SESSION_SECRET" "--env" "ANVIL_TOKEN" "--" "` + bin + `"`,
 		"DynamicUser=yes",
 		"StateDirectory=herald-anvil",
-		"LoadCredentialEncrypted=ANVIL_SESSION_SECRET:" + file("anvil/session") + "\n",
-		"LoadCredentialEncrypted=ANVIL_TOKEN:" + file("anvil/token") + "\n",
+		"LoadCredentialEncrypted=ANVIL_SESSION_SECRET:" + file("anvil/ANVIL_SESSION_SECRET") + "\n",
+		"LoadCredentialEncrypted=ANVIL_TOKEN:" + file("anvil/ANVIL_TOKEN") + "\n",
 		"IPAddressDeny=10.0.0.0/8\n",
 		"IPAddressDeny=100.64.0.0/10\n",
 		"IPAddressDeny=169.254.0.0/16\n",
@@ -104,7 +101,7 @@ func TestApplyNative(t *testing.T) {
 	if strings.Contains(unit, "s3cret") {
 		t.Error("a secret value is in the unit file")
 	}
-	if v, err := rt.Store.Get(t.Context(), "anvil/token"); err != nil || len(v) != 64 {
+	if v, err := rt.Store.Get(t.Context(), "anvil/ANVIL_TOKEN"); err != nil || len(v) != 64 {
 		t.Errorf("generated secret not stored: %q, %v", v, err)
 	}
 	calls := readLog(t, log)
@@ -127,10 +124,9 @@ func TestQuoteUnit(t *testing.T) {
 func TestApplyNative_Refusals(t *testing.T) {
 	sum := strings.Repeat("a", 64)
 	for name, in := range map[string]NativeApply{
-		"another stack's key": {Stack: "anvil", Binary: sum, Secrets: []config.SecretRef{{Key: "budget/x", Type: "env", Target: "X"}}},
-		"reserved key":        {Stack: "anvil", Binary: sum, Secrets: []config.SecretRef{{Key: "herald/github_token", Type: "env", Target: "X"}}},
-		"key path":            {Stack: "anvil", Binary: sum, Secrets: []config.SecretRef{{Key: "anvil/../budget/x", Type: "env", Target: "X"}}},
-		"credential path":     {Stack: "anvil", Binary: sum, Secrets: []config.SecretRef{{Key: "anvil/x", Type: "credential", Target: "../age.key"}}},
+		"another stack's key": {Stack: "anvil", Binary: sum, Secrets: config.Secrets{"../budget/X": "manual"}},
+		"option":              {Stack: "anvil", Binary: sum, Secrets: config.Secrets{"--env": "manual"}},
+		"unknown kind":        {Stack: "anvil", Binary: sum, Secrets: config.Secrets{"X": ""}},
 		"binary path":         {Stack: "anvil", Binary: "../../../bin/sh"},
 	} {
 		t.Run(name, func(t *testing.T) {

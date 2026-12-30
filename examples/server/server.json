@@ -1,7 +1,0 @@
-{
-  "server": "lab",
-  "stacks": {
-    "web": {"runtime": "compose", "repo": "example/web", "branch": "main", "release": "approval", "domain": "web.example.com", "port": 8080},
-    "cache": {"runtime": "quadlet"}
-  }
-}

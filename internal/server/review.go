@@ -80,7 +80,12 @@ func (s server) reviewDiff(ctx context.Context, base, tip string) (string, error
 		}
 		base = strings.TrimSpace(baseTree)
 	}
-	diff, err := read(s.git(ctx, "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--full-index", base, tip, "--", "server.json", "stacks"), maxDiff)
+	// A proposal can bring Git attributes that hide a change. This file wins over
+	// them, and Git then shows every text as text and names every binary file.
+	if err := save(filepath.Join(s.repo(), "info", "attributes"), []byte("* !diff\n"), 0600); err != nil {
+		return "", err
+	}
+	diff, err := read(s.git(ctx, "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--full-index", base, tip, "--", "stacks"), maxDiff)
 	if err != nil {
 		return "", fmt.Errorf("cannot display complete infrastructure diff, split the push: %w", err)
 	}
@@ -125,8 +130,8 @@ func (s server) decisions(ctx context.Context, j *journal, tip string) error {
 					rec.result("rejected", nil)
 					rec.Rejected = r.Revision
 					j.Records[key] = rec
-					if cfg, err := s.verify(ctx, j.Approved); err == nil {
-						s.report(ctx, cfg.Stacks[key].Repo, key, r.Revision, "failure")
+					if stacks, err := s.verify(ctx, j.Approved); err == nil {
+						s.report(ctx, stacks[key].Repo, key, r.Revision, "failure")
 					}
 				}
 			case key == "":

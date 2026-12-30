@@ -3,17 +3,19 @@
 The [upgrade command](deploy.md#upgrades) accepts existing Herald 6 installations only. Moving from Herald 5 needs a fresh host. There is no in-place conversion. Keep the v5 server running until the new one works.
 
 1. Prepare the new host and [install Herald](../README.md#install).
-2. Translate `config.yml` into [server.json and stacks/](config.md).
-3. Set the secrets again with `sudo herald secret set`.
+2. Translate each stack of `config.yml` into [one directory below stacks/](config.md).
+3. Set the secrets again with `sudo herald secret set`. **Do this before the first deploy.** Herald creates a missing secret, and a new key or password does not fit the old data.
 4. Copy the app data.
 5. Push, approve, and test each route before you move DNS.
 
 | Herald 5 | Now |
 | --- | --- |
-| `config.yml` | `server.json` |
+| `config.yml` | `stacks/NAME/stack.yml`, one per stack. The ACME email and other global options go into `/etc/herald/Caddyfile` |
 | `auto_deploy`, `tag_pattern` | `release` |
-| Compose file in the app repository, plus `override` | One `compose.yml` in the infrastructure repository |
-| Caddy labels | `domain` and `port` |
+| Compose file in the app repository, plus `override` | One `compose.yml` in the stack directory |
+| `key`, `target`, `type`, `generate` and `length` of a secret | `NAME: manual`, or an encoding. The name is the variable |
+| `/opt/deploy/NAME` | `docker compose -p herald-NAME exec` works without any file |
+| Caddy labels | `routes` |
 | `limits`, `allow_private`, `native.allow`, `native.args`, `native.env` | Not available. [Fixed rules](config.md#runtimes) apply |
 | Several units or `.volume` files per Quadlet stack | One `app.container`, with bind mounts for data |
 | Status page, preview, `update_script` | Not available |

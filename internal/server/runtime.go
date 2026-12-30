@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,25 +16,26 @@ import (
 	"github.com/nogo/herald/internal/helper"
 )
 
-// apply starts one resolved version. rev is the approved infrastructure that
-// supplies the definition. previous is the last version that ran.
-func (s server) apply(ctx context.Context, rev, name string, spec stack, version, previous string) error {
+// apply starts one resolved version. The files come from the approved commit.
+// previous is the last version that ran.
+func (s server) apply(ctx context.Context, name string, spec stack, version, previous string) error {
 	switch spec.Runtime {
+	case "": // only a route
+		return nil
 	case "podman":
 		return s.podman(ctx, name, version)
 	case "native":
-		return s.native(ctx, rev, name, spec)
+		return s.native(ctx, name, spec)
+	case "quadlet":
+		units, err := s.units(ctx, name, version, spec)
+		if err != nil {
+			return err
+		}
+		return s.quadlet(ctx, helper.QuadletApply{Stack: name, Units: units, Secrets: spec.Secrets})
 	}
-	definition, err := s.definition(ctx, rev, name, spec)
+	definition, err := s.composeFile(ctx, spec)
 	if err != nil {
 		return err
-	}
-	if spec.Runtime == "quadlet" {
-		// Only pull published images through the privileged helper. Never build as root.
-		if spec.Repo != "" {
-			definition = strings.ReplaceAll(definition, "@IMAGE@", "ghcr.io/"+strings.ToLower(spec.Repo)+":"+version)
-		}
-		return s.quadlet(ctx, name, definition, spec)
 	}
 	if spec.Repo != "" {
 		s.say(name, "building the image")
@@ -95,19 +97,19 @@ func (s server) pruneImages(ctx context.Context, name string, keep ...string) {
 	}
 }
 
-func (s server) compose(ctx context.Context, name, definition string, refs []config.SecretRef) error {
+func (s server) compose(ctx context.Context, name, definition string, secrets config.Secrets) error {
 	dir := filepath.Join(s.dir, "compose", name)
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
 	path := filepath.Join(dir, "compose.yml")
 	var env []string
-	if len(refs) > 0 {
+	if len(secrets) > 0 {
 		client, err := helper.Dial(s.helperSocket)
 		if err != nil {
 			return err
 		}
-		vars, err := client.ResolveSecrets(ctx, refs)
+		vars, err := client.ResolveSecrets(ctx, name, secrets)
 		if err != nil {
 			return err
 		}
@@ -169,12 +171,11 @@ func (s server) project(ctx context.Context, name string, args ...string) *exec.
 	return c
 }
 
-func (s server) quadlet(ctx context.Context, name, definition string, spec stack) error {
+func (s server) quadlet(ctx context.Context, in helper.QuadletApply) error {
 	client, err := helper.Dial(s.helperSocket)
 	if err != nil {
 		return err
 	}
-	in := helper.QuadletApply{Stack: name, Units: quadletUnits(name, definition), Secrets: spec.Secrets}
 	if err := client.PrepareQuadlet(ctx, in); err != nil {
 		return err
 	}
@@ -189,12 +190,12 @@ func (s server) podman(ctx context.Context, name, image string) error {
 	return client.ApplyImage(ctx, helper.ImageApply{Stack: name, Image: image})
 }
 
-func (s server) native(ctx context.Context, rev, name string, spec stack) error {
+func (s server) native(ctx context.Context, name string, spec stack) error {
 	client, err := helper.Dial(s.helperSocket)
 	if err != nil {
 		return err
 	}
-	c := s.git(ctx, "cat-file", "blob", rev+":stacks/"+name+"/app")
+	c := s.git(ctx, "cat-file", "blob", spec.files["app"].object)
 	r, err := c.StdoutPipe()
 	if err != nil {
 		return err
@@ -215,7 +216,10 @@ func (s server) native(ctx context.Context, rev, name string, spec stack) error 
 }
 
 func (s server) stop(ctx context.Context, name, runtime string) error {
-	if runtime == "compose" {
+	switch runtime {
+	case "": // only a route, and writeRoutes drops it
+		return nil
+	case "compose":
 		if err := s.project(ctx, name, "down").Run(); err != nil {
 			return composeError("compose down failed", name)
 		}
@@ -237,65 +241,74 @@ func (s server) stop(ctx context.Context, name, runtime string) error {
 	}
 }
 
-func quadletUnits(name, definition string) map[string]string {
-	return map[string]string{name + ".container": definition, name + ".network": "[Network]\n"}
+// composeFile returns compose.yml with @IMAGE@ still in it.
+func (s server) composeFile(ctx context.Context, spec stack) (string, error) {
+	text, err := s.text(ctx, spec, "compose.yml")
+	if err == nil && spec.Repo != "" && !strings.Contains(text, "@IMAGE@") {
+		err = errors.New("compose.yml needs @IMAGE@")
+	}
+	return text, err
 }
 
-func (s server) definition(ctx context.Context, rev, name string, spec stack) (string, error) {
-	file := "compose.yml"
-	if spec.Runtime == "quadlet" {
-		file = "app.container"
+// units renders app.container and its network. Images come from the registry
+// only: root never builds.
+func (s server) units(ctx context.Context, name, version string, spec stack) (map[string]string, error) {
+	text, err := s.text(ctx, spec, "app.container")
+	if err != nil {
+		return nil, err
 	}
-	definition, err := read(s.git(ctx, "cat-file", "blob", rev+":stacks/"+name+"/"+file), 1<<20)
-	if err != nil || strings.TrimSpace(definition) == "" {
-		return "", fmt.Errorf("%s: supply %s as text up to 1 MiB", name, file)
+	if spec.Repo != "" {
+		if !strings.Contains(text, "@IMAGE@") {
+			return nil, errors.New("app.container needs @IMAGE@")
+		}
+		text = strings.ReplaceAll(text, "@IMAGE@", "ghcr.io/"+strings.ToLower(spec.Repo)+":"+version)
 	}
-	if !reviewable(definition) {
-		return "", fmt.Errorf("%s: %s: %w", name, file, errHidden)
-	}
-	if spec.Repo != "" && !strings.Contains(definition, "@IMAGE@") {
-		return "", fmt.Errorf("%s: %s needs @IMAGE@", name, file)
-	}
-	return definition, nil
+	return map[string]string{name + ".container": text, name + ".network": "[Network]\n"}, nil
 }
 
-// Inspect files without starting a runtime or interpreting proposed code.
-func (s server) checkFiles(ctx context.Context, rev string, cfg manifest) error {
-	for name, spec := range cfg.Stacks {
-		if spec.Runtime == "podman" {
-			if _, err := s.image(ctx, rev, name); err != nil {
-				return err
-			}
-			continue
+// checkFiles inspects a push without starting a runtime or running what it proposes.
+func (s server) checkFiles(ctx context.Context, stacks map[string]stack) error {
+	for _, name := range slices.Sorted(maps.Keys(stacks)) {
+		if err := s.checkStack(ctx, name, stacks[name]); err != nil {
+			return fmt.Errorf("stacks/%s: %w", name, err)
 		}
-		if spec.Runtime == "native" {
-			kind, err := read(s.git(ctx, "cat-file", "-t", rev+":stacks/"+name+"/app"), 16)
-			if err != nil || strings.TrimSpace(kind) != "blob" {
-				return fmt.Errorf("%s: missing native app", name)
+	}
+	return checkRoutes(stacks)
+}
+
+func (s server) checkStack(ctx context.Context, name string, spec stack) error {
+	switch spec.Runtime {
+	case "":
+		for path := range spec.files {
+			if path == "compose.yml" || path == "app" || path == "image" || path == "app.container" {
+				return fmt.Errorf("stack.yml has no runtime, so nothing would start %s", path)
 			}
-			continue
 		}
-		definition, err := s.definition(ctx, rev, name, spec)
+		return nil
+	case "podman":
+		_, err := s.image(ctx, spec)
+		return err
+	case "native":
+		if _, ok := spec.files["app"]; !ok {
+			return errors.New("missing native app")
+		}
+		return nil
+	case "quadlet":
+		units, err := s.units(ctx, name, "latest", spec)
 		if err != nil {
 			return err
 		}
-		if spec.Runtime == "quadlet" {
-			if spec.Repo != "" {
-				definition = strings.ReplaceAll(definition, "@IMAGE@", "ghcr.io/"+strings.ToLower(spec.Repo)+":"+rev)
-			}
-			if err := helper.CheckQuadlet(name, quadletUnits(name, definition)); err != nil {
-				return err
-			}
-		}
+		return helper.CheckQuadlet(name, units)
 	}
-	return nil
+	_, err := s.composeFile(ctx, spec)
+	return err
 }
 
-func (s server) image(ctx context.Context, rev, name string) (string, error) {
-	raw, err := read(s.git(ctx, "cat-file", "blob", rev+":stacks/"+name+"/image"), 321)
+func (s server) image(ctx context.Context, spec stack) (string, error) {
+	raw, err := read(s.git(ctx, "cat-file", "blob", spec.files["image"].object), 321)
 	img := strings.TrimSuffix(raw, "\n")
 	if err != nil || !helper.ValidImage(img) {
-		return "", fmt.Errorf("stacks/%s/image needs a fully qualified repository@sha256:digest", name)
+		return "", errors.New("image needs a fully qualified repository@sha256:digest")
 	}
 	return img, nil
 }

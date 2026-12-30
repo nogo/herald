@@ -139,7 +139,9 @@ esac
 	}
 	put(t, filepath.Join(app, "Dockerfile"), "FROM scratch\n")
 	first := commit(app, "app")
-	put(t, filepath.Join(infra, "server.json"), `{"server":"test","stacks":{"web":{"runtime":"compose","repo":"demo/app","branch":"main"},"job":{"runtime":"native"},"cache":{"runtime":"quadlet"}}}`)
+	put(t, filepath.Join(infra, "stacks/web/stack.yml"), "runtime: compose\nrepo: demo/app\nbranch: main\n")
+	put(t, filepath.Join(infra, "stacks/job/stack.yml"), "runtime: native\n")
+	put(t, filepath.Join(infra, "stacks/cache/stack.json"), `{"runtime": "quadlet"}`)
 	put(t, filepath.Join(infra, "stacks/web/compose.yml"), "services:\n  app:\n    image: '@IMAGE@'\n")
 	put(t, filepath.Join(infra, "stacks/job/app"), "test executable")
 	put(t, filepath.Join(infra, "stacks/cache/app.container"), "[Container]\nImage=localhost/cache\nNetwork=cache.network\n")
@@ -149,7 +151,7 @@ esac
 	if !strings.Contains(push(false), "@IMAGE@") {
 		t.Fatal("missing image placeholder accepted")
 	}
-	put(t, filepath.Join(infra, "stacks/web/compose.yml"), "@IMAGE@"+strings.Repeat("x", 193<<10))
+	put(t, filepath.Join(infra, "stacks/web/compose.yml"), "# @IMAGE@ "+strings.Repeat("x", 193<<10))
 	commit(infra, "too large for review")
 	if !strings.Contains(push(false), "split the push") {
 		t.Fatal("unreviewable push succeeded")
@@ -264,7 +266,12 @@ esac
 		t.Fatal(err)
 	}
 	version(third)
-	put(t, filepath.Join(infra, "server.json"), `{"server":"test","stacks":{"web":{"runtime":"compose","repo":"demo/app","branch":"main","release":"approval"}}}`)
+	for _, name := range []string{"job", "cache"} {
+		if err := os.RemoveAll(filepath.Join(infra, "stacks", name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put(t, filepath.Join(infra, "stacks/web/stack.yml"), "runtime: compose\nrepo: demo/app\nbranch: main\nrelease: approval\n")
 	commit(infra, "protect app releases")
 	push(true)
 	decide("approve")
@@ -318,7 +325,7 @@ esac
 		t.Fatal("sync reopened rejected infrastructure")
 	}
 
-	put(t, filepath.Join(infra, "server.json"), `{"server":"test","stacks":{"web":{"runtime":"compose","repo":"demo/app","branch":"main","release":"manual"}}}`)
+	put(t, filepath.Join(infra, "stacks/web/stack.yml"), "runtime: compose\nrepo: demo/app\nbranch: main\nrelease: manual\n")
 	commit(infra, "manual releases")
 	push(true)
 	decide("approve")
@@ -337,7 +344,7 @@ esac
 	git(t, app, true, "tag", "v1.10.0")
 	commit(app, "preview")
 	git(t, app, true, "tag", "v2.0.0-rc1")
-	put(t, filepath.Join(infra, "server.json"), `{"server":"test","stacks":{"web":{"runtime":"compose","repo":"demo/app","release":"tagged"}}}`)
+	put(t, filepath.Join(infra, "stacks/web/stack.yml"), "runtime: compose\nrepo: demo/app\nrelease: tagged\n")
 	commit(infra, "stable releases")
 	push(true)
 	decide("approve")
@@ -362,15 +369,11 @@ func TestServerExample(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := server{id: "lab", dir: dir, origin: "https://review.example.com"}
-	cfg, err := s.verify(t.Context(), head)
-	if err != nil || cfg.Stacks["web"].Release != "approval" {
+	stacks, err := s.verify(t.Context(), head)
+	if err != nil || stacks["web"].Release != "approval" {
 		t.Fatalf("example: %v", err)
 	}
-	data, err := os.ReadFile(filepath.Join(dir, "stacks/cache/app.container"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := helper.CheckQuadlet("cache", map[string]string{"cache.network": "[Network]\n", "cache.container": string(data)}); err != nil {
+	if err := s.checkFiles(t.Context(), stacks); err != nil {
 		t.Fatal(err)
 	}
 }

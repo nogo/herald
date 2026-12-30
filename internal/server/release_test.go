@@ -143,12 +143,27 @@ func (f fixture) commit(dir string) string {
 	return git(f.t, dir, true, "rev-parse", "HEAD")
 }
 
-func (f fixture) propose(manifest string) {
+// stack writes a stack.yml and the compose.yml that most tests need.
+func (f fixture) stack(name, definition string) {
 	f.t.Helper()
-	put(f.t, filepath.Join(f.infra, "server.json"), manifest)
-	put(f.t, filepath.Join(f.infra, "stacks/web/compose.yml"), "services:\n  app:\n    image: '@IMAGE@'\n")
+	dir := filepath.Join(f.infra, "stacks", name)
+	put(f.t, filepath.Join(dir, "stack.yml"), definition)
+	if strings.Contains(definition, "compose") {
+		put(f.t, filepath.Join(dir, "compose.yml"), "services:\n  app:\n    image: '@IMAGE@'\n")
+	}
+}
+
+// push commits the infrastructure and returns what the server answers.
+func (f fixture) push(ok bool) string {
+	f.t.Helper()
 	f.commit(f.infra)
-	git(f.t, f.infra, true, "push", f.repo(), "main")
+	return git(f.t, f.infra, ok, "push", "--force", f.repo(), "HEAD:main")
+}
+
+func (f fixture) propose(name, definition string) {
+	f.t.Helper()
+	f.stack(name, definition)
+	f.push(true)
 }
 
 func (f fixture) run(operation, stack string) {
@@ -170,14 +185,17 @@ func (f fixture) decide(action string) {
 	f.run("drain", "")
 }
 
-const protected = `{"server":"test","stacks":{"web":{"runtime":"compose","repo":"demo/app","branch":"main","release":"approval","domain":"web.example.com","port":8080}}}`
+const (
+	continuous = "runtime: compose\nrepo: demo/app\nbranch: main\n"
+	protected  = continuous + "release: approval\nroutes:\n  web.example.com: 8080\n"
+)
 
 // Asking for a release of a stopped stack is not the release itself. Caddy
 // must not route to its port until the operator approves.
 func TestDeploy_HeldStackStaysHeldUntilApproval(t *testing.T) {
 	log := fakeDocker(t, "")
 	f := newFixture(t)
-	f.propose(protected)
+	f.propose("web", protected)
 	f.decide("approve") // infrastructure
 	f.decide("approve") // first release
 	if !strings.Contains(contents(t, f.routes), "web.example.com") {
@@ -218,7 +236,7 @@ func TestDeploy_HeldStackStaysHeldUntilApproval(t *testing.T) {
 func TestDrain_InvalidMarkerNeverApprovesOrBlocks(t *testing.T) {
 	fakeDocker(t, "")
 	f := newFixture(t)
-	f.propose(protected)
+	f.propose("web", protected)
 	items, err := f.reviews.List()
 	if err != nil || len(items) != 1 {
 		t.Fatalf("pending: %v %+v", err, items)
@@ -259,7 +277,8 @@ func TestDeploy_HelperGetsTheApprovedImage(t *testing.T) {
 	t.Cleanup(func() { srv.Close() })
 
 	digest := "registry.example.com/org/app@sha256:" + strings.Repeat("a", 64)
-	put(t, filepath.Join(f.infra, "server.json"), `{"server":"test","stacks":{"mail":{"runtime":"podman"},"web":{"runtime":"quadlet","repo":"demo/app","branch":"main"}}}`)
+	f.stack("mail", "runtime: podman\n")
+	f.stack("web", "runtime: quadlet\nrepo: demo/app\nbranch: main\n")
 	put(t, filepath.Join(f.infra, "stacks/web/app.container"), "[Container]\nImage=@IMAGE@\nNetwork=none\n")
 	image := filepath.Join(f.infra, "stacks/mail/image")
 	for name, content := range map[string]string{
@@ -271,7 +290,7 @@ func TestDeploy_HelperGetsTheApprovedImage(t *testing.T) {
 	} {
 		put(t, image, content)
 		f.commit(f.infra)
-		if got := git(t, f.infra, false, "push", f.repo(), "main"); !strings.Contains(got, "stacks/mail/image needs") {
+		if got := git(t, f.infra, false, "push", f.repo(), "main"); !strings.Contains(got, "stacks/mail: image needs") {
 			t.Errorf("%s: %s", name, got)
 		}
 	}
@@ -340,7 +359,7 @@ func TestDrain_UnreachableSourceFailsAndSyncRecovers(t *testing.T) {
 			}
 		})
 	}
-	f.propose(protected)
+	f.propose("web", protected)
 	f.decide("approve") // infrastructure
 	items, err := f.reviews.List()
 	if err != nil || len(items) != 1 {
@@ -380,7 +399,7 @@ func TestDrain_UnreachableSourceFailsAndSyncRecovers(t *testing.T) {
 func TestDeploy_UnreachableSourceKeepsHold(t *testing.T) {
 	fakeDocker(t, "")
 	f := newFixture(t)
-	f.propose(strings.Replace(protected, `"release":"approval",`, "", 1))
+	f.propose("web", strings.Replace(protected, "release: approval\n", "", 1))
 	f.decide("approve")
 	f.run("down", "web")
 	f.offline(func() {
@@ -427,19 +446,6 @@ func TestCommit_NewestTagNamesItsCommit(t *testing.T) {
 		git(t, f.app, true, "branch", tag[0])
 		if got, err := spec.commit(t.Context()); err != nil || got != want {
 			t.Fatalf("%v: got %s, %v, want %s", tag, got, err, want)
-		}
-	}
-}
-
-// A secret key becomes a path that root opens.
-func TestCheckPush_SecretKeyStaysInItsStack(t *testing.T) {
-	f := newFixture(t)
-	put(t, filepath.Join(f.infra, "stacks/web/compose.yml"), "services: {}\n")
-	for key, ok := range map[string]bool{"web/api_token.v2": true, "db/token": false, "web/../db/token": false, "web/a/b": false, "web/.next-1": false} {
-		put(t, filepath.Join(f.infra, "server.json"), fmt.Sprintf(`{"server":"test","stacks":{"web":{"runtime":"compose","secrets":[{"key":%q,"type":"env","target":"APP_TOKEN"}]}}}`, key))
-		f.commit(f.infra)
-		if out := git(t, f.infra, ok, "push", "--force", f.repo(), "HEAD:main"); !ok && !strings.Contains(out, "invalid secret reference") {
-			t.Errorf("%s: %s", key, out)
 		}
 	}
 }

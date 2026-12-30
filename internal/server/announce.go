@@ -176,6 +176,22 @@ func recordNews(name string, r record, active bool) news {
 	return n
 }
 
+// serves lists the live routes of a stack. No file has all of them together.
+func (r record) serves() []string {
+	if r.Held {
+		return nil
+	}
+	var lines []string
+	for _, domain := range slices.Sorted(maps.Keys(r.Routes)) {
+		to := r.Routes[domain].Target
+		if digits.MatchString(to) {
+			to = "port " + to
+		}
+		lines = append(lines, "https://"+domain+" to "+to)
+	}
+	return lines
+}
+
 // snapshot reads the journal and reports whether a worker is active. Without a
 // worker it holds the lock while it reads, so that work which starts in between
 // never looks interrupted.
@@ -203,7 +219,11 @@ func (s server) status(ctx context.Context, art bool) error {
 		}
 	}
 	for _, key := range slices.Sorted(maps.Keys(j.Pending)) {
-		add(s.requestNews(j.Pending[key]))
+		n := s.requestNews(j.Pending[key])
+		if r := j.Records[key]; r.Outcome == "awaiting approval" {
+			n.more = r.serves() // the request replaces the line of the record
+		}
+		add(n)
 	}
 	if j.Owed.any() && !active {
 		add(news{name: s.id, text: "the worker stopped before it reached every stack", next: []string{"sudo herald sync"}, needsYou: true, failed: true})
@@ -211,13 +231,15 @@ func (s server) status(ctx context.Context, art bool) error {
 	for _, name := range slices.Sorted(maps.Keys(j.Records)) {
 		// The open request says it better.
 		if _, open := j.Pending[name]; !open || j.Records[name].Outcome != "awaiting approval" {
-			add(recordNews(name, j.Records[name], active))
+			n := recordNews(name, j.Records[name], active)
+			n.more = append(n.more, j.Records[name].serves()...)
+			add(n)
 		}
 	}
 	// A manual stack has no record until its first deploy. Best effort: without
 	// the manifest, the journal is still right about everything else.
-	if cfg, err := s.verify(ctx, j.Approved); err == nil {
-		for _, name := range slices.Sorted(maps.Keys(cfg.Stacks)) {
+	if stacks, err := s.verify(ctx, j.Approved); err == nil {
+		for _, name := range slices.Sorted(maps.Keys(stacks)) {
 			if _, ok := j.Records[name]; !ok {
 				add(news{name: name, text: "approved, but never deployed", next: []string{"sudo herald deploy " + name}, needsYou: !active})
 			}

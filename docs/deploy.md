@@ -1,6 +1,6 @@
 # Deploy flows
 
-A stack is one named workload. Infrastructure is `server.json` and `stacks/`. A release is one commit of an app repository.
+A stack is one named workload. Infrastructure is `stacks/`, with one directory per stack. A release is one commit of an app repository.
 
 ## Local approval
 
@@ -12,7 +12,7 @@ Read the full revision and diff. Type `yes` to submit or press Enter to cancel. 
 
 On web hosts, follow these steps.
 
-1. The agent pushes to `main`. Git refuses a push that is not a fast-forward, does not parse, or breaks a rule for units.
+1. The agent pushes to `main`. Git refuses a push that is not a fast-forward, does not parse, or breaks a rule for units or routes.
 2. The push prints a link. Nothing runs yet.
 3. You sign in with your passkey and read the diff against the last approved commit.
 4. You approve or reject. Each decision needs your passkey again.
@@ -60,7 +60,7 @@ To remove a stack, run `down NAME` first. Then delete it from the repository. He
 | `waits for approval`, `rejected` | The current commit has no approval |
 | `stopped`, `could not be stopped` | The result of `down` |
 
-Commits show their first 7 digits. `deployed` does not prove that the app still runs or that the public URL works. Herald does not roll back. Push a fix, or revert and push.
+Below each stack, `sudo herald` lists its live routes. Commits show their first 7 digits. `deployed` does not prove that the app still runs or that the public URL works. Herald does not roll back. Push a fix, or revert and push.
 
 Where to look when something fails:
 

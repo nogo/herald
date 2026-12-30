@@ -19,10 +19,8 @@ func newPair(t *testing.T, webRelease string) (f fixture, log string) {
 	t.Helper()
 	log = fakeDocker(t, " *'herald-alpha:'*) [ -z \"$HANG\" ] || exec sleep 60;;")
 	f = newFixture(t)
-	put(t, filepath.Join(f.infra, "stacks/alpha/compose.yml"), "services:\n  app:\n    image: '@IMAGE@'\n")
-	f.propose(`{"server":"test","stacks":{
-		"alpha":{"runtime":"compose","repo":"demo/app","branch":"main"},
-		"web":{"runtime":"compose","repo":"demo/app","branch":"main","release":"` + webRelease + `"}}}`)
+	f.stack("alpha", continuous)
+	f.propose("web", continuous+"release: "+webRelease+"\n")
 	f.decide("approve")
 	return f, log
 }
@@ -204,7 +202,7 @@ func TestDrain_HungStackDoesNotStopTheNext(t *testing.T) {
 func TestDown_HungStopEnds(t *testing.T) {
 	fakeDocker(t, " *' down') exec sleep 60;;")
 	f := newFixture(t)
-	f.propose(`{"server":"test","stacks":{"web":{"runtime":"compose","repo":"demo/app","branch":"main"}}}`)
+	f.propose("web", continuous)
 	f.decide("approve")
 	f.limit = 300 * time.Millisecond
 	if err := f.locked(t.Context(), "down", "web"); err == nil {

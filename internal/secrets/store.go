@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -136,11 +137,12 @@ func (s *Store) Delete(key string) error {
 	return nil
 }
 
-// Ensure checks that every secret exists, and generates the missing ones that
-// may be generated.
-func (s *Store) Ensure(ctx context.Context, refs []config.SecretRef) error {
-	for _, ref := range refs {
-		path, err := s.Path(ref.Key)
+// Ensure checks that a stack has every secret, and creates the missing ones that
+// Herald may create.
+func (s *Store) Ensure(ctx context.Context, stack string, wanted config.Secrets) error {
+	for _, name := range slices.Sorted(maps.Keys(wanted)) {
+		key := stack + "/" + name
+		path, err := s.Path(key)
 		if err != nil {
 			return err
 		}
@@ -148,36 +150,36 @@ func (s *Store) Ensure(ctx context.Context, refs []config.SecretRef) error {
 		if err == nil {
 			continue
 		}
-		if !errors.Is(err, fs.ErrNotExist) || ref.Generate == "" {
-			return missing(ref.Key, err)
+		if !errors.Is(err, fs.ErrNotExist) || wanted[name] == config.Manual {
+			return missing(key, err)
 		}
-		value, err := Generate(ref.Generate, ref.Length)
+		value, err := Generate(wanted[name], 0)
 		if err != nil {
-			return fmt.Errorf("generating secret %s: %w", ref.Key, err)
+			return fmt.Errorf("generating secret %s: %w", key, err)
 		}
-		written, err := s.SetIfAbsent(ctx, ref.Key, value)
+		written, err := s.SetIfAbsent(ctx, key, value)
 		if err != nil {
 			return err
 		}
 		if written {
-			slog.Info("generated secret", "key", ref.Key)
+			slog.Info("generated secret", "key", key)
 		}
 	}
 	return nil
 }
 
-// Values returns the decrypted value for each target, see Ensure.
-func (s *Store) Values(ctx context.Context, refs []config.SecretRef) (map[string]string, error) {
-	if err := s.Ensure(ctx, refs); err != nil {
+// Values returns the decrypted value for each name, see Ensure.
+func (s *Store) Values(ctx context.Context, stack string, wanted config.Secrets) (map[string]string, error) {
+	if err := s.Ensure(ctx, stack, wanted); err != nil {
 		return nil, err
 	}
 	values := map[string]string{}
-	for _, ref := range refs {
-		value, err := s.Get(ctx, ref.Key)
+	for name := range wanted {
+		value, err := s.Get(ctx, stack+"/"+name)
 		if err != nil {
 			return nil, err
 		}
-		values[ref.Target] = value
+		values[name] = value
 	}
 	return values, nil
 }

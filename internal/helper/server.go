@@ -128,7 +128,8 @@ const OpSecretsResolve = "/v1/secrets/resolve"
 
 // SecretsCall names the secrets of a Compose stack.
 type SecretsCall struct {
-	Refs []config.SecretRef `json:"refs"`
+	Stack   string         `json:"stack"`
+	Secrets config.Secrets `json:"secrets"`
 }
 
 // SecretValues maps environment variables to values.
@@ -143,14 +144,17 @@ func (s *Server) resolveSecrets(ctx context.Context, c caller, in SecretsCall) (
 	if c != callerRoot && (s.WorkerHasDocker == nil || !s.WorkerHasDocker()) {
 		return SecretValues{}, refuse("the herald user may not read stack secrets without Docker access")
 	}
-	env, err := s.Store.Values(ctx, in.Refs)
+	if err := checkSecrets(in.Stack, in.Secrets); err != nil {
+		return SecretValues{}, err
+	}
+	env, err := s.Store.Values(ctx, in.Stack, in.Secrets)
 	if err != nil {
 		return SecretValues{}, err
 	}
-	for target, value := range env {
+	for name, value := range env {
 		// Whatever reads an environment line by line would see a second variable.
 		if strings.ContainsAny(value, "\r\n") {
-			return SecretValues{}, fmt.Errorf("the secret for %s has several lines, and an environment variable takes one", target)
+			return SecretValues{}, fmt.Errorf("the secret for %s has several lines, and an environment variable takes one", name)
 		}
 	}
 	return SecretValues{Env: env}, nil

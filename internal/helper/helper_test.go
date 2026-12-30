@@ -63,24 +63,27 @@ func TestPolicy_WorkerOverSocket(t *testing.T) {
 	}
 	docker := false
 	c := serve(t, &Server{Store: store, WorkerUID: os.Getuid(), WorkerHasDocker: func() bool { return docker }, Logger: discard()})
-	resolve := SecretsCall{Refs: []config.SecretRef{{Key: "budget/session", Target: "S", Type: "env"}}}
+	resolve := SecretsCall{Stack: "budget", Secrets: config.Secrets{"session": "manual"}}
 
 	if _, err := post[SecretValues](t, c, OpSecretsResolve, resolve); !errors.Is(err, sockhttp.ErrRefused) {
 		t.Errorf("resolve without Docker: %v, want refused", err)
 	}
 	docker = true
 	out, err := post[SecretValues](t, c, OpSecretsResolve, resolve)
-	if err != nil || out.Env["S"] != "s3cret" {
+	if err != nil || out.Env["session"] != "s3cret" {
 		t.Errorf("resolve with Docker: %v, %v", out.Env, err)
 	}
-	resolve.Refs[0].Key = "budget/../../etc/shadow"
-	if out, err := post[SecretValues](t, c, OpSecretsResolve, resolve); err == nil {
-		t.Errorf("read outside the store: %v", out)
+	for _, outside := range []SecretsCall{
+		{Stack: "budget", Secrets: config.Secrets{"../../etc/shadow": "manual"}},
+		{Stack: "../etc", Secrets: config.Secrets{"shadow": "manual"}},
+	} {
+		if out, err := post[SecretValues](t, c, OpSecretsResolve, outside); !errors.Is(err, sockhttp.ErrRefused) {
+			t.Errorf("%v: %v, %v, want refused", outside, out, err)
+		}
 	}
 	if err := store.Set(t.Context(), "budget/session", "a\nADMIN=1"); err != nil {
 		t.Fatal(err)
 	}
-	resolve.Refs[0].Key = "budget/session"
 	if out, err := post[SecretValues](t, c, OpSecretsResolve, resolve); err == nil {
 		t.Errorf("a value of several lines became an environment variable: %v", out)
 	}
@@ -176,7 +179,7 @@ func TestApplyQuadlet_CreatesUserInstallsUnitsDeliversSecrets(t *testing.T) {
 			"mail.network":     "[Network]\n",
 			"mail-data.volume": "[Volume]\n",
 		},
-		Secrets: []config.SecretRef{{Key: "mail/admin", Target: "admin"}, {Key: "mail/gen", Target: "gen", Generate: "hex"}},
+		Secrets: config.Secrets{"admin": "manual", "gen": "hex"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -238,15 +241,14 @@ func TestApplyQuadlet_StopsRemovedServices(t *testing.T) {
 func TestApplyQuadlet_Refusals(t *testing.T) {
 	fakeBin(t)
 	for name, in := range map[string]QuadletApply{
-		"another stack's secret": {Stack: "mail", Units: map[string]string{"mail.container": container}, Secrets: []config.SecretRef{{Key: "budget/session", Target: "s"}}},
-		"reserved key":           {Stack: "mail", Units: map[string]string{"mail.container": container}, Secrets: []config.SecretRef{{Key: "herald/github_token", Target: "s"}}},
+		"another stack's secret": {Stack: "mail", Units: map[string]string{"mail.container": container}, Secrets: config.Secrets{"../budget/session": "manual"}},
+		"unknown secret kind":    {Stack: "mail", Units: map[string]string{"mail.container": container}, Secrets: config.Secrets{"S": "rot13"}},
 		"path in unit name":      {Stack: "mail", Units: map[string]string{"../mail.container": container}},
 		"foreign unit name":      {Stack: "mail", Units: map[string]string{"caddy.container": container}},
 		"kube":                   {Stack: "mail", Units: map[string]string{"mail.kube": ""}},
 		"pod":                    {Stack: "mail", Units: map[string]string{"mail.pod": "[Pod]\n"}},
 		"build":                  {Stack: "mail", Units: map[string]string{"mail.build": "[Build]\n"}},
 		"no units":               {Stack: "mail"},
-		"bad target":             {Stack: "mail", Units: map[string]string{"mail.container": container}, Secrets: []config.SecretRef{{Key: "mail/x", Target: "a/b"}}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			rt := newRuntime(t, newStore(t))

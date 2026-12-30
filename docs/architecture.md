@@ -32,7 +32,7 @@ you -----> caddy --> approvals --> decision
 - The worker consumes every marker, valid or not. The path unit starts it again while one exists.
 - Each stack has 15 minutes, a pass has no limit. When the time is over, the worker stops its command and hangs up on the helper, and the helper drops that work. Otherwise the next stack would wait for its lock.
 - `herald.drain.service` waits 2 seconds to collect a burst. It has no start limit, because systemd would then disable the path unit and with it all approvals.
-- Caddy routes come from successful deploys, not from the manifest.
+- Caddy routes come from successful deploys in the journal, not from `stack.yml`. When a domain moves, it follows the stack that was deployed last.
 - The helper identifies callers by their kernel user ID. It parses each Quadlet unit and installs its own version of it.
 
 ## Operator commands
@@ -47,7 +47,7 @@ Each account owns its own files, so a command has to run as the right one. When 
 | --- | --- |
 | `install` | Install and upgrade commands, embedded systemd units |
 | `cmd` | Helper, secret, credential launcher and version commands |
-| `internal/server` | Manifest, journal, release policy, worker and webhook |
+| `internal/server` | Stack definitions, routes, journal, release policy, worker and webhook |
 | `internal/approval` | WebAuthn, review page and decision files |
 | `internal/helper` | Privileged operations and their policy |
 | `internal/secrets` | Encrypted store |

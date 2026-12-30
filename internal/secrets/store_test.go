@@ -159,17 +159,17 @@ func TestSetIfAbsent_OneWriterWins(t *testing.T) {
 
 func TestValues_GeneratesOnceAndNamesWhatIsMissing(t *testing.T) {
 	s, _ := newStore(t)
-	refs := []config.SecretRef{{Key: "web/session", Target: "APP_SESSION", Generate: "hex", Length: 16}}
-	first, err := s.Values(t.Context(), refs)
-	if err != nil || len(first["APP_SESSION"]) != 32 {
+	wanted := config.Secrets{"APP_SESSION": "hex"}
+	first, err := s.Values(t.Context(), "web", wanted)
+	if err != nil || len(first["APP_SESSION"]) != 64 {
 		t.Fatalf("generated: %v %v", first, err)
 	}
-	second, err := s.Values(t.Context(), refs)
+	second, err := s.Values(t.Context(), "web", wanted)
 	if err != nil || second["APP_SESSION"] != first["APP_SESSION"] {
 		t.Fatalf("changed a generated value: %v %v", second, err)
 	}
-	refs = append(refs, config.SecretRef{Key: "web/token", Target: "APP_TOKEN"})
-	if _, err := s.Values(t.Context(), refs); err == nil || !strings.Contains(err.Error(), "herald secret set web/token") {
+	wanted["APP_TOKEN"] = config.Manual
+	if _, err := s.Values(t.Context(), "web", wanted); err == nil || !strings.Contains(err.Error(), "herald secret set web/APP_TOKEN") {
 		t.Fatalf("err = %v, want the command that fixes it", err)
 	}
 }

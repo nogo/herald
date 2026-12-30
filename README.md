@@ -2,7 +2,7 @@
 
 Deploy apps on one Linux server with a Git push and one binary. An agent proposes changes to the server. You read the diff and approve it with your passkey or in a local operator session. Each app then follows its own release policy.
 
-- **Infrastructure** is `server.json` and `stacks/` in a bare Git repository on the server. Nothing changes without your approval.
+- **Infrastructure** is `stacks/`, one directory per stack, in a bare Git repository on the server. Nothing changes without your approval.
 - **Apps** stay in their own GitHub repositories. They release on push, on a version tag, by hand, or after approval.
 - **Runtimes** are Podman Quadlet, a sandboxed native binary, Docker Compose, or a [host-managed Podman service](docs/config.md#host-managed-podman).
 
@@ -62,7 +62,7 @@ The installer accepts only a fresh host. There is no in-place conversion from He
 
 ## Deploy
 
-Start from [examples/server](examples/server). For a first push without Docker or GitHub, keep only the `cache` stack. Set `server` to the ID from the install command.
+Start from [examples/server](examples/server). For a first push without Docker or GitHub, keep only `stacks/cache`.
 
 ```sh
 git remote add lab herald@review.example.com:/var/lib/herald-server/server.git
@@ -79,7 +79,7 @@ sudo herald
 
 | Guide | For |
 | --- | --- |
-| [Configuration](docs/config.md) | `server.json`, runtimes, secrets, SSH, webhook |
+| [Configuration](docs/config.md) | `stack.yml`, routes, runtimes, secrets, SSH, webhook |
 | [Deploy flows](docs/deploy.md) | Approvals, releases, commands, recovery, upgrades |
 | [Security](docs/security.md) | Who can do what, and what you must protect |
 | [Architecture](docs/architecture.md) | Processes, accounts and packages |

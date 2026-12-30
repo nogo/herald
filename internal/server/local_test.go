@@ -66,7 +66,8 @@ func TestTerminalApproval_HiddenCharactersAreSpelledOut(t *testing.T) {
 	f := newFixture(t)
 	f.origin = "local"
 	out := f.out.(*bytes.Buffer)
-	put(t, filepath.Join(f.infra, "server.json"), `{"server":"test","stacks":{}}`)
+	fakeDocker(t, "")
+	f.stack("web", continuous+"release: manual\n")
 	readme := filepath.Join(f.infra, "stacks/web/README")
 	put(t, readme, "crlf\r\nteam \U0001F468\u200D\U0001F4BB\nlatin1 \xe9\n")
 	approve := func(want ...string) {
@@ -100,8 +101,7 @@ func TestResolveSHA(t *testing.T) {
 	bin := t.TempDir()
 	put(t, filepath.Join(bin, "runuser"), "#!/bin/sh\n[ \"$1 $2 $3\" = '-u herald --' ] || exit 1\nshift 3\nexec \"$@\"\n")
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
-	put(t, filepath.Join(f.infra, "server.json"), `{"server":"test","stacks":{}}`)
-	put(t, filepath.Join(f.infra, "stacks/web/README"), "text\n")
+	f.stack("web", continuous)
 	rev := f.commit(f.infra)
 	git(t, f.infra, true, "push", f.repo(), "main")
 

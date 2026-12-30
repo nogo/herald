@@ -104,7 +104,7 @@ exit 1
 func TestFollow_WaitsForTheWorkerAndShowsTheResult(t *testing.T) {
 	fakeDocker(t, " *' up '*) sleep 0.5;;")
 	f := newFixture(t)
-	f.propose(`{"server":"test","stacks":{"web":{"runtime":"compose","repo":"demo/app","branch":"main"}}}`)
+	f.propose("web", continuous)
 	items, err := f.reviews.List()
 	if err != nil || len(items) != 1 {
 		t.Fatalf("pending: %v %+v", err, items)
@@ -130,7 +130,7 @@ func TestFollow_WaitsForTheWorkerAndShowsTheResult(t *testing.T) {
 
 func TestFollow_GivesUpOnAWorkerThatNeverComes(t *testing.T) {
 	f := newFixture(t)
-	f.propose(protected)
+	f.propose("web", protected)
 	items, err := f.reviews.List()
 	if err != nil || len(items) != 1 {
 		t.Fatalf("pending: %v %+v", err, items)

@@ -164,7 +164,7 @@ func TestDeploy_FailureExplainsItselfUntilTheNextSuccess(t *testing.T) {
 	fakeDocker(t, " *' up '*) test ! -f \"$HOME/fail\" || exit 1;;")
 	f := newFixture(t)
 	out := f.out.(*bytes.Buffer)
-	f.propose(`{"server":"test","stacks":{"web":{"runtime":"compose","repo":"demo/app","branch":"main"}}}`)
+	f.propose("web", continuous)
 	f.decide("approve")
 	first := f.web().Version
 
@@ -196,7 +196,7 @@ func TestDeploy_FailureExplainsItselfUntilTheNextSuccess(t *testing.T) {
 func TestDeploy_UnknownStackNamesTheKnownOnes(t *testing.T) {
 	fakeDocker(t, "")
 	f := newFixture(t)
-	f.propose(protected)
+	f.propose("web", protected)
 	f.decide("approve")
 	for _, operation := range []string{"deploy", "down"} {
 		if err := f.locked(t.Context(), operation, "wbe"); err == nil || !strings.Contains(err.Error(), "this server has web") {
@@ -208,7 +208,7 @@ func TestDeploy_UnknownStackNamesTheKnownOnes(t *testing.T) {
 func TestStatus_ManualStackAsksForItsFirstDeploy(t *testing.T) {
 	fakeDocker(t, "")
 	f := newFixture(t)
-	f.propose(strings.Replace(protected, `"release":"approval"`, `"release":"manual"`, 1))
+	f.propose("web", strings.Replace(protected, "release: approval", "release: manual", 1))
 	f.decide("approve")
 	out := f.out.(*bytes.Buffer)
 	out.Reset()
@@ -225,7 +225,7 @@ func TestStatus_ManualStackAsksForItsFirstDeploy(t *testing.T) {
 func TestSync_KeepsTheTimeOfARejection(t *testing.T) {
 	fakeDocker(t, "")
 	f := newFixture(t)
-	f.propose(protected)
+	f.propose("web", protected)
 	f.decide("approve") // infrastructure
 	f.decide("reject")  // release
 	rejected := f.web()

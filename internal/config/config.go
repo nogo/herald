@@ -3,32 +3,33 @@ package config
 
 import (
 	"fmt"
+	"maps"
 	"regexp"
+	"slices"
 	"strings"
 )
 
-type SecretRef struct {
-	Key      string `json:"key"`
-	Type     string `json:"type"`
-	Target   string `json:"target"`
-	Generate string `json:"generate,omitzero"`
-	Length   int    `json:"length,omitzero"`
-}
+// Secrets maps the name of each secret of a stack to who creates its value:
+// Manual, or an encoding of the random value that Herald creates. The name is
+// also the variable that the app reads, and the store keeps it as STACK/NAME.
+type Secrets map[string]string
 
-func (sec SecretRef) ValidateGeneration(kind, name string, i int) error {
-	if sec.Generate != "" {
-		switch sec.Generate {
-		case "base64", "alphanumeric", "hex":
+// Manual marks a secret that only the operator can set.
+const Manual = "manual"
+
+var variableRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`)
+
+// Validate checks names and kinds. The helper calls it too, because it does not
+// trust the worker, and both end up in units and command lines.
+func (s Secrets) Validate() error {
+	for _, name := range slices.Sorted(maps.Keys(s)) {
+		if !variableRe.MatchString(name) {
+			return fmt.Errorf("secret %q: use the name of a variable, with letters, digits and _", name)
+		}
+		switch s[name] {
+		case Manual, "hex", "base64", "alphanumeric":
 		default:
-			return fmt.Errorf("%s %q: secrets[%d]: generate must be \"base64\", \"alphanumeric\", or \"hex\", got %q", kind, name, i, sec.Generate)
-		}
-	}
-	if sec.Length != 0 {
-		if sec.Generate == "" {
-			return fmt.Errorf("%s %q: secrets[%d]: length requires generate to be set", kind, name, i)
-		}
-		if sec.Length < 16 || sec.Length > 512 {
-			return fmt.Errorf("%s %q: secrets[%d]: length must be between 16 and 512, got %d", kind, name, i, sec.Length)
+			return fmt.Errorf("secret %s: use manual, hex, base64 or alphanumeric, not %q", name, s[name])
 		}
 	}
 	return nil

@@ -40,9 +40,9 @@ const maxBinary = 512 << 20
 // NativeApply installs or updates a native stack. Binary is the SHA-256 the
 // helper returned for an upload; the rest are values of the unit.
 type NativeApply struct {
-	Stack   string             `json:"stack"`
-	Binary  string             `json:"binary"`
-	Secrets []config.SecretRef `json:"secrets,omitempty"`
+	Stack   string         `json:"stack"`
+	Binary  string         `json:"binary"`
+	Secrets config.Secrets `json:"secrets,omitempty"`
 }
 
 // Uploaded is the reply to a binary upload.
@@ -53,11 +53,7 @@ type Uploaded struct {
 // NativeService is the system service a native stack runs as.
 func NativeService(stack string) string { return "herald-" + stack + ".service" }
 
-var (
-	envNameRe   = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
-	credNameRe  = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]*$`)
-	sha256HexRe = regexp.MustCompile(`^[0-9a-f]{64}$`)
-)
+var sha256HexRe = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 func (s *Server) nativeRoutes(mux *http.ServeMux) {
 	rt := s.Runtime
@@ -132,24 +128,7 @@ func checkNative(in NativeApply) error {
 	if !sha256HexRe.MatchString(in.Binary) {
 		return refuse("binary %q is not a SHA-256 the helper returned", in.Binary)
 	}
-	if err := checkSecretKeys(in.Stack, in.Secrets); err != nil {
-		return err
-	}
-	for _, ref := range in.Secrets {
-		switch ref.Type {
-		case config.NativeSecretEnv:
-			if !envNameRe.MatchString(ref.Target) {
-				return refuse("secret target %q is not an environment variable name", ref.Target)
-			}
-		case config.NativeSecretCredential:
-			if !credNameRe.MatchString(ref.Target) {
-				return refuse("secret target %q is not a credential name", ref.Target)
-			}
-		default:
-			return refuse("secret %q: type %q is neither env nor credential", ref.Key, ref.Type)
-		}
-	}
-	return nil
+	return checkSecrets(in.Stack, in.Secrets)
 }
 
 func (rt *Runtime) applyNative(ctx context.Context, in NativeApply) error {
@@ -160,7 +139,7 @@ func (rt *Runtime) applyNative(ctx context.Context, in NativeApply) error {
 	if info, err := os.Stat(bin); err != nil || !info.Mode().IsRegular() {
 		return fmt.Errorf("binary %s was not uploaded for stack %s", in.Binary, in.Stack)
 	}
-	creds, err := rt.credentials(ctx, in.Secrets)
+	creds, err := rt.credentials(ctx, in.Stack, in.Secrets)
 	if err != nil {
 		return err
 	}
@@ -182,19 +161,19 @@ func (rt *Runtime) applyNative(ctx context.Context, in NativeApply) error {
 	return nil
 }
 
-// credentials maps each target to the encrypted file of its secret. systemd
-// decrypts it into the service's private credentials directory at start.
-func (rt *Runtime) credentials(ctx context.Context, refs []config.SecretRef) (map[string]string, error) {
-	if err := rt.Store.Ensure(ctx, refs); err != nil {
+// credentials maps each secret to its encrypted file. systemd decrypts it into
+// the service's private credentials directory at start.
+func (rt *Runtime) credentials(ctx context.Context, stack string, wanted config.Secrets) (map[string]string, error) {
+	if err := rt.Store.Ensure(ctx, stack, wanted); err != nil {
 		return nil, err
 	}
 	files := map[string]string{}
-	for _, ref := range refs {
-		path, err := rt.Store.Path(ref.Key)
+	for name := range wanted {
+		path, err := rt.Store.Path(stack + "/" + name)
 		if err != nil {
 			return nil, err
 		}
-		files[ref.Target] = path
+		files[name] = path
 	}
 	return files, nil
 }
@@ -262,19 +241,12 @@ func nativeUnit(in NativeApply, bin, heraldBin string, creds map[string]string, 
 	line("Type=simple")
 
 	exec := []string{bin}
-	var envSecrets []string
-	for _, ref := range in.Secrets {
-		if ref.Type == config.NativeSecretEnv {
-			envSecrets = append(envSecrets, ref.Target)
-		}
-	}
-	if len(envSecrets) > 0 {
+	if len(in.Secrets) > 0 {
 		// herald exec-creds turns credentials into environment variables,
 		// then replaces itself with the binary: systemd cannot do that alone.
-		slices.Sort(envSecrets)
 		exec = []string{heraldBin, "exec-creds"}
-		for _, t := range envSecrets {
-			exec = append(exec, "--env", t)
+		for _, name := range slices.Sorted(maps.Keys(in.Secrets)) {
+			exec = append(exec, "--env", name)
 		}
 		exec = append(exec, "--", bin)
 	}
@@ -349,16 +321,14 @@ func nativeUnitHeader(stack string) string {
 	return "# Written by the herald helper for native stack " + stack + ". Edits are overwritten on the next deploy."
 }
 
-// checkSecretKeys keeps a stack to its own secrets: every key is <stack>/<name>,
-// and no name can climb out of the stack's directory.
-func checkSecretKeys(stack string, refs []config.SecretRef) error {
-	for _, ref := range refs {
-		if !strings.HasPrefix(ref.Key, stack+"/") {
-			return refuse("secret %q is not stack %q's: a stack's secret keys start with %s/", ref.Key, stack, stack)
-		}
-		if !config.ValidSecretKey(ref.Key) {
-			return refuse("secret key %q: write %s/NAME, with letters, digits, '_', '-' or '.' in NAME", ref.Key, stack)
-		}
+// checkSecrets keeps a stack to its own secrets. The helper builds each key from
+// the stack and the name, so neither may hold a slash.
+func checkSecrets(stack string, wanted config.Secrets) error {
+	if err := checkStack(stack); err != nil {
+		return err
+	}
+	if err := wanted.Validate(); err != nil {
+		return refuse("%v", err)
 	}
 	return nil
 }

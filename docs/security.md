@@ -23,7 +23,7 @@ For host-managed Podman, trust the image publisher and the host unit. A compromi
 - A link names a request and gives no access. The diff appears only after a passkey login, which lasts five minutes.
 - Each approval or rejection needs a new passkey check, bound to one request.
 - The worker compares the decision with its private journal: the request, its expiry, the approved base and the current commit must match.
-- The review shows the complete diff of everything the worker reads. Herald refuses characters that a browser and a parser treat differently.
+- The review shows the complete diff of everything the worker reads, and names every binary file. A push cannot hide a file with Git attributes. Herald refuses characters that a browser and a parser treat differently.
 - Too many anonymous logins cannot block yours.
 
 The worker trusts the approval service to check your passkey. The journal belongs to the worker. Protect both accounts, Caddy and the DNS of the approval domain.
@@ -32,7 +32,7 @@ The worker trusts the approval service to check your passkey. The journal belong
 
 - **Infrastructure is code.** With Compose, a bind mount or `privileged` controls the host.
 - **Image tags can move.** For third-party images, use a digest. For Quadlet releases, you trust whoever can push to `ghcr.io/OWNER/REPO`.
-- **Native binaries show only their Git hash.** Compare it with `git hash-object app` on a build you trust.
+- **Binary files show only their Git hash.** This includes native apps. Compare it with `git hash-object FILE` on a build you trust.
 - **A continuous app deploys what its branch contains.** Whoever can push there runs code in that stack.
 
 ## Isolation

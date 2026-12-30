@@ -1,45 +1,58 @@
 # Configuration
 
-Push `server.json` and `stacks/` to `main` of `/var/lib/herald-server/server.git`. The worker reads both from the approved commit only.
+Push `stacks/` to `main` of `/var/lib/herald-server/server.git`. Each directory in it is one stack, and its name is the name of the stack. The worker reads the approved commit only. To move a stack to another server, move its directory and its data.
 
-```json
-{
-  "server": "lab",
-  "stacks": {
-    "cache": {"runtime": "quadlet"},
-    "web": {
-      "runtime": "compose",
-      "repo": "example/web",
-      "branch": "main",
-      "release": "approval",
-      "domain": "web.example.com",
-      "port": 8080
-    }
-  }
-}
+```text
+stacks/web/
+  stack.yml      what Herald needs, see below
+  compose.yml    or the file of another runtime
+```
+
+```yaml
+runtime: compose
+repo: example/web
+branch: main
+release: approval
+routes:
+  web.example.com: 8080
+secrets:
+  APP_SESSION: hex
 ```
 
 | Key | Meaning |
 | --- | --- |
-| `server` | The server ID from the install command |
-| `runtime` | `quadlet`, `native`, `compose` or `podman` |
+| `runtime` | `quadlet`, `native`, `compose` or `podman`. Without it, the stack is only a route |
 | `repo`, `branch` | GitHub `owner/name` and branch of the app |
 | `release` | When the app updates, see [app releases](#app-releases) |
-| `domain`, `port` | Public name, and the app's port on 127.0.0.1 (1024–65535) |
-| `secrets` | References to stored values, see [secrets](#secrets) |
+| `routes` | Each public domain and where it goes, see [routes](#routes) |
+| `secrets` | Each secret and who creates it, see [secrets](#secrets) |
+
+`stack.json` works too, never both. Herald refuses unknown and duplicate keys, keys without a value, anchors, aliases, merges, tags and a second document, because a reviewer could misread them.
 
 Limits:
 
 - A server has up to 256 stacks. A stack name has up to 25 lowercase letters, digits and hyphens, and starts with a letter.
 - Herald reserves `herald`, `helper`, `caddy`, `events` and names that start with `herald-`.
 - A stack cannot change its runtime. Use a new name.
-- The review shows the complete diff, up to 192 KiB. Split a larger push.
-- Definitions are UTF-8 text with LF line ends. Herald refuses control and invisible characters, because the review page could show them differently from how a parser reads them. In other files under `stacks/`, the review spells them out, such as `<U+000D>`.
+- A stack holds regular files only, no symbolic links and no submodules.
+- The review shows the complete diff, up to 192 KiB. Split a larger push. A binary file shows its name and Git hash.
+- Files that Herald reads itself are UTF-8 text with LF line ends. Herald refuses control and invisible characters in them, because the review page could show them differently from how a parser reads them. In other files, the review spells them out, such as `<U+000D>`.
 - One stack may take 15 minutes. Then it counts as failed, and the next stack starts.
+
+## Routes
+
+| Target | Goes to |
+| --- | --- |
+| `8080` | this port on 127.0.0.1, from 1024 to 65535 |
+| `192.0.2.7:7300` | another machine. Write its address, not a name |
+
+Each domain and each local port belongs to one stack. A route goes live after the deploy succeeded, and `down` removes it. `sudo herald` lists all live routes.
+
+A stack without `runtime` has routes and nothing else. Use it for a service that Herald does not run.
 
 ## Runtimes
 
-| Runtime | File in `stacks/NAME/` | Runs as | With `repo` |
+| Runtime | Files in `stacks/NAME/` | Runs as | With `repo` |
 | --- | --- | --- | --- |
 | `podman` | `image` | host-managed systemd unit | infrastructure commit only |
 | `quadlet` | `app.container` | its own user, without capabilities | pulls `ghcr.io/OWNER/REPO:COMMIT` |
@@ -48,7 +61,7 @@ Limits:
 
 With `repo`, write `@IMAGE@` where the image belongs. Herald replaces it with the image of the released commit.
 
-Herald reads only the files in the table. Each stack gets 5 seconds after its start. If it stops or restarts in that time, the deploy fails.
+Each stack gets 5 seconds after its start. If it stops or restarts in that time, the deploy fails.
 
 **quadlet.** Use `Network=NAME.network` for the generated network, or `Network=none`. To keep data, mount a host directory that the user `herald-NAME` may write. The first deploy creates this user. Every directory above the source must belong to root. For a private registry, log in root's Podman. Publish the image before the release.
 
@@ -68,22 +81,34 @@ An app that needs more, or a private address, must use Compose. Set its limits i
 Set a value on the server. The prompt hides it.
 
 ```sh
-sudo herald secret set web/token
+sudo herald secret set web/APP_TOKEN
 ```
 
-Reference it in `server.json`. A key is `STACK/NAME`. `NAME` has up to 128 letters, digits, `_`, `-` and `.`, and does not start with `-` or `.`.
+Name it in `stack.yml` and say who creates it. `manual` is you. With `hex`, `base64` or `alphanumeric`, Herald creates the value on the first deploy.
 
-```json
-"secrets": [{"key": "web/token", "type": "env", "target": "APP_TOKEN"}]
+```yaml
+secrets:
+  APP_TOKEN: manual
+  APP_SESSION: hex
 ```
 
-| Runtime | `type` | How the app gets it |
-| --- | --- | --- |
-| `compose` | `env` | `${APP_TOKEN}` in `compose.yml`. Targets start with `APP_` |
-| `native` | `env` or `credential` | An environment variable, or a file in `$CREDENTIALS_DIRECTORY` |
-| `quadlet` | `env` | Add `Secret=NAME.TARGET,type=env,target=VARIABLE` to `app.container` |
+The store keeps it as `STACK/NAME`. `NAME` is also the name of the variable.
 
-Herald can create a missing value: add `"generate": "base64"`, `"hex"` or `"alphanumeric"`, and an optional `"length"` from 16 to 512.
+| Runtime | How the app gets it |
+| --- | --- |
+| `compose` | `${APP_TOKEN}` in `compose.yml`. Names start with `APP_` and use capital letters |
+| `native` | An environment variable |
+| `quadlet` | Add `Secret=STACK.NAME,type=env,target=VARIABLE` to `app.container` |
+
+For a secret as a file, Compose reads it from the variable:
+
+```yaml
+secrets:
+  db_password:
+    environment: APP_DB_PASSWORD
+```
+
+**When you move data to a new server, set its old key or password first.** Otherwise Herald creates a new value that does not fit the data.
 
 After you change a value, run `deploy NAME`. A native app reads its secrets at each start, so do not delete one that it still uses.
 
@@ -125,7 +150,7 @@ For commit statuses, add a drop-in to `herald.drain.service` with `LoadCredentia
 
 ## Host-managed Podman
 
-Choose `{"runtime":"podman"}` for a service that needs host-specific settings. Omit domains, app repositories and secrets. Put one full reference in `stacks/NAME/image`, such as `registry.example.com/team/app@sha256:DIGEST`. Replace DIGEST with 64 lowercase hexadecimal digits.
+Choose `runtime: podman` for a service that needs host-specific settings. Omit routes, app repositories and secrets. To give it a domain, add a second stack without a runtime. Put one full reference in `stacks/NAME/image`, such as `registry.example.com/team/app@sha256:DIGEST`. Replace DIGEST with 64 lowercase hexadecimal digits.
 
 Provision these root-owned files outside Git. Only root may write them.
 

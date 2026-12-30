@@ -49,10 +49,10 @@ func call[In any, Out any](ctx context.Context, c *Client, op string, in In) (Ou
 	return out, nil
 }
 
-// ResolveSecrets returns the values of a Compose stack by target. The helper
+// ResolveSecrets returns the values of a Compose stack by name. The helper
 // refuses it to a worker without Docker access.
-func (c *Client) ResolveSecrets(ctx context.Context, refs []config.SecretRef) (map[string]string, error) {
-	out, err := call[SecretsCall, SecretValues](ctx, c, OpSecretsResolve, SecretsCall{Refs: refs})
+func (c *Client) ResolveSecrets(ctx context.Context, stack string, wanted config.Secrets) (map[string]string, error) {
+	out, err := call[SecretsCall, SecretValues](ctx, c, OpSecretsResolve, SecretsCall{Stack: stack, Secrets: wanted})
 	return out.Env, err
 }
 
