@@ -2,7 +2,7 @@
 
 Herald deploys apps on one Linux server. The infrastructure script provisions and hardens the host. Keep that boundary.
 
-Read [project](docs/project.md), [decisions](docs/next.md), [deploy flows](docs/deploy.md), [architecture](docs/architecture.md), [security](docs/security.md) and [coding standards](CODING_STANDARDS.md) before editing. For server operations use [site/llms.txt](site/llms.txt).
+Read [project](docs/project.md), [decisions](docs/decisions.md), [deploy flows](docs/deploy.md), [architecture](docs/architecture.md), [security](docs/security.md) and [coding standards](CODING_STANDARDS.md) before editing. For server operations use [site/llms.txt](site/llms.txt).
 
 ## Rules
 
