@@ -37,6 +37,8 @@ Run `sudo herald` on the server. It shows first what needs you, each with the re
 | `deploy NAME` | Releases the current commit, or requests approval. Resumes a stopped stack |
 | `down NAME` | Stops the stack and holds it across pushes |
 
+One stack may take 15 minutes. If a build hangs, that stack fails and the next one starts. An operation waits up to 30 minutes for another one to end.
+
 `deploy`, `down` and `sync` wait for the result. Ctrl-C stops the operation, and `sudo herald` shows what is unfinished. The exit code is 1 after a failure or an interrupted operation. An open request is not a failure.
 
 In a pipe or a log, the output has no drawing and no colors. `NO_COLOR=1` turns off the colors in a terminal.
@@ -54,7 +56,7 @@ To remove a stack, run `down NAME` first. Then delete it from the repository. He
 | `deploy was interrupted` | The worker stopped before it had a result. Run `deploy NAME` |
 | `the worker stopped before it reached every stack` | Approvals and pushes are kept. Run `sync` |
 | `deployed` | The runtime confirmed the start, and the app still ran 5 seconds later |
-| `failed` | Herald could not read the app repository, or the new version did not start. The line says why and when. `last good` names the version before it. Fix the cause and run `sync`, or `deploy NAME` for a `manual` stack |
+| `failed` | Herald could not read the app repository, or the new version did not start. The line says why and when. `last good` names the version before it. `not done after 15 min` means that the time ran out. Fix the cause and run `sync`, or `deploy NAME` for a `manual` stack |
 | `waits for approval`, `rejected` | The current commit has no approval |
 | `stopped`, `could not be stopped` | The result of `down` |
 

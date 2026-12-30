@@ -161,12 +161,15 @@ func (rt *Runtime) pinned(stack string) (bool, error) {
 // guard runs fn for a deploy or stop of stack, holding the runtime lock. The
 // pin is checked under the same lock, so a request queued behind root's pin
 // cannot slip through after it.
-func (rt *Runtime) guard(c caller, stack string, fn func() error) error {
+func (rt *Runtime) guard(ctx context.Context, c caller, stack string, fn func() error) error {
 	if err := checkStack(stack); err != nil {
 		return err
 	}
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err // the caller gave up while this call waited for the lock
+	}
 	if c != callerRoot {
 		pinned, err := rt.pinned(stack)
 		if err != nil {
@@ -186,21 +189,21 @@ func (s *Server) runtimeRoutes(mux *http.ServeMux) {
 	}
 	s.nativeRoutes(mux)
 	s.imageRoutes(mux)
-	mux.HandleFunc("POST "+OpQuadletPrepare, handle(s.Logger, OpQuadletPrepare, func(c caller, in QuadletApply) (Done, error) {
-		err := rt.guard(c, in.Stack, func() error { _, _, err := rt.checkApply(context.Background(), in); return err })
+	mux.HandleFunc("POST "+OpQuadletPrepare, handle(s.Logger, OpQuadletPrepare, func(ctx context.Context, c caller, in QuadletApply) (Done, error) {
+		err := rt.guard(ctx, c, in.Stack, func() error { _, _, err := rt.checkApply(ctx, in); return err })
 		if err != nil {
 			return Done{}, err
 		}
 		// Outside the lock: a slow registry must not hold up the other stacks.
-		return Done{}, pullImages(context.Background(), in)
+		return Done{}, pullImages(ctx, in)
 	}))
-	mux.HandleFunc("POST "+OpQuadletApply, handle(s.Logger, OpQuadletApply, func(c caller, in QuadletApply) (Done, error) {
-		return Done{}, rt.guard(c, in.Stack, func() error { return rt.applyQuadlet(context.Background(), in) })
+	mux.HandleFunc("POST "+OpQuadletApply, handle(s.Logger, OpQuadletApply, func(ctx context.Context, c caller, in QuadletApply) (Done, error) {
+		return Done{}, rt.guard(ctx, c, in.Stack, func() error { return rt.applyQuadlet(ctx, in) })
 	}))
-	mux.HandleFunc("POST "+OpQuadletDown, handle(s.Logger, OpQuadletDown, func(c caller, in StackCall) (Done, error) {
-		return Done{}, rt.guard(c, in.Stack, func() error { return rt.downQuadlet(context.Background(), in.Stack) })
+	mux.HandleFunc("POST "+OpQuadletDown, handle(s.Logger, OpQuadletDown, func(ctx context.Context, c caller, in StackCall) (Done, error) {
+		return Done{}, rt.guard(ctx, c, in.Stack, func() error { return rt.downQuadlet(ctx, in.Stack) })
 	}))
-	mux.HandleFunc("POST "+OpPin, handle(s.Logger, OpPin, func(c caller, in PinCall) (Done, error) {
+	mux.HandleFunc("POST "+OpPin, handle(s.Logger, OpPin, func(_ context.Context, c caller, in PinCall) (Done, error) {
 		if c != callerRoot {
 			return Done{}, refuse("only root may pin or unpin a stack")
 		}
@@ -590,7 +593,12 @@ const cmdTimeout = 10 * time.Minute
 func run(ctx context.Context, name string, args ...string) error {
 	ctx, cancel := context.WithTimeout(ctx, cmdTimeout)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, name, args...).CombinedOutput()
+	c := exec.CommandContext(ctx, name, args...)
+	// Let Podman clean up. A child that keeps the output open must not hold the
+	// runtime lock either.
+	c.Cancel = func() error { return c.Process.Signal(syscall.SIGTERM) }
+	c.WaitDelay = 5 * time.Second
+	out, err := c.CombinedOutput()
 	if err != nil {
 		err = fmt.Errorf("%s %s: %w", name, strings.Join(args, " "), err)
 		if text := strings.TrimSpace(string(out)); text != "" {
@@ -617,7 +625,11 @@ func (rt *Runtime) start(ctx context.Context, services ...string) error {
 	if err := restartServices(ctx, services...); err != nil {
 		return err
 	}
-	time.Sleep(rt.Settle)
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(rt.Settle):
+	}
 	for _, svc := range services {
 		out, err := exec.CommandContext(ctx, "systemctl", "show", "-p", "ActiveState,NRestarts", svc).Output()
 		if err != nil {

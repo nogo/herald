@@ -70,7 +70,7 @@ func (f transport) RoundTrip(req *http.Request) (*http.Response, error) { return
 func TestPublicStatusContainsOnlyOutcomeAndContext(t *testing.T) {
 	old := http.DefaultTransport
 	t.Cleanup(func() { http.DefaultTransport = old })
-	s := server{id: "lab"}
+	s := server{id: "lab", github: "https://api.github.com"}
 	sha := strings.Repeat("a", 40)
 	http.DefaultTransport = transport(func(req *http.Request) (*http.Response, error) {
 		if req.Method != "POST" || req.URL.String() != "https://api.github.com/repos/demo/web/statuses/"+sha {

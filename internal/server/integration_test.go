@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nogo/herald/internal/approval"
 	"github.com/nogo/herald/internal/helper"
@@ -30,6 +31,9 @@ func TestMain(m *testing.M) {
 		}
 		os.Exit(0)
 	}
+	// The race detector sleeps for a second at each exit, and every push starts
+	// two hooks. This process has read its own setting already.
+	os.Setenv("GORACE", "atexit_sleep_ms=0")
 	os.Exit(m.Run())
 }
 
@@ -82,7 +86,7 @@ esac
  insteadOf = git@github.com:demo/app.git
 `, base))
 	var out bytes.Buffer
-	s := server{dir: filepath.Join(base, "data"), origin: "https://review.example.com", helperSocket: filepath.Join(base, "helper.sock"), reviews: approval.Paths{Inbox: filepath.Join(base, "pending.json"), Decisions: filepath.Join(base, "decisions")}, inbox: filepath.Join(base, "inbox"), id: "test", out: &out}
+	s := server{dir: filepath.Join(base, "data"), origin: "https://review.example.com", helperSocket: filepath.Join(base, "helper.sock"), reviews: approval.Paths{Inbox: filepath.Join(base, "pending.json"), Decisions: filepath.Join(base, "decisions")}, inbox: filepath.Join(base, "inbox"), id: "test", out: &out, limit: time.Minute, queue: time.Minute}
 	if err := os.Mkdir(s.inbox, 0700); err != nil {
 		t.Fatal(err)
 	}

@@ -109,7 +109,9 @@ func (s server) down(ctx context.Context, name string) error {
 		return err
 	}
 	s.say(name, "stopping")
-	if err = s.stop(ctx, name, r.Runtime); err != nil {
+	work, cancel := context.WithTimeout(ctx, s.limit)
+	defer cancel()
+	if err = s.late(work, s.stop(work, name, r.Runtime)); err != nil {
 		r.result("stop failed", err)
 		err = Shown{err}
 	} else {
@@ -118,6 +120,14 @@ func (s server) down(ctx context.Context, name string) error {
 	j.Records[name] = r
 	s.tell(recordNews(name, r, true))
 	return withShown(err, s.write(j), s.publish(j), s.writeRoutes(j))
+}
+
+// late says so when a step failed only because the stack ran out of time.
+func (s server) late(work context.Context, err error) error {
+	if err != nil && errors.Is(work.Err(), context.DeadlineExceeded) {
+		return fmt.Errorf("not done after %s: %w", span(s.limit), err)
+	}
+	return err
 }
 
 // withShown returns shown alone when nothing else failed. Otherwise the caller
@@ -197,7 +207,6 @@ func (s server) reconcile(ctx context.Context, operation, target string) error {
 			failures = append(failures, fmt.Errorf("%s: %w", name, err))
 		}
 	}
-	// A pass that ran out of time did not reach every stack.
 	if target == "" && ctx.Err() == nil {
 		j.Owed = owed{}
 		others = append(others, s.write(j))
@@ -242,10 +251,13 @@ func (s server) release(ctx context.Context, j *journal, name string, spec stack
 		s.say(name, "unchanged")
 		return nil
 	}
+	work, cancel := context.WithTimeout(ctx, s.limit)
+	defer cancel()
 	lastSuccess := r.Version
 	r.Runtime = spec.Runtime
-	version, err := s.resolve(ctx, j.Approved, name, spec)
+	version, err := s.resolve(work, j.Approved, name, spec)
 	if err != nil {
+		err = s.late(work, err)
 		// The event or approval that led here is already consumed. Without this
 		// record, status would show the old outcome and sync would not retry.
 		r.result("failed", err)
@@ -281,7 +293,7 @@ func (s server) release(ctx context.Context, j *journal, name string, spec stack
 	if report {
 		s.report(ctx, spec.Repo, name, version, "pending")
 	}
-	err = s.apply(ctx, j.Approved, name, spec, version, lastSuccess)
+	err = s.late(work, s.apply(work, j.Approved, name, spec, version, lastSuccess))
 	state := "success"
 	if err != nil {
 		state = "failure"

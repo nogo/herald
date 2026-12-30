@@ -93,7 +93,10 @@ func (s *Server) Handler() http.Handler {
 // handle decodes the call, refuses unknown callers, runs fn and writes the
 // reply. A policy refusal is 403 and logged with the caller, so a probing
 // worker shows up in the journal.
-func handle[In any, Out any](logger *slog.Logger, op string, fn func(caller, In) (Out, error)) http.HandlerFunc {
+//
+// The context ends when the caller hangs up. A worker that gave up on a stack
+// needs the runtime lock for the next one, so its old call must not go on.
+func handle[In any, Out any](logger *slog.Logger, op string, fn func(context.Context, caller, In) (Out, error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		c := callerOf(r)
 		if c == callerOther {
@@ -105,7 +108,7 @@ func handle[In any, Out any](logger *slog.Logger, op string, fn func(caller, In)
 			sockhttp.WriteError(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		out, err := fn(c, in)
+		out, err := fn(r.Context(), c, in)
 		switch {
 		case errors.Is(err, errRefused):
 			logger.Warn("helper refused a call", "op", op, "caller", c.String(), "reason", err)
@@ -136,11 +139,11 @@ type SecretValues struct {
 // resolveSecrets hands out values, and generates the missing ones that may be
 // generated. It serves Compose deploys, which pass the values to docker compose
 // as environment variables.
-func (s *Server) resolveSecrets(c caller, in SecretsCall) (SecretValues, error) {
+func (s *Server) resolveSecrets(ctx context.Context, c caller, in SecretsCall) (SecretValues, error) {
 	if c != callerRoot && (s.WorkerHasDocker == nil || !s.WorkerHasDocker()) {
 		return SecretValues{}, refuse("the herald user may not read stack secrets without Docker access")
 	}
-	env, err := s.Store.Values(context.Background(), in.Refs)
+	env, err := s.Store.Values(ctx, in.Refs)
 	if err != nil {
 		return SecretValues{}, err
 	}

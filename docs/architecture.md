@@ -30,6 +30,7 @@ you -----> caddy --> approvals --> decision
 - The journal is the only authority. The worker writes it before runtime work and again with the result. A file lock serializes all worker processes.
 - A push or decision enters the journal before its marker goes, and leaves it when a pass over all stacks ends. A worker that dies in between loses nothing.
 - The worker consumes every marker, valid or not. The path unit starts it again while one exists.
+- Each stack has 15 minutes, a pass has no limit. When the time is over, the worker stops its command and hangs up on the helper, and the helper drops that work. Otherwise the next stack would wait for its lock.
 - `herald.drain.service` waits 2 seconds to collect a burst. It has no start limit, because systemd would then disable the path unit and with it all approvals.
 - Caddy routes come from successful deploys, not from the manifest.
 - The helper identifies callers by their kernel user ID. It parses each Quadlet unit and installs its own version of it.

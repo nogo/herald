@@ -37,7 +37,7 @@ func (s server) post(ctx context.Context, token, repo, name, sha, state string) 
 	if err != nil {
 		return err
 	}
-	url := "https://api.github.com/repos/" + repo + "/statuses/" + sha
+	url := s.github + "/repos/" + repo + "/statuses/" + sha
 	req, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewReader(body))
 	if err != nil {
 		return err

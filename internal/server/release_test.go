@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nogo/herald/internal/approval"
 	"github.com/nogo/herald/internal/helper"
@@ -115,6 +116,7 @@ func newFixture(t *testing.T) fixture {
 	f := fixture{t: t, app: filepath.Join(base, "app"), infra: filepath.Join(base, "infra")}
 	f.server = server{
 		dir: filepath.Join(base, "data"), id: "test", origin: "https://review.example.com", out: new(bytes.Buffer),
+		limit: time.Minute, queue: time.Minute,
 		routes: filepath.Join(base, "sites.caddy"), inbox: filepath.Join(base, "inbox"),
 		reviews: approval.Paths{Inbox: filepath.Join(base, "pending.json"), Decisions: filepath.Join(base, "decisions")},
 	}

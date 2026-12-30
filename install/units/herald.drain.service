@@ -14,7 +14,8 @@ EnvironmentFile=/etc/herald/server
 # Collect a burst of events, and pace retries while a failure persists.
 ExecStartPre=/bin/sleep 2
 ExecStart=/usr/local/bin/herald drain
-TimeoutStartSec=31min
+# Each stack has its own limit, and a pass over many stacks may take long.
+TimeoutStartSec=infinity
 UMask=0077
 NoNewPrivileges=yes
 PrivateTmp=yes

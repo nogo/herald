@@ -1,6 +1,9 @@
 package server
 
 import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -144,5 +147,79 @@ func TestBuild_RemovesWhatAKilledWorkerLeft(t *testing.T) {
 	f.run("sync", "")
 	if checkouts() != 0 {
 		t.Fatalf("%d checkouts left after the next build", checkouts())
+	}
+}
+
+// A hung build used up the time of the whole pass, and the next pass started
+// with the same stack again. The stacks after it never got their turn.
+func TestDrain_HungStackDoesNotStopTheNext(t *testing.T) {
+	f, _ := newPair(t, "continuous")
+	t.Setenv("HANG", "1")
+	f.limit = 2 * time.Second
+
+	// The GitHub status goes out after the time of the stack is over.
+	statuses := make(chan string, 16)
+	github := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var status struct{ State, Context string }
+		if err := json.NewDecoder(r.Body).Decode(&status); err != nil {
+			t.Error(err)
+		}
+		statuses <- status.Context + " " + status.State
+		w.WriteHeader(http.StatusCreated)
+	}))
+	defer github.Close()
+	f.github = github.URL
+	credentials := t.TempDir()
+	put(t, filepath.Join(credentials, "github"), "stand-in")
+	t.Setenv("CREDENTIALS_DIRECTORY", credentials)
+
+	pushed := f.commit(f.app)
+	f.event("main")
+	if err := f.locked(t.Context(), "drain", ""); err == nil {
+		t.Fatal("a hung stack reported success")
+	}
+	j, err := f.load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := j.Records["alpha"]; got.Outcome != "failed" || !strings.Contains(got.Reason, "not done after") {
+		t.Errorf("hung stack: %+v", got)
+	}
+	if got := j.Records["web"]; got.Outcome != "deployed" || got.Version != pushed {
+		t.Errorf("next stack: %+v, want %s", got, pushed)
+	}
+	if j.Owed.any() {
+		t.Error("the pass reached every stack and still owes work")
+	}
+	close(statuses)
+	var got []string
+	for status := range statuses {
+		got = append(got, status)
+	}
+	if want := "herald/test/alpha pending, herald/test/alpha failure, herald/test/web pending, herald/test/web success"; strings.Join(got, ", ") != want {
+		t.Errorf("GitHub statuses %v, want %s", got, want)
+	}
+}
+
+func TestDown_HungStopEnds(t *testing.T) {
+	fakeDocker(t, " *' down') exec sleep 60;;")
+	f := newFixture(t)
+	f.propose(`{"server":"test","stacks":{"web":{"runtime":"compose","repo":"demo/app","branch":"main"}}}`)
+	f.decide("approve")
+	f.limit = 300 * time.Millisecond
+	if err := f.locked(t.Context(), "down", "web"); err == nil {
+		t.Fatal("a hung stop reported success")
+	}
+	if got := f.web(); got.Outcome != "stop failed" || !got.Held {
+		t.Errorf("journal: %+v", got)
+	}
+}
+
+func TestLocked_StopsWaitingForAnotherOperation(t *testing.T) {
+	f := newFixture(t)
+	defer lock(t, f.server)()
+	f.queue = 200 * time.Millisecond
+	if err := f.locked(t.Context(), "sync", ""); err == nil || !strings.Contains(err.Error(), "another operation still runs") {
+		t.Fatalf("err = %v", err)
 	}
 }

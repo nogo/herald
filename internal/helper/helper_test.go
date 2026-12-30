@@ -297,19 +297,19 @@ func TestPin_OnlyRootDeploysAPinnedStack(t *testing.T) {
 	if err := rt.setPin("anvil", true); err != nil {
 		t.Fatal(err)
 	}
-	if err := rt.guard(callerWorker, "anvil", noop); !errors.Is(err, errRefused) {
+	if err := rt.guard(t.Context(), callerWorker, "anvil", noop); !errors.Is(err, errRefused) {
 		t.Fatalf("worker on pinned stack: %v", err)
 	}
-	if err := rt.guard(callerRoot, "anvil", noop); err != nil {
+	if err := rt.guard(t.Context(), callerRoot, "anvil", noop); err != nil {
 		t.Fatalf("root on pinned stack: %v", err)
 	}
-	if err := rt.guard(callerWorker, "budget", noop); err != nil {
+	if err := rt.guard(t.Context(), callerWorker, "budget", noop); err != nil {
 		t.Fatalf("worker on unpinned stack: %v", err)
 	}
 	if err := rt.setPin("anvil", false); err != nil {
 		t.Fatal(err)
 	}
-	if err := rt.guard(callerWorker, "anvil", noop); err != nil {
+	if err := rt.guard(t.Context(), callerWorker, "anvil", noop); err != nil {
 		t.Fatalf("worker after unpin: %v", err)
 	}
 }
@@ -338,7 +338,7 @@ func TestGuard_ReservedNames(t *testing.T) {
 	rt := newRuntime(t, newStore(t))
 	for _, name := range []string{"helper", "caddy", "herald", "herald-x", "events"} {
 		ran := false
-		err := rt.guard(callerRoot, name, func() error { ran = true; return nil })
+		err := rt.guard(t.Context(), callerRoot, name, func() error { ran = true; return nil })
 		if !errors.Is(err, errRefused) || ran {
 			t.Errorf("%s: err = %v, ran = %v; want refused", name, err, ran)
 		}
@@ -465,6 +465,41 @@ func TestApplyQuadlet_CrashAfterStartFails(t *testing.T) {
 			err := newRuntime(t, newStore(t)).applyQuadlet(t.Context(), QuadletApply{Stack: "mail", Units: map[string]string{"mail.container": container}})
 			if err == nil || !strings.Contains(err.Error(), "stopped after its start") {
 				t.Fatalf("err = %v, want the crash reported", err)
+			}
+		})
+	}
+}
+
+// A worker that gives up on a slow stack asks for the next one right away. The
+// helper must drop the old work then, or the next call waits for its lock.
+func TestHelper_DropsTheWorkOfACallerThatGaveUp(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("running as root: the caller is root")
+	}
+	log := fakeBin(t)
+	bin := filepath.Dir(log)
+	for name, script := range map[string]string{
+		"systemctl": "#!/bin/sh\ncase \"$*\" in *'restart slow.service') exec sleep 60;; esac\n" + running,
+		"podman":    "#!/bin/sh\ncase \"$*\" in 'image exists'*) exit 1;; *slow-image*) exec sleep 60;; esac\n",
+	} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte(script), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rt := newRuntime(t, newStore(t))
+	c := &Client{http: serve(t, &Server{Store: rt.Store, WorkerUID: os.Getuid(), Runtime: rt, Logger: discard()})}
+	slow := QuadletApply{Stack: "slow", Units: map[string]string{"slow.container": strings.Replace(container, "Image=x", "Image=slow-image", 1)}}
+	for name, call := range map[string]func(context.Context, QuadletApply) error{"prepare": c.PrepareQuadlet, "apply": c.ApplyQuadlet} {
+		t.Run(name, func(t *testing.T) {
+			short, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+			defer cancel()
+			if err := call(short, slow); !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("slow call: %v", err)
+			}
+			next, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+			defer cancel()
+			if err := c.ApplyQuadlet(next, QuadletApply{Stack: "mail", Units: map[string]string{"mail.container": container}}); err != nil {
+				t.Fatalf("the next stack still waits: %v", err)
 			}
 		})
 	}

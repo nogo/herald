@@ -25,8 +25,11 @@ const defaultDir = "/var/lib/herald-server"
 
 type server struct {
 	dir, id, inbox, origin, helperSocket, routes string
+	github                                       string // where commit statuses go
 	reviews                                      approval.Paths
 	out                                          io.Writer
+	limit                                        time.Duration // what one stack may take, so that the next one gets its turn
+	queue                                        time.Duration // how long an operation waits for another one to end
 	settle                                       time.Duration // wait before checking that a started app still runs
 	patience                                     time.Duration // how long follow waits for an idle worker
 	terminal, color                              bool
@@ -49,7 +52,10 @@ func Run(parent context.Context, args []string) error {
 		helperSocket: helper.DefaultSocket,
 		routes:       os.Getenv("HERALD_ROUTES"),
 		reviews:      approval.Paths{State: setting("HERALD_REVIEW_STATE", "/var/lib/herald-review"), Inbox: setting("HERALD_PENDING", "/var/lib/herald-requests/pending.json"), Decisions: setting("HERALD_DECISIONS", "/var/lib/herald-decisions")},
+		github:       "https://api.github.com",
 		out:          os.Stdout,
+		limit:        15 * time.Minute,
+		queue:        30 * time.Minute,
 		settle:       helper.SettleTime,
 		patience:     30 * time.Second,
 	}
@@ -126,12 +132,12 @@ func (s server) home(ctx context.Context) error {
 	return nil
 }
 
-func (s server) run(parent context.Context, v verb, args []string) error {
+func (s server) run(ctx context.Context, v verb, args []string) error {
 	if s.id == "" && s.dir == defaultDir {
 		return errors.New("no Herald server on this machine, see herald install --help")
 	}
 	if v.account == reviewer && v.name != "enroll" {
-		return s.reviewLocal(parent, args)
+		return s.reviewLocal(ctx, args)
 	}
 	if s.local() && (v.name == "enroll" || v.name == "approvals" || v.name == "webhook") {
 		return errors.New("this server takes approvals in the terminal and has no HTTP services")
@@ -140,7 +146,7 @@ func (s server) run(parent context.Context, v verb, args []string) error {
 		if os.Geteuid() != 0 {
 			return rootHint(args)
 		}
-		return s.handOver(parent, v.account, args...)
+		return s.handOver(ctx, v.account, args...)
 	}
 	switch v.name {
 	case "webhook":
@@ -160,8 +166,6 @@ func (s server) run(parent context.Context, v verb, args []string) error {
 	if os.Geteuid() == 0 {
 		return errors.New("run this command as the unprivileged herald worker")
 	}
-	ctx, cancel := context.WithTimeout(parent, 30*time.Minute)
-	defer cancel()
 	switch v.name {
 	case "init":
 		return s.init(ctx)
@@ -210,6 +214,7 @@ func (s server) locked(ctx context.Context, operation, stack string) error {
 		return err
 	}
 	defer f.Close()
+	end := time.After(s.queue)
 	for try := 0; ; try++ {
 		err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
 		if !errors.Is(err, syscall.EWOULDBLOCK) {
@@ -221,6 +226,8 @@ func (s server) locked(ctx context.Context, operation, stack string) error {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
+		case <-end:
+			return errors.New("another operation still runs after " + span(s.queue) + ". When it is done, run sudo herald sync, or your command again")
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
@@ -243,6 +250,9 @@ func command(ctx context.Context, bin string, args ...string) *exec.Cmd {
 		}
 	}
 	c.Env = append(c.Env, "GIT_TERMINAL_PROMPT=0", "GIT_NO_REPLACE_OBJECTS=1")
+	// Docker ends a build only when it is asked. After a kill the build goes on.
+	c.Cancel = func() error { return c.Process.Signal(syscall.SIGTERM) }
+	c.WaitDelay = 10 * time.Second
 	return c
 }
 

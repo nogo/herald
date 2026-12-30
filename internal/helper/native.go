@@ -69,7 +69,7 @@ func (s *Server) nativeRoutes(mux *http.ServeMux) {
 			return
 		}
 		var sum string
-		err := rt.guard(c, stack, func() error {
+		err := rt.guard(r.Context(), c, stack, func() error {
 			var err error
 			sum, err = rt.storeBinary(stack, http.MaxBytesReader(w, r.Body, maxBinary))
 			if err == nil {
@@ -88,11 +88,11 @@ func (s *Server) nativeRoutes(mux *http.ServeMux) {
 		}
 		sockhttp.WriteJSON(w, http.StatusOK, Uploaded{SHA256: sum})
 	})
-	mux.HandleFunc("POST "+OpNativeApply, handle(s.Logger, OpNativeApply, func(c caller, in NativeApply) (Done, error) {
-		return Done{}, rt.guard(c, in.Stack, func() error { return rt.applyNative(context.Background(), in) })
+	mux.HandleFunc("POST "+OpNativeApply, handle(s.Logger, OpNativeApply, func(ctx context.Context, c caller, in NativeApply) (Done, error) {
+		return Done{}, rt.guard(ctx, c, in.Stack, func() error { return rt.applyNative(ctx, in) })
 	}))
-	mux.HandleFunc("POST "+OpNativeDown, handle(s.Logger, OpNativeDown, func(c caller, in StackCall) (Done, error) {
-		return Done{}, rt.guard(c, in.Stack, func() error { return rt.downNative(context.Background(), in.Stack) })
+	mux.HandleFunc("POST "+OpNativeDown, handle(s.Logger, OpNativeDown, func(ctx context.Context, c caller, in StackCall) (Done, error) {
+		return Done{}, rt.guard(ctx, c, in.Stack, func() error { return rt.downNative(ctx, in.Stack) })
 	}))
 }
 

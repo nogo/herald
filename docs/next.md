@@ -5,6 +5,7 @@
 - Host bootstrap stays in the infrastructure script. Herald does not detect distributions, harden the host or install runtimes.
 - Web hosts need Caddy 2.11 or newer. Debian 13 ships 2.6, so its hosts use Caddy's own apt repository. Herald does not ship Caddy, because every security fix in Caddy would then need a Herald release.
 - The server holds the authoritative infrastructure repository. A push proposes, and only the operator approves.
+- Each stack has 15 minutes of its own. Stacks still deploy one after the other, in the order of their names.
 - App pushes update only the sources that the operator approved.
 - There is no notification service. The operator opens the approval page or reviews a push in a local session.
 - Herald runs on fresh servers only. It does not convert a live installation or remove orphaned stacks.

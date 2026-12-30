@@ -44,11 +44,11 @@ func (c *Client) DownImage(ctx context.Context, name string) error {
 
 func (s *Server) imageRoutes(mux *http.ServeMux) {
 	rt := s.Runtime
-	mux.HandleFunc("POST "+OpImageApply, handle(s.Logger, OpImageApply, func(c caller, in ImageApply) (Done, error) {
-		return Done{}, rt.guard(c, in.Stack, func() error { return rt.image(context.Background(), in, false) })
+	mux.HandleFunc("POST "+OpImageApply, handle(s.Logger, OpImageApply, func(ctx context.Context, c caller, in ImageApply) (Done, error) {
+		return Done{}, rt.guard(ctx, c, in.Stack, func() error { return rt.image(ctx, in, false) })
 	}))
-	mux.HandleFunc("POST "+OpImageDown, handle(s.Logger, OpImageDown, func(c caller, in StackCall) (Done, error) {
-		return Done{}, rt.guard(c, in.Stack, func() error { return rt.image(context.Background(), ImageApply{Stack: in.Stack}, true) })
+	mux.HandleFunc("POST "+OpImageDown, handle(s.Logger, OpImageDown, func(ctx context.Context, c caller, in StackCall) (Done, error) {
+		return Done{}, rt.guard(ctx, c, in.Stack, func() error { return rt.image(ctx, ImageApply{Stack: in.Stack}, true) })
 	}))
 }
 
