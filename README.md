@@ -11,7 +11,7 @@ Deploy apps on one Linux server with a Git push and one binary. An agent propose
 Herald does not provision or harden Linux. Your infrastructure script does. It must provide:
 
 - systemd, Git, sudo and `runuser`. Herald is tested on Debian 13.
-- Native Caddy: `/usr/bin/caddy`, the `caddy` account and `caddy.service`. Herald takes over this service.
+- Native Caddy 2.11 or newer: `/usr/bin/caddy`, the `caddy` account and `caddy.service`. Herald takes over this service. Debian 13 ships 2.6, so use [Caddy's own apt repository](https://caddyserver.com/docs/install#debian-ubuntu-raspbian).
 - OpenSSH that [accepts the herald account](docs/config.md#ssh-access).
 - DNS for the approval domain, and open ports 80 and 443.
 - The runtimes you use: Podman and nftables for Quadlet, Docker with Compose for Compose. Native apps need only systemd.

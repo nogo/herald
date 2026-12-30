@@ -97,6 +97,8 @@ On a Herald 6 host, verify the new release and unpack it outside `/usr/local/bin
 sudo ./herald upgrade
 ```
 
+A web host needs Caddy 2.11 or newer. Upgrade its package first and check that `caddy.service` restarted. While the old process still runs, new routes cannot load.
+
 Herald validates the Caddy configuration and packaged units. If a deployment holds the worker lock, wait for it to finish and retry.
 
 Herald replaces the executable, managed systemd units, Caddy service override and tmpfiles rules. Use separate systemd drop-ins for local settings. The command keeps your Caddyfile, SSH key, passkey registration, repository, secrets and app data. It preserves the optional webhook socket's active state.

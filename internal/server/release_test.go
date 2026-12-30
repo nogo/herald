@@ -190,8 +190,7 @@ func TestDeploy_HeldStackStaysHeldUntilApproval(t *testing.T) {
 	if err != nil || !j.Records["web"].Held {
 		t.Fatalf("a request released the hold: %v %+v", err, j.Records)
 	}
-	// Caddy 2.6, as in Debian 13, fails to load an empty import.
-	if got := contents(t, f.routes); got == "" || strings.Contains(got, "reverse_proxy") {
+	if got := contents(t, f.routes); strings.Contains(got, "reverse_proxy") {
 		t.Fatalf("route to a stopped stack: %s", got)
 	}
 	if got := contents(t, log); got != "" {

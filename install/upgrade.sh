@@ -25,6 +25,9 @@ if grep -qx 'HERALD_ORIGIN=local' /etc/herald/server; then
 else
     [ -f /etc/herald/Caddyfile ] && [ -f "$system/herald.approvals.socket" ] && [ -f "$override" ] ||
         fail "missing web approval configuration"
+    caddy=$(/usr/bin/caddy version)
+    [ "$(printf '%s\n' 2.11 "${caddy#v}" | sort -V | head -n 1)" = 2.11 ] ||
+        fail "Caddy 2.11 or newer is required, found ${caddy%% *}. Upgrade Caddy first"
     restart="$restart herald.approvals.service"
     sockets="$sockets herald.approvals.socket"
     runuser -u caddy -- /usr/bin/caddy validate --config /etc/herald/Caddyfile --adapter caddyfile

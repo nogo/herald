@@ -19,7 +19,7 @@ func TestUpgrade(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, scenario := range []string{"success", "rollback", "missing", "busy", "symlink", "age store"} {
+	for _, scenario := range []string{"success", "rollback", "missing", "busy", "symlink", "age store", "old caddy"} {
 		t.Run(scenario, func(t *testing.T) {
 			dir := t.TempDir()
 			put := func(path, value string) {
@@ -52,6 +52,11 @@ func TestUpgrade(t *testing.T) {
 			if scenario != "missing" {
 				put("etc/herald/Caddyfile", "original")
 			}
+			version := "v2.11.9 h1:hash="
+			if scenario == "old caddy" {
+				version = "2.6.2"
+			}
+			put("usr/bin/caddy", "#!/bin/sh\necho '"+version+"'\n")
 			put("etc/systemd/system/caddy.service.d/herald.conf", "override")
 			put("etc/tmpfiles.d/herald.conf", "original tmpfiles")
 			put("var/lib/herald/state", "original")

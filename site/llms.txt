@@ -25,7 +25,7 @@ Herald deploys Podman Quadlet, native and Docker Compose stacks on one server. A
 
 ## Setup
 
-- The infrastructure script provides Linux, systemd, Git, SSH, native Caddy for web hosts and the runtimes. Use a fresh host.
+- The infrastructure script provides Linux, systemd, Git, SSH, native Caddy 2.11 or newer for web hosts and the runtimes. Use a fresh host.
 - The operator runs in a private terminal: sudo ./herald install SERVER DOMAIN SSH_PUBLIC_KEY [--with-docker] [--webhook]
 - --with-docker grants root-equivalent access.
 - For an existing Herald 6 installation, the operator runs sudo ./herald upgrade from a verified new release. Preserve local settings in separate drop-ins.

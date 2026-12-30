@@ -204,7 +204,7 @@ cache  deployed 8407ac0 just now</pre>
   <section id="install" aria-labelledby="install-h">
     <h2 id="install-h">herald install</h2>
     <p>For local approval, install with <code>--local-approval</code> in place of the domain. Review the diff with <code>herald approve SHA</code> in a root terminal. This skips Caddy, webhooks and public routes.</p>
-    <p>For web approval, you need a fresh host with systemd, Git, OpenSSH, native Caddy and the runtimes you use. <a href="https://github.com/nogo/herald#verify-a-release">Verify the release</a> and copy the binary and the agent's public key to the host. Then run:</p>
+    <p>For web approval, you need a fresh host with systemd, Git, OpenSSH, native Caddy 2.11 or newer and the runtimes you use. <a href="https://github.com/nogo/herald#verify-a-release">Verify the release</a> and copy the binary and the agent's public key to the host. Then run:</p>
     <pre class="command"><code>sudo ./herald install lab review.example.com agent.pub</code></pre>
     <p>The installer prints a code. Use it within ten minutes to create your passkey. Then the agent can push.</p>
     <ul class="links">

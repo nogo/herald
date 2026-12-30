@@ -15,7 +15,7 @@ Packaging creates both Linux archives without publishing. A modified worktree pr
 
 ## Before the first v6 tag
 
-- Review the diff against v5.1.0, including new files. Confirm the infrastructure bootstrap provides Caddy, allows the restricted SSH key and no longer calls the retired installer.
+- Review the diff against v5.1.0, including new files. Confirm the infrastructure bootstrap provides Caddy 2.11 or newer, allows the restricted SSH key and no longer calls the retired installer.
 - Install on a fresh Debian 13 host. Use a public test domain and a disposable GitHub repository. Check the certificate from another machine.
 - Enroll a passkey. Push the example over SSH. Check that the link shows no changes before login. Reject the first proposal. Approve a newer commit and confirm the result after startup.
 - Send a real GitHub push. Check automatic deployment, then switch to approval. Confirm that a newer commit needs its own decision. Check that a stopped stack stays stopped.

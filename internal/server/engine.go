@@ -352,7 +352,7 @@ func (s server) writeRoutes(j journal) error {
 		return nil
 	}
 	var b strings.Builder
-	b.WriteString("# Written by Herald. Caddy 2.6 refuses to import an empty file.\n")
+	b.WriteString("# Written by Herald.\n")
 	seen := map[string]bool{}
 	for _, name := range slices.Sorted(maps.Keys(j.Records)) {
 		r := j.Records[name]

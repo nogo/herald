@@ -23,7 +23,7 @@ func TestInstaller(t *testing.T) {
 		name, args string
 		reject     bool
 	}{
-		{"local", "", false}, {"local webhook", "--webhook", true}, {"native", "", false}, {"webhook", "--webhook", false}, {"docker", "--with-docker", false}, {"existing", "", true}, {"webhook without credential", "--webhook", true}, {"invalid domain", "", true},
+		{"local", "", false}, {"local webhook", "--webhook", true}, {"native", "", false}, {"webhook", "--webhook", false}, {"docker", "--with-docker", false}, {"existing", "", true}, {"webhook without credential", "--webhook", true}, {"invalid domain", "", true}, {"old caddy", "", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -44,7 +44,11 @@ func TestInstaller(t *testing.T) {
 				return string(data)
 			}
 			write("key.pub", "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n")
-			write("usr/bin/caddy", "#!/bin/sh\nexit 0\n")
+			version := "v2.11.9 h1:hash="
+			if tc.name == "old caddy" || tc.name == "local" {
+				version = "2.6.2"
+			}
+			write("usr/bin/caddy", "#!/bin/sh\necho '"+version+"'\n")
 			write("etc/tmpfiles.d/placeholder", "")
 			write("etc/systemd/system/placeholder", "")
 			if tc.name == "webhook" {

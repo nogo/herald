@@ -30,6 +30,9 @@ if [ "$domain" = --local-approval ]; then
 else
     printf '%s\n' "$domain" | grep -Eq '^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$' || fail "invalid approval domain"
     [ -x /usr/bin/caddy ] && id caddy >/dev/null || fail "install native Caddy first"
+    caddy=$(/usr/bin/caddy version)
+    [ "$(printf '%s\n' 2.11 "${caddy#v}" | sort -V | head -n 1)" = 2.11 ] ||
+        fail "Caddy 2.11 or newer is required, found ${caddy%% *}"
 fi
 [ -f "$key" ] && [ "$(awk 'END {print NR}' "$key")" = 1 ] || fail "expected one SSH public key"
 awk '$1 !~ /^(sk-)?ssh-ed25519(@openssh.com)?$/ || NF<2 {exit 1}' "$key" && ssh-keygen -l -f "$key" >/dev/null || fail "expected an Ed25519 public key"
@@ -63,7 +66,6 @@ if [ "$origin" != local ]; then
     install -d -m 755 /etc/systemd/system/caddy.service.d
     install -d -m 2750 -o herald -g caddy /var/lib/herald-routes
     install -m 640 -o herald -g caddy /dev/null /var/lib/herald-routes/sites.caddy
-    echo "# Written by Herald. Caddy 2.6 refuses to import an empty file." > /var/lib/herald-routes/sites.caddy
 fi
 if [ "$binary" != /usr/local/bin/herald ]; then install -m 755 "$binary" /usr/local/bin/herald; fi
 cat > /etc/herald/server <<ENV
