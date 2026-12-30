@@ -22,8 +22,12 @@ const infrastructure = "Infrastructure"
 
 var shortSHA = regexp.MustCompile(`^[a-fA-F0-9]{7,40}$`)
 
+// local reports whether the operator approves in a root terminal. Such a host
+// has no web origin, and the installer writes "local" in its place.
+func (s server) local() bool { return s.origin == "local" }
+
 func (s server) reviewLink(r approval.Request) string {
-	if s.origin != "local" {
+	if !s.local() {
 		return s.origin + "/#" + r.ID
 	}
 	if r.Kind == infrastructure && objectPattern.MatchString(r.Revision) {
@@ -54,7 +58,7 @@ func (s server) resolveSHA(ctx context.Context, prefix string) (string, error) {
 // The host authenticates the operator. Read worker-controlled files only
 // after dropping root, using the same account as the web approval service.
 func (s server) reviewLocal(ctx context.Context, args []string) error {
-	if s.origin != "local" || s.dir != "/var/lib/herald-server" {
+	if !s.local() || s.dir != "/var/lib/herald-server" {
 		return errors.New("use the configured passkey page")
 	}
 	if !term.IsTerminal(int(os.Stdin.Fd())) || !term.IsTerminal(int(os.Stdout.Fd())) {

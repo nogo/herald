@@ -3,12 +3,16 @@ package server
 import (
 	"bytes"
 	"fmt"
+	"io"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/nogo/herald/internal/approval"
+	"github.com/nogo/herald/internal/helper"
 )
 
 // fakeDocker logs each call and answers from the given case branches.
@@ -233,5 +237,62 @@ func TestDrain_InvalidMarkerNeverApprovesOrBlocks(t *testing.T) {
 	f.decide("approve")
 	if j, err := f.load(); err != nil || j.Approved == "" {
 		t.Fatalf("valid decision ignored: %v", err)
+	}
+}
+
+// The helper runs as root, so the worker must hand it the exact approved image.
+func TestDeploy_HelperGetsTheApprovedImage(t *testing.T) {
+	f := newFixture(t)
+	f.helperSocket = filepath.Join(t.TempDir(), "helper.sock")
+	ln, err := net.Listen("unix", f.helperSocket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := make(chan string, 8)
+	srv := http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		calls <- r.URL.Path + " " + string(body)
+		fmt.Fprint(w, "{}")
+	})}
+	go srv.Serve(ln)
+	t.Cleanup(func() { srv.Close() })
+
+	digest := "registry.example.com/org/app@sha256:" + strings.Repeat("a", 64)
+	put(t, filepath.Join(f.infra, "server.json"), `{"server":"test","stacks":{"mail":{"runtime":"podman"},"web":{"runtime":"quadlet","repo":"demo/app","branch":"main"}}}`)
+	put(t, filepath.Join(f.infra, "stacks/web/app.container"), "[Container]\nImage=@IMAGE@\nNetwork=none\n")
+	image := filepath.Join(f.infra, "stacks/mail/image")
+	for name, content := range map[string]string{
+		"tag":         "registry.example.com/org/app:latest\n",
+		"no registry": "org/app@sha256:" + strings.Repeat("a", 64) + "\n",
+		"two lines":   digest + "\n" + digest + "\n",
+		"empty":       "",
+		"too long":    strings.Repeat("a", 400),
+	} {
+		put(t, image, content)
+		f.commit(f.infra)
+		if got := git(t, f.infra, false, "push", f.repo(), "main"); !strings.Contains(got, "stacks/mail/image needs") {
+			t.Errorf("%s: %s", name, got)
+		}
+	}
+	put(t, image, digest+"\n")
+	f.commit(f.infra)
+	git(t, f.infra, true, "push", f.repo(), "main")
+	f.decide("approve")
+	close(calls)
+	var got []string
+	for call := range calls {
+		got = append(got, call)
+	}
+	head := git(t, f.app, true, "rev-parse", "HEAD")
+	all := strings.Join(got, "\n")
+	if !strings.Contains(all, helper.OpImageApply+` {"stack":"mail","image":"`+digest+`"}`) {
+		t.Errorf("podman image missing in:\n%s", all)
+	}
+	if !strings.Contains(all, helper.OpQuadletApply+" ") || strings.Count(all, "Image=ghcr.io/demo/app:"+head) != 2 {
+		t.Errorf("published image missing in:\n%s", all)
+	}
+	j, err := f.load()
+	if err != nil || j.Records["mail"].Version != digest || j.Records["web"].Version != head {
+		t.Errorf("journal: %v %+v", err, j.Records)
 	}
 }

@@ -17,18 +17,10 @@ import (
 )
 
 func (s server) apply(ctx context.Context, rev, name string, spec stack, previous record, appPush bool, allowed string) (version string, resultErr error) {
-	if spec.Runtime == "podman" {
-		img, err := s.image(ctx, rev, name)
-		if err != nil {
-			return "", err
-		}
-		client, err := helper.Dial(s.helperSocket)
-		if err != nil {
-			return "", err
-		}
-		return img, client.ApplyImage(ctx, helper.ImageApply{Stack: name, Image: img})
-	}
-	if spec.Runtime == "native" {
+	switch spec.Runtime {
+	case "podman":
+		return s.podman(ctx, rev, name)
+	case "native":
 		return rev, s.native(ctx, rev, name, spec)
 	}
 	definition, err := s.definition(ctx, rev, name, spec)
@@ -42,31 +34,9 @@ func (s server) apply(ctx context.Context, rev, name string, spec stack, previou
 			return "", err
 		}
 		defer os.RemoveAll(work)
-		// The app supplies the build context only. The approved infrastructure
-		// supplies all run options, mounts and credentials.
 		src := filepath.Join(work, "src")
-		ref, err := spec.sourceRef(ctx)
-		if err != nil {
+		if version, err = spec.fetch(ctx, src); err != nil {
 			return "", err
-		}
-		remote := spec.remote()
-		if err := command(ctx, "git", "clone", "--depth=1", "--single-branch", "--no-tags", "--branch", ref, "--", remote, src).Run(); err != nil {
-			return "", errors.New("fetching approved branch failed, check GitHub SSH access")
-		}
-		if spec.Release == "tagged" {
-			if command(ctx, "git", "-C", src, "symbolic-ref", "-q", "HEAD").Run() == nil {
-				return "", errors.New("ambiguous tag and branch")
-			}
-		} else {
-			head, err := read(command(ctx, "git", "-C", src, "symbolic-ref", "HEAD"), 256)
-			if err != nil || strings.TrimSpace(head) != "refs/heads/"+spec.Branch {
-				return "", errors.New("source must be a branch")
-			}
-		}
-		hash, err := read(command(ctx, "git", "-C", src, "rev-parse", "HEAD"), 64)
-		version = strings.TrimSpace(hash)
-		if err != nil || !objectPattern.MatchString(version) {
-			return "", errors.New("reading app commit failed")
 		}
 		if spec.Release == "approval" && version != allowed {
 			return "", errors.New("branch changed since approval, request a fresh review")
@@ -84,20 +54,11 @@ func (s server) apply(ctx context.Context, rev, name string, spec stack, previou
 				s.report(ctx, spec.Repo, name, version, state)
 			}()
 		}
-		if err := os.RemoveAll(filepath.Join(src, ".git")); err != nil {
-			return version, err
-		}
-		image := "localhost/herald-" + name + ":" + version
-		if spec.Runtime == "quadlet" {
-			// Only pull published images through the privileged helper. Never build as root.
-			image = "ghcr.io/" + strings.ToLower(spec.Repo) + ":" + version
-		} else {
-			build := command(ctx, "docker", "build", "--tag", image, src)
-			build.Dir = src
-			// The worker's home belongs to root. Buildx needs a place for its state.
-			build.Env = append(build.Env, "BUILDX_CONFIG="+filepath.Join(s.dir, "buildx"))
-			if err := build.Run(); err != nil {
-				return version, fmt.Errorf("docker build failed for %s", version)
+		// Only pull published images through the privileged helper. Never build as root.
+		image := "ghcr.io/" + strings.ToLower(spec.Repo) + ":" + version
+		if spec.Runtime == "compose" {
+			if image, err = s.build(ctx, name, version, src); err != nil {
+				return version, err
 			}
 		}
 		definition = strings.ReplaceAll(definition, "@IMAGE@", image)
@@ -110,6 +71,24 @@ func (s server) apply(ctx context.Context, rev, name string, spec stack, previou
 	}
 	s.pruneImages(ctx, name, version, previous.Version)
 	return version, nil
+}
+
+// build turns the source of one release into a local image. The app supplies the
+// build context only. The approved infrastructure supplies all run options,
+// mounts and credentials.
+func (s server) build(ctx context.Context, name, version, src string) (string, error) {
+	if err := os.RemoveAll(filepath.Join(src, ".git")); err != nil {
+		return "", err
+	}
+	image := "localhost/herald-" + name + ":" + version
+	c := command(ctx, "docker", "build", "--tag", image, src)
+	c.Dir = src
+	// The worker's home belongs to root. Buildx needs a place for its state.
+	c.Env = append(c.Env, "BUILDX_CONFIG="+filepath.Join(s.dir, "buildx"))
+	if err := c.Run(); err != nil {
+		return "", fmt.Errorf("docker build failed for %s", version)
+	}
+	return image, nil
 }
 
 // pruneImages removes the images of older releases. Each commit builds its own
@@ -202,6 +181,18 @@ func (s server) quadlet(ctx context.Context, name, definition string, spec stack
 		return err
 	}
 	return client.ApplyQuadlet(ctx, in)
+}
+
+func (s server) podman(ctx context.Context, rev, name string) (string, error) {
+	image, err := s.image(ctx, rev, name)
+	if err != nil {
+		return "", err
+	}
+	client, err := helper.Dial(s.helperSocket)
+	if err != nil {
+		return "", err
+	}
+	return image, client.ApplyImage(ctx, helper.ImageApply{Stack: name, Image: image})
 }
 
 func (s server) native(ctx context.Context, rev, name string, spec stack) error {

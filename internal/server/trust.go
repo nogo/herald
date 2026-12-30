@@ -159,7 +159,7 @@ func (s server) verify(ctx context.Context, rev string) (manifest, error) {
 			return cfg, fmt.Errorf("invalid stack name %q", name)
 		}
 		if spec.Domain != "" {
-			if s.origin == "local" {
+			if s.local() {
 				return cfg, errors.New("local approvals have no Caddy routes")
 			}
 			if !domainPattern.MatchString(spec.Domain) || domains[spec.Domain] || spec.Port < 1024 || spec.Port > 65535 {

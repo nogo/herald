@@ -89,3 +89,47 @@ func TestTerminalApproval_HiddenCharactersAreSpelledOut(t *testing.T) {
 	}
 	approve("-crlf<U+000D>\n")
 }
+
+func TestResolveSHA(t *testing.T) {
+	f := newFixture(t)
+	bin := t.TempDir()
+	put(t, filepath.Join(bin, "runuser"), "#!/bin/sh\n[ \"$1 $2 $3\" = '-u herald --' ] || exit 1\nshift 3\nexec \"$@\"\n")
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	put(t, filepath.Join(f.infra, "server.json"), `{"server":"test","stacks":{}}`)
+	put(t, filepath.Join(f.infra, "stacks/web/README"), "text\n")
+	rev := f.commit(f.infra)
+	git(t, f.infra, true, "push", f.repo(), "main")
+
+	// These two blobs share their first seven digits.
+	const first, second = "65ba8cae7850387c74df8a787d14c4f7e8e77e71", "65ba8cacde97092225a2a34c9d1556fef428bdbb"
+	for name, content := range map[string]string{first: "20738", second: "37901"} {
+		file := filepath.Join(t.TempDir(), "blob")
+		put(t, file, content)
+		if got := git(t, f.infra, true, "--git-dir="+f.repo(), "hash-object", "-w", file); got != name {
+			t.Fatalf("blob is %s, want %s", got, name)
+		}
+	}
+	// A branch named like a prefix must not redirect the approval.
+	git(t, f.infra, true, "--git-dir="+f.repo(), "branch", first[:8], rev)
+
+	for name, tc := range map[string]struct{ prefix, want string }{
+		"prefix":        {rev[:12], rev},
+		"uppercase":     {strings.ToUpper(rev[:12]), rev},
+		"full":          {rev, rev},
+		"branch name":   {first[:8], first},
+		"ambiguous":     {first[:7], ""},
+		"unknown":       {strings.Repeat("0", 12), ""},
+		"unknown full":  {strings.Repeat("0", 40), ""},
+		"too short":     {rev[:6], ""},
+		"too long":      {rev + "0", ""},
+		"revision name": {"main", ""},
+		"option":        {"--all", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := f.resolveSHA(t.Context(), tc.prefix)
+			if got != tc.want || (err == nil) != (tc.want != "") {
+				t.Errorf("resolveSHA(%q) = %q, %v, want %q", tc.prefix, got, err, tc.want)
+			}
+		})
+	}
+}

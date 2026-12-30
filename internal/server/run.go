@@ -87,7 +87,7 @@ func Run(parent context.Context, args []string) error {
 	if len(args) <= 2 && (args[0] == "review" || args[0] == "approve") {
 		return s.reviewLocal(parent, args)
 	}
-	if s.origin == "local" && (args[0] == "enroll" || args[0] == "approvals" || args[0] == "webhook") {
+	if s.local() && (args[0] == "enroll" || args[0] == "approvals" || args[0] == "webhook") {
 		return errors.New("HTTP services are disabled on a local-only host")
 	}
 	if len(args) == 1 && args[0] == "webhook" {
@@ -99,7 +99,7 @@ func Run(parent context.Context, args []string) error {
 	if len(args) == 1 && args[0] == "approvals" {
 		return s.serve()
 	}
-	if !nameOK(s.id) || !filepath.IsAbs(s.dir) || (s.origin != "local" && !validOrigin(s.origin)) {
+	if !nameOK(s.id) || !filepath.IsAbs(s.dir) || (!s.local() && !validOrigin(s.origin)) {
 		return errors.New("set HERALD_SERVER and HERALD_ORIGIN (https://host) and use absolute paths")
 	}
 	if os.Geteuid() == 0 {

@@ -49,3 +49,31 @@ func (spec stack) sourceRef(ctx context.Context) (string, error) {
 	}
 	return latest, nil
 }
+
+// fetch clones the release into src and returns its commit. A branch and a tag
+// may share a name, so it checks which of them Git picked.
+func (spec stack) fetch(ctx context.Context, src string) (string, error) {
+	ref, err := spec.sourceRef(ctx)
+	if err != nil {
+		return "", err
+	}
+	if err := command(ctx, "git", "clone", "--depth=1", "--single-branch", "--no-tags", "--branch", ref, "--", spec.remote(), src).Run(); err != nil {
+		return "", errors.New("fetching approved branch failed, check GitHub SSH access")
+	}
+	if spec.Release == "tagged" {
+		if command(ctx, "git", "-C", src, "symbolic-ref", "-q", "HEAD").Run() == nil {
+			return "", errors.New("ambiguous tag and branch")
+		}
+	} else {
+		head, err := read(command(ctx, "git", "-C", src, "symbolic-ref", "HEAD"), 256)
+		if err != nil || strings.TrimSpace(head) != "refs/heads/"+spec.Branch {
+			return "", errors.New("source must be a branch")
+		}
+	}
+	hash, err := read(command(ctx, "git", "-C", src, "rev-parse", "HEAD"), 64)
+	version := strings.TrimSpace(hash)
+	if err != nil || !objectPattern.MatchString(version) {
+		return "", errors.New("reading app commit failed")
+	}
+	return version, nil
+}
