@@ -105,7 +105,7 @@ func pinCommand(use, short string, pinned bool) *cobra.Command {
 			if err := c.Pin(cmd.Context(), args[0], pinned); err != nil {
 				return err
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "%s %sd\n", args[0], use)
+			fmt.Fprintf(cmd.OutOrStdout(), "%s %sned\n", args[0], use)
 			return nil
 		},
 	}
