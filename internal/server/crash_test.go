@@ -123,3 +123,26 @@ func TestDown_WinsOverKeptApproval(t *testing.T) {
 		t.Fatalf("a kept approval resumed a stopped stack: %+v", got)
 	}
 }
+
+// Each build holds a full checkout of the app, so leftovers would fill the disk.
+func TestBuild_RemovesWhatAKilledWorkerLeft(t *testing.T) {
+	f, log := newPair(t, "continuous")
+	checkouts := func() int {
+		t.Helper()
+		dirs, err := filepath.Glob(filepath.Join(f.dir, "build-*"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(dirs)
+	}
+	f.commit(f.app)
+	f.event("main")
+	f.killInAlpha(log)
+	if checkouts() != 1 {
+		t.Fatalf("%d checkouts after the kill, want the one it left", checkouts())
+	}
+	f.run("sync", "")
+	if checkouts() != 0 {
+		t.Fatalf("%d checkouts left after the next build", checkouts())
+	}
+}

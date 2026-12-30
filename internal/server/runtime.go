@@ -53,6 +53,12 @@ func (s server) apply(ctx context.Context, rev, name string, spec stack, version
 // context only. The approved infrastructure supplies all run options, mounts
 // and credentials.
 func (s server) build(ctx context.Context, name, version string, spec stack) (string, error) {
+	// The journal lock allows one build at a time, so any other checkout is from
+	// a killed worker. Best effort: a leftover must not block a release.
+	leftovers, _ := filepath.Glob(filepath.Join(s.dir, "build-*"))
+	for _, dir := range leftovers {
+		_ = os.RemoveAll(dir)
+	}
 	src, err := os.MkdirTemp(s.dir, "build-")
 	if err != nil {
 		return "", err
