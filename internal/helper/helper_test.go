@@ -507,6 +507,42 @@ func TestHelper_DropsTheWorkOfACallerThatGaveUp(t *testing.T) {
 	}
 }
 
+// A release of the app changes one unit of the stack. Its database runs on.
+func TestApplyQuadlet_RestartsOnlyWhatChanged(t *testing.T) {
+	log := fakeBin(t)
+	rt := newRuntime(t, newStore(t))
+	apply := func(tag string, fresh bool) string {
+		t.Helper()
+		if err := os.WriteFile(log, nil, 0644); err != nil {
+			t.Fatal(err)
+		}
+		units := map[string]string{"mail.container": strings.Replace(container, "Image=x", "Image=x:"+tag, 1), "mail-db.container": container}
+		if err := rt.applyQuadlet(t.Context(), QuadletApply{Stack: "mail", Units: units, Fresh: fresh}); err != nil {
+			t.Fatal(err)
+		}
+		return readLog(t, log)
+	}
+	const both, app = "systemctl restart mail-db.service mail.service\n", "systemctl restart mail.service\n"
+	if calls := apply("one", false); !strings.Contains(calls, both) {
+		t.Errorf("first deploy:\n%s", calls)
+	}
+	if calls := apply("two", false); !strings.Contains(calls, app) || strings.Contains(calls, "restart mail-db") {
+		t.Errorf("app release:\n%s", calls)
+	}
+	if calls := apply("two", true); !strings.Contains(calls, both) {
+		t.Errorf("deploy by the operator:\n%s", calls)
+	}
+	// A retry after a crash has the same units, and must not report success.
+	crashed := "#!/bin/sh\necho \"systemctl $*\" >> " + log + "\ncase \"$*\" in *ActiveState*) echo ActiveState=activating; echo NRestarts=3;; esac\n"
+	if err := os.WriteFile(filepath.Join(filepath.Dir(log), "systemctl"), []byte(crashed), 0755); err != nil {
+		t.Fatal(err)
+	}
+	units := map[string]string{"mail.container": strings.Replace(container, "Image=x", "Image=x:two", 1), "mail-db.container": container}
+	if err := rt.applyQuadlet(t.Context(), QuadletApply{Stack: "mail", Units: units}); err == nil {
+		t.Error("a crashed container with an unchanged unit counts as deployed")
+	}
+}
+
 // Every app release has its own image tag. The one that a release replaces goes.
 func TestApplyQuadlet_RemovesReplacedImage(t *testing.T) {
 	log := fakeBin(t)

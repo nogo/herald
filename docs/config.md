@@ -55,7 +55,7 @@ A stack without `runtime` has routes and nothing else. Use it for a service that
 | Runtime | Files in `stacks/NAME/` | Runs as | With `repo` |
 | --- | --- | --- | --- |
 | `podman` | `image` | host-managed systemd unit | infrastructure commit only |
-| `quadlet` | `app.container` | its own user, without capabilities | pulls `ghcr.io/OWNER/REPO:COMMIT` |
+| `quadlet` | `app.container`, more units if needed | its own user, without capabilities | pulls `ghcr.io/OWNER/REPO:COMMIT` |
 | `native` | `app`, one executable | a systemd dynamic user in a sandbox | not possible |
 | `compose` | `compose.yml` and every file it needs | Docker | builds the `Dockerfile` in the repository root |
 
@@ -65,7 +65,7 @@ An app release restarts only what it changes, so a database in the same stack ru
 
 Each stack gets 5 seconds after its start. If it stops or restarts in that time, the deploy fails.
 
-**quadlet.** Use `Network=NAME.network` for the generated network, or `Network=none`. To keep data, mount a host directory that the user `herald-NAME` may write. The first deploy creates this user. Every directory above the source must belong to root. For a private registry, log in root's Podman. Publish the image before the release.
+**quadlet.** Herald reads every `.container`, `.network` and `.volume` file. Name them `NAME.EXT` or `NAME-PART.EXT`. `app.container` is short for `NAME.container`. Without a `.network` file, Herald creates `NAME.network`. Each container needs `Network=` with a network of the stack, or `Network=none`. To keep data, mount a host directory that the user `herald-NAME` may write. The first deploy creates this user. Every directory above the source must belong to root. For a private registry, log in root's Podman. Publish the image before the release.
 
 **native.** The app takes no arguments. It keeps data in its working directory, `/var/lib/herald-NAME`. Each new binary is a new infrastructure revision.
 
@@ -105,7 +105,7 @@ The store keeps it as `STACK/NAME`. `NAME` is also the name of the variable.
 | --- | --- |
 | `compose` | `${APP_TOKEN}` in `compose.yml`. Names start with `APP_` and use capital letters |
 | `native` | An environment variable |
-| `quadlet` | Add `Secret=STACK.NAME,type=env,target=VARIABLE` to `app.container` |
+| `quadlet` | Add `Secret=STACK.NAME,type=env,target=VARIABLE` to a `.container` file |
 
 For a secret as a file, Compose reads it from the variable:
 

@@ -242,9 +242,9 @@ func (s server) release(ctx context.Context, j *journal, name string, spec stack
 	if r.Runtime != "" && r.Runtime != spec.Runtime {
 		return errors.New("use a new name to change runtime")
 	}
-	// A fresh deploy starts every container of the stack anew, because Compose does
-	// not notice a changed file or secret. An app release is not fresh: the database
-	// next to the app runs on.
+	// A fresh deploy starts every container of the stack anew, because Compose and
+	// systemd do not notice a changed file or secret. An app release is not fresh:
+	// the database next to the app runs on.
 	fresh := manual || spec.tree != r.Inputs
 	settled := !fresh && r.Outcome == "deployed"
 	if settled && !push && allowed == "" {

@@ -72,10 +72,15 @@ const (
 // Units maps a file name to its content: the helper takes contents, never a
 // path to read, so nothing the worker controls can point it at another file.
 // The helper checks every unit and installs its own rendering of it.
+//
+// Without Fresh, only containers whose unit changed restart: an app release must
+// not take the stack's database down. Fresh restarts all of them, so that they
+// read a new secret.
 type QuadletApply struct {
 	Stack   string            `json:"stack"`
 	Units   map[string]string `json:"units"`
 	Secrets config.Secrets    `json:"secrets,omitempty"`
+	Fresh   bool              `json:"fresh,omitempty"`
 }
 
 // StackCall names a stack.
@@ -301,16 +306,18 @@ func (rt *Runtime) applyQuadlet(ctx context.Context, in QuadletApply) error {
 		return err
 	}
 	unused := installedImages(dir)
-	keep := map[string]bool{}
-	for _, svc := range mainServices(plan.units) {
-		keep[svc] = true
-	}
+	services := mainServices(plan.units)
 	var gone []string
 	for _, svc := range old {
-		if !keep[svc] {
+		if !slices.Contains(services, svc) {
 			gone = append(gone, svc)
 		}
 	}
+	restart := slices.DeleteFunc(services, func(svc string) bool {
+		file := strings.TrimSuffix(svc, ".service") + ".container"
+		installed, err := os.ReadFile(filepath.Join(dir, file))
+		return !in.Fresh && err == nil && string(installed) == plan.units[file] && steady(ctx, svc)
+	})
 	if len(gone) > 0 {
 		if err := run(ctx, "systemctl", append([]string{"stop"}, gone...)...); err != nil {
 			return err
@@ -322,7 +329,7 @@ func (rt *Runtime) applyQuadlet(ctx context.Context, in QuadletApply) error {
 	if err := run(ctx, "systemctl", "daemon-reload"); err != nil {
 		return err
 	}
-	if err := rt.start(ctx, mainServices(plan.units)...); err != nil {
+	if err := rt.start(ctx, restart...); err != nil {
 		return err
 	}
 	// Each app release has its own image tag, so the disk would fill with
@@ -605,6 +612,9 @@ const OutputHint = "the app's output is on the server: "
 // systemctl reports success as soon as the process exists, also for a binary
 // of the wrong architecture and for an app that exits on a missing setting.
 func (rt *Runtime) start(ctx context.Context, services ...string) error {
+	if len(services) == 0 {
+		return nil
+	}
 	if err := restartServices(ctx, services...); err != nil {
 		return err
 	}
@@ -614,16 +624,18 @@ func (rt *Runtime) start(ctx context.Context, services ...string) error {
 	case <-time.After(rt.Settle):
 	}
 	for _, svc := range services {
-		out, err := exec.CommandContext(ctx, "systemctl", "show", "-p", "ActiveState,NRestarts", svc).Output()
-		if err != nil {
-			return fmt.Errorf("reading the state of %s: %w", svc, err)
-		}
-		state := strings.Fields(string(out))
-		if !slices.Contains(state, "ActiveState=active") || !slices.Contains(state, "NRestarts=0") {
+		if !steady(ctx, svc) {
 			return fmt.Errorf("%s stopped after its start; "+OutputHint+"sudo journalctl -u %s", svc, svc)
 		}
 	}
 	return nil
+}
+
+// steady reports whether a service runs and systemd never had to restart it.
+func steady(ctx context.Context, service string) bool {
+	out, err := exec.CommandContext(ctx, "systemctl", "show", "-p", "ActiveState,NRestarts", service).Output()
+	state := strings.Fields(string(out))
+	return err == nil && slices.Contains(state, "ActiveState=active") && slices.Contains(state, "NRestarts=0")
 }
 
 // restartServices restarts a stack's services. systemctl only says that one

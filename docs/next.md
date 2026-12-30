@@ -8,7 +8,7 @@
 - A stack is one directory with everything Herald needs, so it can move to another server. There is no file for the whole server: the review and the fast-forward rule show a push to the wrong one.
 - `stack.yml` is strict YAML from one parser, `go.yaml.in/yaml/v3`. The stdlib has no YAML, and its JSON parser accepts a key twice.
 - Each stack has 15 minutes of its own. Stacks still deploy one after the other, in the order of their names.
-- An app release never restarts the other containers of its stack. Every other deploy starts all of them, because Compose does not notice a changed file or secret.
+- An app release never restarts the other containers of its stack. Every other deploy starts all of them, because Compose and systemd do not notice a changed file or secret.
 - Compose stacks mount their own files read-only. Data belongs in a volume or below `/srv`.
 - A route names a port or an address, never a host name, which could point to this server later.
 - App pushes update only the sources that the operator approved.

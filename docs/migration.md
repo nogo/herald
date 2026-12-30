@@ -17,7 +17,6 @@ The [upgrade command](deploy.md#upgrades) accepts existing Herald 6 installation
 | `/opt/deploy/NAME` | `docker compose -p herald-NAME exec` works without any file |
 | Caddy labels | `routes` |
 | `limits`, `allow_private`, `native.allow`, `native.args`, `native.env` | Not available. [Fixed rules](config.md#runtimes) apply |
-| Several units or `.volume` files per Quadlet stack | One `app.container`, with bind mounts for data |
 | Status page, preview, `update_script` | Not available |
 
 The Herald 5 guides are in Git under [v5.1.0](https://github.com/nogo/herald/tree/v5.1.0).

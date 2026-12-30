@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -30,7 +31,7 @@ func (s server) apply(ctx context.Context, name string, spec stack, version, pre
 		if err != nil {
 			return err
 		}
-		return s.quadlet(ctx, helper.QuadletApply{Stack: name, Units: units, Secrets: spec.Secrets})
+		return s.quadlet(ctx, helper.QuadletApply{Stack: name, Units: units, Secrets: spec.Secrets, Fresh: fresh})
 	}
 	definition, err := s.composeFile(ctx, spec)
 	if err != nil {
@@ -272,20 +273,49 @@ func (s server) composeFile(ctx context.Context, spec stack) (string, error) {
 	return text, err
 }
 
-// units renders app.container and its network. Images come from the registry
-// only: root never builds.
+var quadletFile = regexp.MustCompile(`^[^/]+\.(container|network|volume|pod|kube|build|image|artifact)$`)
+
+// units collects the Quadlet files of a stack. The helper refuses the kinds that
+// it does not support. Images come from the registry only: root never builds.
 func (s server) units(ctx context.Context, name, version string, spec stack) (map[string]string, error) {
-	text, err := s.text(ctx, spec, "app.container")
-	if err != nil {
-		return nil, err
-	}
-	if spec.Repo != "" {
-		if !strings.Contains(text, "@IMAGE@") {
-			return nil, errors.New("app.container needs @IMAGE@")
+	units := map[string]string{}
+	var containers, networks, placeholders int
+	for _, file := range slices.Sorted(maps.Keys(spec.files)) {
+		if !quadletFile.MatchString(file) {
+			continue
 		}
-		text = strings.ReplaceAll(text, "@IMAGE@", "ghcr.io/"+strings.ToLower(spec.Repo)+":"+version)
+		text, err := s.text(ctx, spec, file)
+		if err != nil {
+			return nil, err
+		}
+		if spec.Repo != "" {
+			placeholders += strings.Count(text, "@IMAGE@")
+			text = strings.ReplaceAll(text, "@IMAGE@", "ghcr.io/"+strings.ToLower(spec.Repo)+":"+version)
+		}
+		switch filepath.Ext(file) {
+		case ".container":
+			containers++
+		case ".network":
+			networks++
+		}
+		if file == "app.container" {
+			file = name + ".container"
+		}
+		if _, twice := units[file]; twice {
+			return nil, fmt.Errorf("app.container is another name for %s, keep one of them", file)
+		}
+		units[file] = text
 	}
-	return map[string]string{name + ".container": text, name + ".network": "[Network]\n"}, nil
+	if containers == 0 {
+		return nil, errors.New("add app.container")
+	}
+	if spec.Repo != "" && placeholders == 0 {
+		return nil, errors.New("a .container file needs @IMAGE@")
+	}
+	if networks == 0 {
+		units[name+".network"] = "[Network]\n"
+	}
+	return units, nil
 }
 
 // checkFiles inspects a push without starting a runtime or running what it proposes.
@@ -302,7 +332,7 @@ func (s server) checkStack(ctx context.Context, name string, spec stack) error {
 	switch spec.Runtime {
 	case "":
 		for path := range spec.files {
-			if path == "compose.yml" || path == "app" || path == "image" || path == "app.container" {
+			if path == "compose.yml" || path == "app" || path == "image" || quadletFile.MatchString(path) {
 				return fmt.Errorf("stack.yml has no runtime, so nothing would start %s", path)
 			}
 		}
