@@ -57,9 +57,11 @@ A stack without `runtime` has routes and nothing else. Use it for a service that
 | `podman` | `image` | host-managed systemd unit | infrastructure commit only |
 | `quadlet` | `app.container` | its own user, without capabilities | pulls `ghcr.io/OWNER/REPO:COMMIT` |
 | `native` | `app`, one executable | a systemd dynamic user in a sandbox | not possible |
-| `compose` | `compose.yml` | Docker | builds the `Dockerfile` in the repository root |
+| `compose` | `compose.yml` and every file it needs | Docker | builds the `Dockerfile` in the repository root |
 
 With `repo`, write `@IMAGE@` where the image belongs. Herald replaces it with the image of the released commit.
+
+An app release restarts only what it changes, so a database in the same stack runs on. After a change below `stacks/NAME/`, and with `deploy NAME`, all containers of the stack start anew.
 
 Each stack gets 5 seconds after its start. If it stops or restarts in that time, the deploy fails.
 
@@ -67,7 +69,12 @@ Each stack gets 5 seconds after its start. If it stops or restarts in that time,
 
 **native.** The app takes no arguments. It keeps data in its working directory, `/var/lib/herald-NAME`. Each new binary is a new infrastructure revision.
 
-**compose.** Bind published ports to 127.0.0.1. For relative paths, Compose finds only `compose.yml`, so use inline `configs` instead of extra files. Do not `include` remote files: their content is outside your review.
+**compose.** All files of the stack stand next to `compose.yml`, so relative mounts, `build: ./dir` and `env_file` work.
+
+- Mount a file or directory of the stack read-only, such as `./Caddyfile:/etc/caddy/Caddyfile:ro`. The next version of the stack replaces it.
+- Keep data in a volume or below `/srv`. Herald refuses a mount such as `./data` that is not in the commit. Docker would create it for root, and the next version would start without the data.
+- Bind published ports to 127.0.0.1.
+- Do not `include` remote files: their content is outside your review.
 
 Quadlet and native stacks follow the same fixed rules:
 

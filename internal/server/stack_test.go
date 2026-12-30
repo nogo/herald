@@ -83,6 +83,7 @@ func TestCheckPush_Stacks(t *testing.T) {
 		"native secret name":      {map[string]string{"stacks/web/stack.yml": "runtime: native\nsecrets:\n  Api_Key: manual\n", "stacks/web/app": "x"}, ""},
 		"secret as a path":        {map[string]string{"stacks/web/stack.yml": "runtime: native\nsecrets:\n  ../db/key: manual\n", "stacks/web/app": "x"}, "use the name of a variable"},
 		"secret kind":             {map[string]string{"stacks/web/stack.yml": "runtime: native\nsecrets:\n  KEY: random\n", "stacks/web/app": "x"}, "manual, hex, base64 or alphanumeric"},
+		"compose is not YAML":     {map[string]string{"stacks/web/stack.yml": continuous, "stacks/web/compose.yml": "@IMAGE@"}, "compose.yml: yaml"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
@@ -131,7 +132,7 @@ func TestDecisions_ServerWithTheOldFormatTakesANewPush(t *testing.T) {
 	}
 }
 
-// No file of a stack may point out of its directory.
+// Compose gets every file of the directory, so none may point out of it.
 func TestCheckPush_FilesStayInTheirStack(t *testing.T) {
 	f := newFixture(t)
 	f.stack("web", continuous)

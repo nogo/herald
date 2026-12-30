@@ -29,7 +29,10 @@ type stack struct {
 	files map[string]file // by path inside the directory
 }
 
-type file struct{ object string }
+type file struct {
+	object     string
+	executable bool
+}
 
 var (
 	namePattern   = regexp.MustCompile("^[a-z][a-z0-9-]{0,47}$")
@@ -78,8 +81,8 @@ func claim(owners map[string]string, what, name string) error {
 	return nil
 }
 
-// listStacks finds the files of each stack. A path must stay in its directory,
-// and Git itself does not check that on a push.
+// listStacks finds the files of each stack. Compose gets all of them, so a path
+// must stay in its directory. Git itself does not check that on a push.
 func (s server) listStacks(ctx context.Context, rev string) (map[string]stack, error) {
 	list, err := read(s.git(ctx, "ls-tree", "-r", "-t", "-z", rev, "--", "server.json", "stacks"), 4<<20)
 	if err != nil {
@@ -116,7 +119,7 @@ func (s server) listStacks(ctx context.Context, rev string) (map[string]stack, e
 		case !fs.ValidPath(path):
 			return nil, fmt.Errorf("%q leaves the directory of its stack", full)
 		default:
-			spec.files[path] = file{object}
+			spec.files[path] = file{object, mode == "100755"}
 		}
 		stacks[name] = spec
 	}

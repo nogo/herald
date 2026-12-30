@@ -12,13 +12,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nogo/herald/internal/config"
 	"github.com/nogo/herald/internal/helper"
 )
 
 // apply starts one resolved version. The files come from the approved commit.
-// previous is the last version that ran.
-func (s server) apply(ctx context.Context, name string, spec stack, version, previous string) error {
+// previous is the last version that ran. fresh starts every container anew.
+func (s server) apply(ctx context.Context, name string, spec stack, version, previous string, fresh bool) error {
 	switch spec.Runtime {
 	case "": // only a route
 		return nil
@@ -45,11 +44,19 @@ func (s server) apply(ctx context.Context, name string, spec stack, version, pre
 		}
 		definition = strings.ReplaceAll(definition, "@IMAGE@", image)
 	}
-	if err := s.compose(ctx, name, definition, spec.Secrets); err != nil {
+	if err := s.compose(ctx, name, definition, spec, fresh); err != nil {
 		return err
 	}
 	s.pruneImages(ctx, name, version, previous)
 	return nil
+}
+
+// docker runs Docker's command line. The worker's home belongs to root, so
+// Buildx needs another place for its state.
+func (s server) docker(ctx context.Context, args ...string) *exec.Cmd {
+	c := command(ctx, "docker", args...)
+	c.Env = append(c.Env, "BUILDX_CONFIG="+filepath.Join(s.dir, "buildx"))
+	return c
 }
 
 // build turns one app commit into a local image. The app supplies the build
@@ -71,10 +78,8 @@ func (s server) build(ctx context.Context, name, version string, spec stack) (st
 		return "", err
 	}
 	image := "localhost/herald-" + name + ":" + version
-	c := command(ctx, "docker", "build", "--tag", image, src)
+	c := s.docker(ctx, "build", "--tag", image, src)
 	c.Dir = src
-	// The worker's home belongs to root. Buildx needs a place for its state.
-	c.Env = append(c.Env, "BUILDX_CONFIG="+filepath.Join(s.dir, "buildx"))
 	if err := c.Run(); err != nil {
 		return "", fmt.Errorf("docker build failed for %s", version)
 	}
@@ -97,19 +102,22 @@ func (s server) pruneImages(ctx context.Context, name string, keep ...string) {
 	}
 }
 
-func (s server) compose(ctx context.Context, name, definition string, secrets config.Secrets) error {
-	dir := filepath.Join(s.dir, "compose", name)
-	if err := os.MkdirAll(dir, 0700); err != nil {
+func (s server) compose(ctx context.Context, name, definition string, spec stack, fresh bool) error {
+	dir, err := s.unpack(ctx, name, spec)
+	if err != nil {
 		return err
 	}
 	path := filepath.Join(dir, "compose.yml")
+	if err := save(path, []byte(definition), 0644); err != nil {
+		return err
+	}
 	var env []string
-	if len(secrets) > 0 {
+	if len(spec.Secrets) > 0 {
 		client, err := helper.Dial(s.helperSocket)
 		if err != nil {
 			return err
 		}
-		vars, err := client.ResolveSecrets(ctx, name, secrets)
+		vars, err := client.ResolveSecrets(ctx, name, spec.Secrets)
 		if err != nil {
 			return err
 		}
@@ -117,23 +125,37 @@ func (s server) compose(ctx context.Context, name, definition string, secrets co
 			env = append(env, k+"="+v)
 		}
 	}
-	check := command(ctx, "docker", "compose", "-p", "herald-"+name, "-f", "-", "config", "--quiet")
-	check.Env = append(check.Env, env...)
-	check.Dir = dir
-	check.Stdin = strings.NewReader(definition)
-	if err := check.Run(); err != nil {
+	project := func(args ...string) *exec.Cmd {
+		c := s.docker(ctx, append([]string{"compose", "-p", "herald-" + name, "-f", path}, args...)...)
+		c.Env = append(c.Env, env...)
+		c.Dir = dir
+		return c
+	}
+	// The answer holds the values of the secrets, so it never goes into an error.
+	model, err := read(project("config", "--format", "json"), 16<<20)
+	if err != nil {
 		return errors.New("checking approved compose.yml failed")
 	}
-	if err := save(path, []byte(definition), 0600); err != nil {
+	if err := s.checkModel(model, dir, spec.files); err != nil {
 		return err
 	}
-	c := command(ctx, "docker", "compose", "-p", "herald-"+name, "-f", path, "up", "--detach", "--remove-orphans", "--wait", "--wait-timeout", "120")
-	c.Env = append(c.Env, env...)
-	c.Dir = dir
-	if err := c.Run(); err != nil {
+	up := []string{"up", "--detach", "--remove-orphans", "--wait", "--wait-timeout", "120"}
+	if fresh {
+		// up alone neither rebuilds an image that exists nor notices a changed file
+		// or file secret, and still reports success.
+		if err := project("build").Run(); err != nil {
+			return errors.New("building an image of compose.yml failed")
+		}
+		up = append(up, "--force-recreate")
+	}
+	if err := project(up...).Run(); err != nil {
 		return composeError("compose up failed", name)
 	}
-	return s.settled(ctx, name)
+	if err := s.settled(ctx, name); err != nil {
+		return err
+	}
+	s.pruneFiles(name, spec.tree)
+	return nil
 }
 
 // settled looks again after the start. Compose calls a container without a
@@ -166,7 +188,7 @@ func composeError(cause, name string) error {
 // project addresses running containers by label. It needs neither the compose
 // file nor its secrets, so a stack can always be stopped.
 func (s server) project(ctx context.Context, name string, args ...string) *exec.Cmd {
-	c := command(ctx, "docker", append([]string{"compose", "-p", "herald-" + name}, args...)...)
+	c := s.docker(ctx, append([]string{"compose", "-p", "herald-" + name}, args...)...)
 	c.Dir = "/"
 	return c
 }
@@ -300,8 +322,11 @@ func (s server) checkStack(ctx context.Context, name string, spec stack) error {
 		}
 		return helper.CheckQuadlet(name, units)
 	}
-	_, err := s.composeFile(ctx, spec)
-	return err
+	text, err := s.composeFile(ctx, spec)
+	if err != nil {
+		return err
+	}
+	return checkCompose(text, spec.files)
 }
 
 func (s server) image(ctx context.Context, spec stack) (string, error) {

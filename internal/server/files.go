@@ -1,0 +1,182 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"path"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"go.yaml.in/yaml/v3"
+)
+
+// unpack writes the stack's directory from the approved commit to a place where
+// Docker can mount it and build from it. Each version gets a directory of its
+// own, so a container that runs on keeps the files it started with.
+func (s server) unpack(ctx context.Context, name string, spec stack) (string, error) {
+	parent := filepath.Join(s.dir, "compose", name)
+	dir := filepath.Join(parent, spec.tree)
+	if _, err := os.Stat(dir); err == nil {
+		return dir, nil
+	}
+	if err := os.MkdirAll(parent, 0700); err != nil {
+		return "", err
+	}
+	next, err := os.MkdirTemp(parent, ".next-")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(next)
+	for _, name := range slices.Sorted(maps.Keys(spec.files)) {
+		if err := s.unpackFile(ctx, filepath.Join(next, name), spec.files[name]); err != nil {
+			return "", fmt.Errorf("unpacking %s: %w", name, err)
+		}
+	}
+	// A container may run as any user, and the worker's umask hides new files.
+	err = filepath.WalkDir(next, func(path string, d os.DirEntry, err error) error {
+		if err == nil && d.IsDir() {
+			err = os.Chmod(path, 0755)
+		}
+		return err
+	})
+	if err != nil {
+		return "", err
+	}
+	return dir, os.Rename(next, dir)
+}
+
+func (s server) unpackFile(ctx context.Context, path string, f file) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return err
+	}
+	out, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	defer out.Close()
+	blob := s.git(ctx, "cat-file", "blob", f.object)
+	blob.Stdout = out
+	if err := blob.Run(); err != nil {
+		return err
+	}
+	mode := os.FileMode(0644)
+	if f.executable {
+		mode = 0755
+	}
+	// A container that starts after a power cut must not mount an empty file.
+	return errors.Join(out.Chmod(mode), out.Sync(), out.Close())
+}
+
+// pruneFiles removes the versions that no container uses any more. Best effort:
+// a leftover must not fail a running deployment.
+func (s server) pruneFiles(name, keep string) {
+	parent := filepath.Join(s.dir, "compose", name)
+	entries, _ := os.ReadDir(parent)
+	for _, e := range entries {
+		if e.Name() != keep {
+			_ = os.RemoveAll(filepath.Join(parent, e.Name()))
+		}
+	}
+}
+
+// checkMount refuses to mount a path of the stack directory that Docker would
+// have to create, or that a container could write to. The next version of the
+// stack gets a new directory, and the app's data would stay behind.
+func checkMount(source string, readOnly bool, files map[string]file) error {
+	committed := source == "."
+	for name := range files {
+		committed = committed || name == source || strings.HasPrefix(name, source+"/")
+	}
+	switch {
+	case !committed:
+		return fmt.Errorf("compose.yml mounts ./%s, which is not in the commit. Keep data in a volume or below /srv", source)
+	case !readOnly:
+		return fmt.Errorf("mount ./%s read-only with :ro, the next version replaces it. Keep data in a volume or below /srv", source)
+	}
+	return nil
+}
+
+// checkModel checks the mounts of what Compose made of compose.yml, with its
+// variables and includes. dir is the unpacked stack.
+func (s server) checkModel(model, dir string, files map[string]file) error {
+	var project struct {
+		Services map[string]struct {
+			Volumes []struct {
+				Type, Source string
+				ReadOnly     bool `json:"read_only"`
+			}
+		}
+		Volumes map[string]struct {
+			Options map[string]string `json:"driver_opts"`
+		}
+	}
+	if err := json.Unmarshal([]byte(model), &project); err != nil {
+		return fmt.Errorf("reading the answer of docker compose config: %w", err)
+	}
+	check := func(source string, readOnly bool) error {
+		// Absolute paths elsewhere are the operator's own choice.
+		if inside, err := filepath.Rel(s.dir, source); err != nil || !filepath.IsLocal(inside) {
+			return nil
+		}
+		relative, err := filepath.Rel(dir, source)
+		if err != nil {
+			return err
+		}
+		return checkMount(relative, readOnly, files)
+	}
+	for _, name := range slices.Sorted(maps.Keys(project.Services)) {
+		for _, v := range project.Services[name].Volumes {
+			if v.Type == "bind" {
+				if err := check(v.Source, v.ReadOnly); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	for _, v := range project.Volumes {
+		if device := v.Options["device"]; filepath.IsAbs(device) {
+			if err := check(device, false); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// checkCompose finds a wrong mount on the push already, where compose.yml itself
+// names it. checkModel sees the rest before the deploy.
+func checkCompose(text string, files map[string]file) error {
+	var project struct {
+		Services map[string]struct{ Volumes []yaml.Node }
+	}
+	if err := yaml.Unmarshal([]byte(text), &project); err != nil {
+		return fmt.Errorf("compose.yml: %w", err)
+	}
+	for _, name := range slices.Sorted(maps.Keys(project.Services)) {
+		for _, n := range project.Services[name].Volumes {
+			var long struct {
+				Type, Source string
+				ReadOnly     bool `yaml:"read_only"`
+			}
+			if n.Kind == yaml.ScalarNode {
+				source, rest, _ := strings.Cut(n.Value, ":")
+				_, options, _ := strings.Cut(rest, ":")
+				long.Source, long.ReadOnly = source, slices.Contains(strings.Split(options, ","), "ro")
+			} else if n.Decode(&long) != nil || long.Type != "bind" {
+				continue
+			}
+			if !strings.HasPrefix(long.Source, ".") {
+				continue // a named volume or a path of the host
+			}
+			if err := checkMount(path.Clean(long.Source), long.ReadOnly, files); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}

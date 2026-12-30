@@ -18,8 +18,9 @@ Herald deploys Podman Quadlet, native and Docker Compose stacks on one server. A
 - stack.yml keys: runtime, repo, branch, release, routes, secrets. Nothing else, no key twice, no anchors, tags or empty values. There is no server.json.
 - routes maps a domain to a port on 127.0.0.1 (1024-65535) or to IP:PORT of another machine. A domain and a local port belong to one stack. A stack without runtime has routes only.
 - secrets maps a name to manual, hex, base64 or alphanumeric. compose: ${APP_NAME}, capital letters. native: a variable. quadlet: Secret=STACK.NAME,type=env,target=VARIABLE.
+- compose stacks get every file of their directory. Mount them read-only (./conf:/conf:ro). Never mount ./data: use a volume or /srv/NAME.
 - Files that Herald reads are UTF-8 with LF line ends. Invisible and control characters are refused there and spelled out in the diff of other files. The diff is limited to 192 KiB. No symbolic links, no submodules.
-- One stack may take 15 minutes.
+- One stack may take 15 minutes. A change below stacks/NAME/ restarts all containers of the stack, an app release only the app.
 - release is continuous, tagged, manual or approval. It needs repo. native stacks have no repo.
 - compose and quadlet stacks with repo need @IMAGE@. compose builds the Dockerfile. quadlet pulls ghcr.io/OWNER/REPO:COMMIT.
 - Bind apps to 127.0.0.1 on a port from 1024. A route publishes the app over HTTPS.

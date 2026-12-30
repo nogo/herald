@@ -12,7 +12,7 @@ The [upgrade command](deploy.md#upgrades) accepts existing Herald 6 installation
 | --- | --- |
 | `config.yml` | `stacks/NAME/stack.yml`, one per stack. The ACME email and other global options go into `/etc/herald/Caddyfile` |
 | `auto_deploy`, `tag_pattern` | `release` |
-| Compose file in the app repository, plus `override` | One `compose.yml` in the stack directory |
+| Compose file in the app repository, plus `override` | One `compose.yml` in the stack directory, with every file it needs |
 | `key`, `target`, `type`, `generate` and `length` of a secret | `NAME: manual`, or an encoding. The name is the variable |
 | `/opt/deploy/NAME` | `docker compose -p herald-NAME exec` works without any file |
 | Caddy labels | `routes` |

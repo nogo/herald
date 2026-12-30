@@ -22,7 +22,7 @@ func fakeDocker(t *testing.T, branches string) (log string) {
 	dir := t.TempDir()
 	log = filepath.Join(dir, "calls")
 	put(t, log, "")
-	put(t, filepath.Join(dir, "docker"), "#!/bin/sh\necho \"$*\" >>'"+log+"'\ncase \"$*\" in\n"+branches+"\n *'config --quiet') cat >/dev/null;;\nesac\n")
+	put(t, filepath.Join(dir, "docker"), "#!/bin/sh\necho \"$*\" >>'"+log+"'\ncase \"$*\" in\n"+branches+"\n *'config --format json') echo '{}';;\nesac\n")
 	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
 	return log
 }
@@ -46,7 +46,7 @@ func TestCompose_CrashAfterStartFails(t *testing.T) {
 	} {
 		t.Run(state, func(t *testing.T) {
 			fakeDocker(t, " *' ps '*) printf '"+strings.ReplaceAll(state, "\n", `\n`)+"\\n';;")
-			err := server{dir: t.TempDir()}.compose(t.Context(), "web", "services: {}", nil)
+			err := server{dir: t.TempDir()}.compose(t.Context(), "web", "services: {}", stack{tree: "v1"}, false)
 			if (err == nil) != ok {
 				t.Fatalf("err = %v, want success %v", err, ok)
 			}

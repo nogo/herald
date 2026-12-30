@@ -35,7 +35,7 @@ func (o owed) any() bool { return o.All || len(o.Events)+len(o.Allowed) > 0 }
 
 type record struct {
 	Runtime, Version, Outcome string
-	Inputs                    string // the stack directory of the last good version
+	Inputs                    string // the stack directory that all containers run with, empty when some may not
 	Held                      bool
 	Rejected                  string
 	Routes                    map[string]route `json:",omitempty"` // what the last good version serves, by domain
@@ -242,7 +242,11 @@ func (s server) release(ctx context.Context, j *journal, name string, spec stack
 	if r.Runtime != "" && r.Runtime != spec.Runtime {
 		return errors.New("use a new name to change runtime")
 	}
-	settled := !manual && spec.tree == r.Inputs && r.Outcome == "deployed"
+	// A fresh deploy starts every container of the stack anew, because Compose does
+	// not notice a changed file or secret. An app release is not fresh: the database
+	// next to the app runs on.
+	fresh := manual || spec.tree != r.Inputs
+	settled := !fresh && r.Outcome == "deployed"
 	if settled && !push && allowed == "" {
 		s.say(name, "unchanged")
 		return nil
@@ -278,6 +282,9 @@ func (s server) release(ctx context.Context, j *journal, name string, spec stack
 	}
 
 	r.Held = false
+	if fresh {
+		r.Inputs = "" // a failure leaves a mix, and the next deploy starts fresh again
+	}
 	r.result("pending", nil)
 	j.Records[name] = r
 	if err := s.write(*j); err != nil {
@@ -291,7 +298,7 @@ func (s server) release(ctx context.Context, j *journal, name string, spec stack
 	}
 	routes, err := routesOf(spec)
 	if err == nil {
-		err = s.apply(work, name, spec, version, lastSuccess)
+		err = s.apply(work, name, spec, version, lastSuccess, fresh)
 	}
 	err = s.late(work, err)
 	state := "success"

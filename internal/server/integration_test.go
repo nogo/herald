@@ -73,7 +73,7 @@ func TestInfrastructureAndAppRefresh(t *testing.T) {
 		put(t, filepath.Join(base, "bin", bin), `#!/bin/sh
 echo "$0 $*" >>"$CALLS"
 case "$*" in
- *'config --quiet') cat >/dev/null;;
+ *'config --format json') echo '{}';;
  *'build '*) test -f "$4/Dockerfile" && test ! -e "$4/.git" && test ! -f "$HOME/fail" || exit 1;;
 esac
 `)
@@ -244,7 +244,11 @@ esac
 	event("main")
 	drain()
 	version(second)
-	data, err := os.ReadFile(filepath.Join(s.dir, "compose/web/compose.yml"))
+	files, err := filepath.Glob(filepath.Join(s.dir, "compose/web/*/compose.yml"))
+	if err != nil || len(files) != 1 {
+		t.Fatalf("compose files: %v %v", files, err)
+	}
+	data, err := os.ReadFile(files[0])
 	if err != nil || !strings.Contains(string(data), "localhost/herald-web:"+second) {
 		t.Fatalf("approved compose file: %v %s", err, data)
 	}

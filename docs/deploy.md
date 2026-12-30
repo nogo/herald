@@ -12,7 +12,7 @@ Read the full revision and diff. Type `yes` to submit or press Enter to cancel. 
 
 On web hosts, follow these steps.
 
-1. The agent pushes to `main`. Git refuses a push that is not a fast-forward, does not parse, or breaks a rule for units or routes.
+1. The agent pushes to `main`. Git refuses a push that is not a fast-forward, does not parse, or breaks a rule for units, mounts or routes.
 2. The push prints a link. Nothing runs yet.
 3. You sign in with your passkey and read the diff against the last approved commit.
 4. You approve or reject. Each decision needs your passkey again.

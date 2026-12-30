@@ -33,6 +33,7 @@ you -----> caddy --> approvals --> decision
 - Each stack has 15 minutes, a pass has no limit. When the time is over, the worker stops its command and hangs up on the helper, and the helper drops that work. Otherwise the next stack would wait for its lock.
 - `herald.drain.service` waits 2 seconds to collect a burst. It has no start limit, because systemd would then disable the path unit and with it all approvals.
 - Caddy routes come from successful deploys in the journal, not from `stack.yml`. When a domain moves, it follows the stack that was deployed last.
+- Compose gets the stack directory below `compose/NAME/TREE` in the worker's data. Each version has a directory of its own, named by its Git tree, so a running container keeps the files it started with.
 - The helper identifies callers by their kernel user ID. It parses each Quadlet unit and installs its own version of it.
 
 ## Operator commands
