@@ -22,7 +22,7 @@ Push `server.json` and `stacks/` to `main` of `/var/lib/herald-server/server.git
 | Key | Meaning |
 | --- | --- |
 | `server` | The server ID from the install command |
-| `runtime` | `quadlet`, `native` or `compose` |
+| `runtime` | `quadlet`, `native`, `compose` or `podman` |
 | `repo`, `branch` | GitHub `owner/name` and branch of the app |
 | `release` | When the app updates, see [app releases](#app-releases) |
 | `domain`, `port` | Public name, and the app's port on 127.0.0.1 (1024–65535) |
@@ -40,6 +40,7 @@ Limits:
 
 | Runtime | File in `stacks/NAME/` | Runs as | With `repo` |
 | --- | --- | --- | --- |
+| `podman` | `image` | host-managed systemd unit | infrastructure commit only |
 | `quadlet` | `app.container` | its own user, without capabilities | pulls `ghcr.io/OWNER/REPO:COMMIT` |
 | `native` | `app`, one executable | a systemd dynamic user in a sandbox | not possible |
 | `compose` | `compose.yml` | Docker | builds the `Dockerfile` in the repository root |
@@ -120,3 +121,14 @@ The installer writes the agent's key to `/home/herald/.ssh/authorized_keys` with
 The receiver checks the signature, stores a marker and exits. It accepts up to 1 MiB. A marker only wakes the worker, which fetches the current branch or tag itself. Markers live in `/run`, so a reboot loses them. After a missed event, run `deploy NAME`.
 
 For commit statuses, add a drop-in to `herald.drain.service` with `LoadCredentialEncrypted=github:PATH`. The token needs permission to write commit statuses.
+
+## Host-managed Podman
+
+Choose `{"runtime":"podman"}` for a service that needs host-specific settings. Omit domains, app repositories and secrets. Put one full reference in `stacks/NAME/image`, such as `registry.example.com/team/app@sha256:DIGEST`. Replace DIGEST with 64 lowercase hexadecimal digits.
+
+Provision these root-owned files outside Git. Only root may write them.
+
+- `/var/lib/herald/images/NAME.env` contains only `HERALD_IMAGE=` followed by the initial full reference.
+- `/etc/systemd/system/herald.image-NAME.service` uses `EnvironmentFile=/var/lib/herald/images/NAME.env` and runs Podman with `--pull=never` and `${HERALD_IMAGE}`. Include an install target and host-specific readiness checks.
+
+Run `systemctl daemon-reload`. Herald accepts digest changes within that repository. It fetches the image before restart. A failed start leaves the requested digest in place. Check the service journal before retrying. The `down` command stops and disables the unit.

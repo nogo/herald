@@ -186,6 +186,7 @@ func (s *Server) runtimeRoutes(mux *http.ServeMux) {
 		return
 	}
 	s.nativeRoutes(mux)
+	s.imageRoutes(mux)
 	mux.HandleFunc("POST "+OpQuadletPrepare, handle(s.Logger, OpQuadletPrepare, func(c caller, in QuadletApply) (Done, error) {
 		err := rt.guard(c, in.Stack, func() error { _, _, err := rt.checkApply(context.Background(), in); return err })
 		if err != nil {

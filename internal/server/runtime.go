@@ -17,6 +17,17 @@ import (
 )
 
 func (s server) apply(ctx context.Context, rev, name string, spec stack, previous record, appPush bool, allowed string) (version string, resultErr error) {
+	if spec.Runtime == "podman" {
+		img, err := s.image(ctx, rev, name)
+		if err != nil {
+			return "", err
+		}
+		client, err := helper.Dial(s.helperSocket)
+		if err != nil {
+			return "", err
+		}
+		return img, client.ApplyImage(ctx, helper.ImageApply{Stack: name, Image: img})
+	}
 	if spec.Runtime == "native" {
 		return rev, s.native(ctx, rev, name, spec)
 	}
@@ -230,6 +241,8 @@ func (s server) stop(ctx context.Context, name, runtime string) error {
 		return err
 	}
 	switch runtime {
+	case "podman":
+		return client.DownImage(ctx, name)
 	case "native":
 		return client.DownNative(ctx, name)
 	case "quadlet":
@@ -264,6 +277,12 @@ func (s server) definition(ctx context.Context, rev, name string, spec stack) (s
 // Inspect files without starting a runtime or interpreting proposed code.
 func (s server) checkFiles(ctx context.Context, rev string, cfg manifest) error {
 	for name, spec := range cfg.Stacks {
+		if spec.Runtime == "podman" {
+			if _, err := s.image(ctx, rev, name); err != nil {
+				return err
+			}
+			continue
+		}
 		if spec.Runtime == "native" {
 			kind, err := read(s.git(ctx, "cat-file", "-t", rev+":stacks/"+name+"/app"), 16)
 			if err != nil || strings.TrimSpace(kind) != "blob" {
@@ -285,4 +304,13 @@ func (s server) checkFiles(ctx context.Context, rev string, cfg manifest) error 
 		}
 	}
 	return nil
+}
+
+func (s server) image(ctx context.Context, rev, name string) (string, error) {
+	raw, err := read(s.git(ctx, "cat-file", "blob", rev+":stacks/"+name+"/image"), 321)
+	img := strings.TrimSuffix(raw, "\n")
+	if err != nil || !helper.ValidImage(img) {
+		return "", fmt.Errorf("stacks/%s/image needs a fully qualified repository@sha256:digest", name)
+	}
+	return img, nil
 }

@@ -38,7 +38,7 @@ func (s server) init(ctx context.Context) error {
 		return err
 	}
 	// Keep reviewable definitions textual even when a proposal sets Git attributes.
-	if err := save(filepath.Join(s.repo(), "info", "attributes"), []byte("server.json diff\nstacks/*/compose.yml diff\nstacks/*/app.container diff\nstacks/*/app -diff\n"), 0600); err != nil {
+	if err := save(filepath.Join(s.repo(), "info", "attributes"), []byte("server.json diff\nstacks/*/compose.yml diff\nstacks/*/app.container diff\nstacks/*/image diff\nstacks/*/app -diff\n"), 0600); err != nil {
 		return err
 	}
 	binary, err := os.Executable()
@@ -217,9 +217,14 @@ func (spec stack) validate() error {
 		spec.Branch = "tagged"
 	}
 	switch spec.Runtime {
+	case "podman":
+		if spec.Repo != "" || spec.Branch != "" || len(spec.Secrets) != 0 || spec.Domain != "" {
+			return errors.New("podman uses an infrastructure-owned service and a pinned image only")
+		}
+		return nil
 	case "compose", "quadlet", "native":
 	default:
-		return errors.New("runtime must be compose, quadlet or native")
+		return errors.New("runtime must be compose, quadlet, native or podman")
 	}
 	if spec.Repo == "" && spec.Branch == "" {
 		return nil

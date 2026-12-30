@@ -73,7 +73,7 @@ Back the plaintext key up offline first, then delete it yourself.`,
 	helperCmd.PersistentFlags().StringVar(&opts.helperWorkerUser, "worker-user", "herald", "User the herald worker runs as")
 	helperServeCmd.Flags().StringVar(&opts.helperSocket, "socket", helper.DefaultSocket, "Socket to listen on without socket activation")
 	helperCmd.AddCommand(helperServeCmd, helperRestoreEgressCmd, helperSealKeyCmd,
-		pinCommand("pin", "Refuse every change to a Quadlet or native stack", true),
+		pinCommand("pin", "Refuse every change to a Quadlet, native or Podman stack", true),
 		pinCommand("unpin", "Allow changes to a stack again", false))
 	helperCmd.GroupID = "secrets"
 	rootCmd.AddCommand(helperCmd)
