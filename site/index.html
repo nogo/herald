@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Herald — your agent proposes, you approve, your server deploys</title>
-<meta name="description" content="Herald deploys apps on one Linux server with a Git push and one binary. An agent proposes infrastructure changes. You approve them with a passkey. Podman Quadlet, native binaries and Docker Compose. No database, no daemon that polls.">
+<meta name="description" content="Herald deploys apps on one Linux server with a Git push and one binary. An agent proposes infrastructure changes. You approve them with a passkey or in a root terminal. Podman Quadlet, native binaries and Docker Compose. No database, no daemon that polls.">
 <meta name="color-scheme" content="dark">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="alternate" type="text/markdown" href="llms.txt" title="Herald for language models">
@@ -119,7 +119,7 @@
       \___/</pre>
       <div>
         <h1 id="title">Your agent proposes.<br>You approve.<br>Your server deploys.</h1>
-        <p class="lead">Herald deploys apps on one Linux server with a Git push and one binary. An agent can prepare every infrastructure change. Only your passkey makes it live.</p>
+        <p class="lead">Herald deploys apps on one Linux server with a Git push and one binary. An agent can prepare every infrastructure change. Only your approval makes it live.</p>
       </div>
     </div>
   </section>
@@ -170,9 +170,10 @@ cache  deployed 8407ac0 just now</pre>
         <tr><th scope="row">continuous</th><td>on each push to its branch</td></tr>
         <tr><th scope="row">tagged</th><td>on each new version tag, such as v1.4.0</td></tr>
         <tr><th scope="row">approval</th><td>when you approve the exact commit on the web or in a local session</td></tr>
-        <tr><th scope="row">manual</th><td>when you run <code>herald deploy</code> on the server</td></tr>
+        <tr><th scope="row">manual</th><td>when you run <code>sudo herald deploy NAME</code> on the server</td></tr>
       </tbody>
     </table>
+    <p class="muted">Continuous and tagged releases need the GitHub webhook on a web host. Without it, you run the deploy.</p>
   </section>
 
   <section id="runtimes" aria-labelledby="runtimes-h">
@@ -196,14 +197,14 @@ cache  deployed 8407ac0 just now</pre>
       <li>Herald does not set up or harden Linux. Your infrastructure script does.</li>
       <li>It does not manage several servers or several operators.</li>
       <li>It does not roll back. You push a fix, or you revert and push.</li>
-      <li>It does not notify you. You open the approval page.</li>
+      <li>It does not notify you. You open the approval page or run <code>sudo herald</code>.</li>
       <li>It does not convert a Herald 5 server. Start on a fresh host.</li>
     </ul>
   </section>
 
   <section id="install" aria-labelledby="install-h">
     <h2 id="install-h">herald install</h2>
-    <p>For local approval, install with <code>--local-approval</code> in place of the domain. Review the diff with <code>herald approve SHA</code> in a root terminal. This skips Caddy, webhooks and public routes.</p>
+    <p>For local approval, install with <code>--local-approval</code> in place of the domain. Review the diff with <code>sudo herald approve SHA</code>. This skips Caddy, webhooks and public routes.</p>
     <p>For web approval, you need a fresh host with systemd, Git, OpenSSH, native Caddy 2.11 or newer and the runtimes you use. <a href="https://github.com/nogo/herald#verify-a-release">Verify the release</a> and copy the binary and the agent's public key to the host. Then run:</p>
     <pre class="command"><code>sudo ./herald install lab review.example.com agent.pub</code></pre>
     <p>The installer prints a code. Use it within ten minutes to create your passkey. Then the agent can push.</p>

@@ -4,9 +4,9 @@ A stack is one named workload. Infrastructure is `stacks/`, with one directory p
 
 ## Local approval
 
-On a host installed with `--local-approval`, a push prints a command with twelve digits. Sign in separately as the operator. In an interactive terminal run `sudo herald approve abc1234` with the actual infrastructure commit prefix. Git must resolve the 7–40 hexadecimal digits to one object. Herald requires a pending infrastructure request for that exact commit.
+On a host installed with `--local-approval`, a push prints a command with twelve digits. Sign in yourself, not as the agent, and run it in an interactive terminal, such as `sudo herald approve abc1234def56`. At least seven digits must name exactly one commit, and this commit must have an open request.
 
-Read the full revision and diff. Type `yes` to submit or press Enter to cancel. Herald then waits for the worker and shows the result. Ctrl-C stops only the waiting. Use `sudo herald review [ID]` to reject a proposal or decide an app release. Local hosts have no webhook. Run `sudo herald sync` to check app repositories.
+Read the full revision and diff. Type `yes` to submit or press Enter to cancel. Herald then waits for the worker and shows the result. Ctrl-C stops only the waiting. Use `sudo herald review [ID]` to reject a proposal or decide an app release. Local hosts have no webhook, so apps never release by themselves. Run `sudo herald deploy NAME` to release the current commit of an app. With the `approval` policy, this opens a request for `review`.
 
 ## Infrastructure
 
@@ -22,7 +22,9 @@ A newer push replaces the open request. Until you approve, app releases use the 
 
 ## App releases
 
-A push or tag on GitHub wakes the worker. It releases the stacks that follow this branch or tag, by their [release policy](config.md#app-releases).
+With the [webhook](config.md#github-webhook), a push or tag on GitHub wakes the worker. It releases the stacks that follow this branch or tag, by their [release policy](config.md#app-releases).
+
+Without the webhook, run `deploy NAME`. `sync` does not look for new commits of a stack that is already deployed.
 
 For `approval`, open the approval page yourself. Herald sends no notification. The request names the commit and links to GitHub, where you read the change. If the branch moves before the release, the new commit needs its own approval.
 
@@ -36,6 +38,8 @@ Run `sudo herald` on the server. It shows first what needs you, each with the re
 | `sync` | Applies approved infrastructure, retries failed stacks and renews an expired request. Skips unchanged stacks |
 | `deploy NAME` | Releases the current commit, or requests approval. Resumes a stopped stack |
 | `down NAME` | Stops the stack and holds it across pushes |
+
+`sudo herald help` lists the other commands, such as `secret`, `enroll` and `helper pin`.
 
 One stack may take 15 minutes. If a build hangs, that stack fails and the next one starts. An operation waits up to 30 minutes for another one to end.
 

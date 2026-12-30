@@ -12,9 +12,8 @@ Herald deploys Podman Quadlet, native and Docker Compose stacks on one server. A
 
 ## Facts
 
-- Local installs use herald install lab --local-approval agent.pub instead of a domain. Skip Caddy, enrollment, routes and webhooks. Only the operator runs herald approve SHA or herald review.
+- Local installs use herald install lab --local-approval agent.pub instead of a domain. Skip Caddy, enrollment, routes and webhooks. Only the operator runs herald approve SHA or herald review. Apps never release by themselves there.
 - For runtime podman, infrastructure owns the systemd unit and initial repository. Edit only stacks/NAME/image with the same repository and a full sha256 digest. An update keeps the previous image and removes older untagged ones. No repo, secrets or routes.
-
 - stack.yml keys: runtime, repo, branch, release, routes, secrets. Nothing else, no key twice, no anchors, tags or empty values. There is no server.json.
 - routes maps a domain to a port on 127.0.0.1 (1024-65535), to IP:PORT of another machine or to a .caddy file of the stack. A domain and a local port belong to one stack. A stack without runtime has routes only.
 - A .caddy file holds what goes inside the site, without the domain and its brackets. No import, no Unix sockets, no {$X}, {env.X} or {file.X}.
@@ -23,7 +22,7 @@ Herald deploys Podman Quadlet, native and Docker Compose stacks on one server. A
 - quadlet stacks take several units: app.container is NAME.container, others are NAME-PART.container, .network or .volume.
 - Files that Herald reads are UTF-8 with LF line ends. Invisible and control characters are refused there and spelled out in the diff of other files. The diff is limited to 192 KiB. No symbolic links, no submodules.
 - One stack may take 15 minutes. A change below stacks/NAME/ restarts all containers of the stack, an app release only the app.
-- release is continuous, tagged, manual or approval. It needs repo. native stacks have no repo.
+- release is continuous, tagged, manual or approval. It needs repo. native stacks have no repo. Without the GitHub webhook, a new app commit waits for deploy NAME. sync does not look for it.
 - compose and quadlet stacks with repo need @IMAGE@. compose builds the Dockerfile. quadlet pulls ghcr.io/OWNER/REPO:COMMIT.
 - Bind apps to 127.0.0.1 on a port from 1024. A route publishes the app over HTTPS.
 - quadlet and native apps reach the internet, but no private address. native apps also reach localhost and take no arguments.

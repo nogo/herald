@@ -20,11 +20,12 @@ Packaging creates both Linux archives without publishing. A modified worktree pr
 - Enroll a passkey. Push the example over SSH. Check that the link shows no changes before login. Reject the first proposal. Approve a newer commit and confirm the result after startup.
 - Send a real GitHub push. Check automatic deployment, then switch to approval. Confirm that a newer commit needs its own decision. Check that a stopped stack stays stopped.
 - Restart the host. Check the app, routes, approval page and webhook. Upgrade from an earlier v6 build and confirm that the passkey, approved commit, holds and app data remain intact.
+- On GitHub, turn on private vulnerability reporting, because [SECURITY.md](../SECURITY.md) links to its form. Check that the repository description and topics fit version 6.
 - Exercise the chosen runtimes on their target architectures. Emulation checks command startup only.
 
 ## Publish
 
-A push to main publishes site changes. A pushed version tag starts the release workflow. Obtain permission for each. Use a clean, reviewed commit. Include this warning in the annotated v6.0.0 tag.
+A push to main publishes site changes. A pushed version tag starts the release workflow. Obtain permission for each. Use a clean, reviewed commit. Push the v6.0.0 tag together with main, because the README downloads that release. Include this warning in the annotated v6.0.0 tag.
 
 > **Herald 6 requires a fresh host.** Keep Herald 5 running while you migrate. The old installer URL is retired. The new installer takes over a dedicated native Caddy service. Follow the [migration guide](https://github.com/nogo/herald/blob/v6.0.0/docs/migration.md). The upgrade command applies only to existing Herald 6 installations.
 

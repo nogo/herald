@@ -79,7 +79,7 @@ An app release restarts only what it changes, so a database in the same stack ru
 
 Each stack gets 5 seconds after its start. If it stops or restarts in that time, the deploy fails.
 
-**quadlet.** Herald reads every `.container`, `.network` and `.volume` file. Name them `NAME.EXT` or `NAME-PART.EXT`. `app.container` is short for `NAME.container`. Without a `.network` file, Herald creates `NAME.network`. Each container needs `Network=` with a network of the stack, or `Network=none`. To keep data, mount a host directory that the user `herald-NAME` may write. The first deploy creates this user. Every directory above the source must belong to root. For a private registry, log in root's Podman. Publish the image before the release.
+**quadlet.** Herald reads every `.container`, `.network` and `.volume` file. Name them `NAME.EXT` or `NAME-PART.EXT`. `app.container` is short for `NAME.container`. Without a `.network` file, Herald creates `NAME.network`. Each container needs `Network=` with a network of the stack, or `Network=none`. To keep data, add a `NAME.volume` file and mount it, such as `Volume=NAME.volume:/data`. The volume belongs to the stack's own user. To mount a host directory instead, create it before the first deploy. That deploy creates the user `herald-NAME`. Then give the directory to this user and run `deploy NAME`. Every directory above it must belong to root. For a private registry, log in root's Podman. Publish the image before the release.
 
 **native.** The app takes no arguments. It keeps data in its working directory, `/var/lib/herald-NAME`. Each new binary is a new infrastructure revision.
 
@@ -131,7 +131,7 @@ secrets:
 
 **When you move data to a new server, set its old key or password first.** Otherwise Herald creates a new value that does not fit the data.
 
-After you change a value, run `deploy NAME`. A native app reads its secrets at each start, so do not delete one that it still uses.
+`sudo herald secret` lists the commands to generate, import, list and delete values. After you change a value, run `deploy NAME`. A native app reads its secrets at each start, so do not delete one that it still uses.
 
 ## App releases
 
@@ -142,7 +142,7 @@ After you change a value, run `deploy NAME`. A native app reads its secrets at e
 | `manual` | `branch` | when you run `deploy NAME` |
 | `approval` | `branch` | when you approve the exact commit |
 
-Automatic releases need the [webhook](#github-webhook). Without `repo`, omit `branch` and `release`. You may set `manual` to require a local deploy after the infrastructure approval.
+`continuous` and `tagged` need the [webhook](#github-webhook). Without it, a new commit waits for `deploy NAME`. Without `repo`, omit `branch` and `release`. You may set `manual` to require a local deploy after the infrastructure approval.
 
 Herald fetches `git@github.com:OWNER/REPO.git` as the user `herald`. Give this user a read-only deploy key and GitHub's host key in `/home/herald/.ssh`. Root owns the directory. The key must be readable by the group `herald`, mode 0640.
 

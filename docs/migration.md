@@ -4,7 +4,7 @@ The [upgrade command](deploy.md#upgrades) accepts existing Herald 6 installation
 
 1. Prepare the new host and [install Herald](../README.md#install).
 2. Translate each stack of `config.yml` into [one directory below stacks/](config.md).
-3. Set the secrets again with `sudo herald secret set`. **Do this before the first deploy.** Herald creates a missing secret, and a new key or password does not fit the old data.
+3. Set the secrets again with `sudo herald secret set`. On the v5 server, `sudo herald secret get KEY` prints an old value. **Do this before the first deploy.** Herald creates a missing secret, and a new key or password does not fit the old data.
 4. Copy the app data.
 5. Push, approve, and test each route before you move DNS.
 

@@ -6,7 +6,7 @@ What herald is, its package map and its invariants live in [docs/architecture.md
 
 ## Check
 
-`mise run check` — vet, gofmt check, `go mod tidy` diff, `go test -race -count=1 ./...`, staticcheck and the package boundary check. CI runs the same command before a release. Must pass before a change is done.
+`mise run check` — vet, gofmt check, `go mod tidy` diff, `go test -race -count=1 ./...`, staticcheck and the package boundary check. CI runs the same command before a release, but skips staticcheck because it is not installed there. Run the check on a machine that has it. Must pass before a change is done.
 
 ## Measure
 
@@ -29,17 +29,17 @@ Tools run through `go run` at a pinned version, so nothing needs installing.
 - Pass dependencies explicitly. Resolve process settings at the command boundary. Keep manifest validation independent of shell expansion.
 
 ### Naming
-- Packages: one short lowercase word, named for what they provide (`secrets`, `status`), never `util` or `common`.
+- Packages: one short lowercase word, named for what they provide (`secrets`, `approval`), never `util` or `common`.
 - Name the domain, not the mechanism: a stack is a stack in every package. Herald dropped app/service once; don't bring back synonyms.
 - Test names: `TestThing` or `TestThing_Condition` for one behaviour (`TestDeploy_HeldStackStaysHeldUntilApproval`). The name says what must hold.
 
 ### Errors
 - Wrap with `%w` and a lowercase gerund for the step that failed: `fmt.Errorf("loading config: %w", err)`. Never `%v` on an error.
-- Errors the operator sees say what to do next (`"docker is not installed or not accessible; install Docker and …"`). Config validation errors name the key.
+- Errors the operator sees say what to do next (`"add stack.yml, every directory below stacks/ is a stack"`). Config validation errors name the key.
 - A failure that would leave state inconsistent is returned, not logged. A step that may fail without harm is logged at Warn, with a comment saying why it is best-effort.
 - An async API reports "submitted", not "succeeded". Keep unobserved results pending.
 - Sentinel errors (`ErrNoHelper`) only when a caller branches on them. Compare with `errors.Is` / `errors.As`.
-- No `panic` except for programmer errors at init: a broken embedded template, a bad `regexp.MustCompile`.
+- No `panic` except for programmer errors at init, such as a bad `regexp.MustCompile`.
 
 ### Concurrency and state
 - Serialize worker operations with the journal lock. Keep authentication challenges bounded and short lived. A mutex field carries a comment saying what it guards.
