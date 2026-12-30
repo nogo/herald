@@ -336,6 +336,10 @@ func nativeUnit(in NativeApply, bin, heraldBin string, creds map[string]string, 
 	line("AmbientCapabilities=")
 	line("ProtectSystem=strict")
 	line("ProtectHome=yes")
+	// Keep host control sockets out of the app's mount namespace even
+	// when an operator accidentally grants wider socket permissions.
+	line("InaccessiblePaths=-/run/herald -/run/herald-caddy -/run/herald-approvals.sock -/run/herald-webhook.sock")
+	line("InaccessiblePaths=-/run/docker.sock -/run/podman")
 	line("PrivateTmp=yes")
 	line("PrivateDevices=yes")
 	line("ProtectProc=invisible")

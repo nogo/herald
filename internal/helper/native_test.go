@@ -94,6 +94,8 @@ func TestApplyNative(t *testing.T) {
 		"IPAddressAllow=localhost\nIPAddressAllow=192.168.42.1\n",
 		"MemoryMax=2G\nMemorySwapMax=0\nTasksMax=1024\n",
 		"ProtectSystem=strict",
+		"InaccessiblePaths=-/run/herald -/run/herald-caddy -/run/herald-approvals.sock -/run/herald-webhook.sock",
+		"InaccessiblePaths=-/run/docker.sock -/run/podman",
 		"CapabilityBoundingSet=\n",
 	} {
 		if !strings.Contains(unit, want) {

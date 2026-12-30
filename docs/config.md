@@ -56,7 +56,7 @@ Herald reads only the files in the table. Each stack gets 5 seconds after its st
 
 Quadlet and native stacks follow the same fixed rules:
 
-- They reach the internet and the host's DNS servers, but no private address: not your LAN, not your VPN. Native apps also reach localhost.
+- They reach the internet and the host's DNS servers, but no private address: not your LAN, not your VPN. Native apps also reach localhost. Authenticate sensitive local endpoints. Prefer Quadlet when an app must stay off the host loopback network.
 - They may use up to 2 GB of memory and 1024 tasks.
 
 An app that needs more, or a private address, must use Compose. Set its limits in `compose.yml`.

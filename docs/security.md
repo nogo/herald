@@ -37,7 +37,9 @@ The worker trusts the approval service to check your passkey. The journal belong
 | `quadlet` | its data, its secrets and the public internet. An escape lands in its own user |
 | `compose` | what `compose.yml` grants. An escape is root |
 
-Apps listen on 127.0.0.1. Every local process can reach these ports, native apps included. An app needs its own login.
+Native apps can reach other services on localhost. Require authentication on sensitive local endpoints. Use Quadlet for workloads you do not trust with loopback access.
+
+Caddy exposes the approval page over HTTPS. Its administrative socket stays in a directory accessible only to Caddy and root. The helper socket accepts root and the worker. Only Caddy and root can open the approval and webhook sockets. Native units also mask the Herald and Caddy control paths and the default Docker and Podman sockets. Keep these permissions even with the sandbox in place. A socket created after startup may appear inside an existing sandbox.
 
 Without Docker, a compromised worker is not root. It can still deploy any Quadlet or native stack and use that stack's secrets. To freeze a stack against this, run `sudo herald helper pin NAME`. It then refuses every deploy and stop until `unpin`.
 
