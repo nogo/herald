@@ -21,10 +21,14 @@ import (
 	"golang.org/x/term"
 )
 
-const defaultDir = "/var/lib/herald-server"
+const (
+	defaultDir       = "/var/lib/herald-server"
+	defaultCaddyfile = "/etc/herald/Caddyfile"
+)
 
 type server struct {
 	dir, id, inbox, origin, helperSocket, routes string
+	caddyfile                                    string // the operator's part of the Caddy config
 	github                                       string // where commit statuses go
 	reviews                                      approval.Paths
 	out                                          io.Writer
@@ -52,6 +56,7 @@ func Run(parent context.Context, args []string) error {
 		helperSocket: helper.DefaultSocket,
 		routes:       os.Getenv("HERALD_ROUTES"),
 		reviews:      approval.Paths{State: setting("HERALD_REVIEW_STATE", "/var/lib/herald-review"), Inbox: setting("HERALD_PENDING", "/var/lib/herald-requests/pending.json"), Decisions: setting("HERALD_DECISIONS", "/var/lib/herald-decisions")},
+		caddyfile:    defaultCaddyfile,
 		github:       "https://api.github.com",
 		out:          os.Stdout,
 		limit:        15 * time.Minute,

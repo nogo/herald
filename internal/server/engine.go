@@ -119,7 +119,7 @@ func (s server) down(ctx context.Context, name string) error {
 	}
 	j.Records[name] = r
 	s.tell(recordNews(name, r, true))
-	return withShown(err, s.write(j), s.publish(j), s.writeRoutes(j))
+	return withShown(err, s.write(j), s.publish(j), s.writeRoutes(ctx, j))
 }
 
 // late says so when a step failed only because the stack ran out of time.
@@ -222,7 +222,7 @@ func (s server) reconcile(ctx context.Context, operation, target string) error {
 	if len(failures) > 0 {
 		failed = Shown{errors.Join(failures...)}
 	}
-	return withShown(failed, append(others, s.publish(j), s.writeRoutes(j))...)
+	return withShown(failed, append(others, s.publish(j), s.writeRoutes(ctx, j))...)
 }
 
 // release decides whether a stack changes, and to which exact version. Only
@@ -296,7 +296,8 @@ func (s server) release(ctx context.Context, j *journal, name string, spec stack
 	if report {
 		s.report(ctx, spec.Repo, name, version, "pending")
 	}
-	routes, err := routesOf(spec)
+	// Bad routes must show before the app restarts, and as a failure of this stack.
+	records, err := s.addRoutes(work, *j, name, spec)
 	if err == nil {
 		err = s.apply(work, name, spec, version, lastSuccess, fresh)
 	}
@@ -306,12 +307,12 @@ func (s server) release(ctx context.Context, j *journal, name string, spec stack
 		state = "failure"
 		r.result("failed", err)
 	} else {
-		j.Records = reroute(j.Records, name, routes)
+		j.Records = records
 		r.result("deployed", nil)
 		r.Inputs = spec.tree
 		r.Version = version
 		r.Rejected = ""
-		r.Routes = routes
+		r.Routes = records[name].Routes
 	}
 	j.Records[name] = r
 	if saveErr := s.write(*j); saveErr != nil {

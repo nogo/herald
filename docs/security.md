@@ -31,6 +31,7 @@ The worker trusts the approval service to check your passkey. The journal belong
 ## What you approve
 
 - **Infrastructure is code.** With Compose, a bind mount or `privileged` controls the host.
+- **A `.caddy` file is code for Caddy.** It can publish any file that Caddy may read and any port of the server. Herald checks only that it stays inside its site, imports nothing and does not reach Herald's own sockets.
 - **Image tags can move.** For third-party images, use a digest. For Quadlet releases, you trust whoever can push to `ghcr.io/OWNER/REPO`.
 - **Binary files show only their Git hash.** This includes native apps. Compare it with `git hash-object FILE` on a build you trust.
 - **A continuous app deploys what its branch contains.** Whoever can push there runs code in that stack.
@@ -57,6 +58,7 @@ Never commit a secret. Use the hidden prompt of `sudo herald secret set`, not a 
 
 ## Known limits
 
+- The check of a push runs `caddy adapt` on a proposed `.caddy` file, as `herald` and before your approval. It parses the file and loads nothing.
 - One operator, one passkey on web hosts.
 - Slow uploads can fill the webhook receiver's 64 connections and delay automatic releases. Approvals do not use the receiver.
 - The agent can fill the disk with large pushes. Give its key only to an agent you trust that far.

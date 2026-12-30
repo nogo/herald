@@ -74,6 +74,8 @@ func TestCheckPush_Stacks(t *testing.T) {
 		"port of another stack":   {map[string]string{"stacks/web/stack.yml": route, "stacks/a/stack.yml": "routes:\n  a.example.com: 8080\n"}, "stacks/web: port 8080 already belongs to a"},
 		"approval domain":         {map[string]string{"stacks/web/stack.yml": "routes:\n  review.example.com: 8080\n"}, "already belongs to the approval page"},
 		"host name as target":     {map[string]string{"stacks/web/stack.yml": "routes:\n  web.example.com: nas.example.com:80\n"}, "no IP:PORT"},
+		"route file is missing":   {map[string]string{"stacks/web/stack.yml": "routes:\n  web.example.com: route.caddy\n"}, "no .caddy file of this stack"},
+		"route file unused":       {map[string]string{"stacks/web/stack.yml": route, "stacks/web/route.caddy": "respond hi\n"}, "no route uses route.caddy"},
 		"route with a repo":       {map[string]string{"stacks/web/stack.yml": route + "repo: demo/app\nbranch: main\n"}, "add a runtime"},
 		"route with a secret":     {map[string]string{"stacks/web/stack.yml": route + "secrets:\n  APP_X: hex\n"}, "add a runtime"},
 		"nothing in it":           {map[string]string{"stacks/web/stack.yml": "{}\n"}, "add a runtime"},

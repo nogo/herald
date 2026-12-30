@@ -1,6 +1,9 @@
 package server
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -16,7 +19,12 @@ import (
 // value in stack.yml, Site is what Herald writes between the brackets.
 type route struct{ Target, Site string }
 
-var digits = regexp.MustCompile(`^[1-9][0-9]*$`)
+var (
+	digits       = regexp.MustCompile(`^[1-9][0-9]*$`)
+	caddyPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*\.caddy$`)
+)
+
+func isCaddyFile(target string) bool { return caddyPattern.MatchString(target) }
 
 // address turns a port of this server or IP:PORT of another machine into the
 // address for Caddy. A name could point back to this server later.
@@ -29,7 +37,7 @@ func address(target string) (string, error) {
 	}
 	remote, err := netip.ParseAddrPort(target)
 	if err != nil || remote.String() != target || remote.Port() == 0 {
-		return "", fmt.Errorf("%q is no port and no IP:PORT", target)
+		return "", fmt.Errorf("%q is no port, no IP:PORT and no .caddy file of this stack", target)
 	}
 	// A zone can hold any text.
 	if ip := remote.Addr(); ip.Zone() != "" || ip.Is4In6() || !ip.IsGlobalUnicast() {
@@ -39,9 +47,17 @@ func address(target string) (string, error) {
 }
 
 // routesOf reads what each domain of a stack serves.
-func routesOf(spec stack) (map[string]route, error) {
+func (s server) routesOf(ctx context.Context, spec stack) (map[string]route, error) {
 	routes := map[string]route{}
 	for domain, target := range spec.Routes {
+		if isCaddyFile(target) {
+			text, err := s.text(ctx, spec, target)
+			if err != nil {
+				return nil, err
+			}
+			routes[domain] = route{target, strings.TrimSuffix(text, "\n")}
+			continue
+		}
 		to, err := address(target)
 		if err != nil {
 			return nil, err
@@ -91,7 +107,25 @@ func reroute(records map[string]record, name string, routes map[string]route) ma
 	return records
 }
 
-func (s server) writeRoutes(j journal) error {
+// addRoutes returns the records as they are once the stack runs. It fails when
+// Caddy could not load the routes then.
+func (s server) addRoutes(ctx context.Context, j journal, name string, spec stack) (map[string]record, error) {
+	routes, err := s.routesOf(ctx, spec)
+	if err != nil {
+		return nil, err
+	}
+	records := reroute(j.Records, name, routes)
+	if len(routes) == 0 {
+		return records, nil
+	}
+	text, err := sites(records)
+	if err != nil {
+		return nil, err
+	}
+	return records, s.checkSites(ctx, text)
+}
+
+func (s server) writeRoutes(ctx context.Context, j journal) error {
 	if s.routes == "" {
 		return nil
 	}
@@ -102,23 +136,197 @@ func (s server) writeRoutes(j journal) error {
 	if old, err := os.ReadFile(s.routes); err == nil && string(old) == text {
 		return nil
 	}
+	if err := s.checkSites(ctx, text); err != nil {
+		return fmt.Errorf("kept the old routes: %w", err)
+	}
 	return save(s.routes, []byte(text), 0640)
 }
 
-// checkRoutes refuses a push that takes the port of another stack.
-func checkRoutes(stacks map[string]stack) error {
+// checkSites asks Caddy whether it can load the complete routes file. A running
+// Caddy survives a bad file. After a reboot it would not start, and the approval
+// page would be gone too.
+func (s server) checkSites(ctx context.Context, text string) error {
+	ctx, cancel := context.WithTimeout(ctx, s.limit)
+	defer cancel()
+	// Only validate finds a bad password hash. It loads what the config names, so
+	// it gets Herald's part alone: the certificates of your own Caddyfile may be
+	// readable for Caddy only.
+	if _, err := caddy(ctx, "validate", text); err != nil {
+		return err
+	}
+	main, err := os.ReadFile(s.caddyfile)
+	if err != nil {
+		return err
+	}
+	_, err = caddy(ctx, "adapt", strings.Replace(string(main), "import "+s.routes, text, 1))
+	return err
+}
+
+// caddy runs a check on a Caddyfile and returns what it prints.
+func caddy(ctx context.Context, check, caddyfile string) (string, error) {
+	c := command(ctx, "caddy", check, "--adapter", "caddyfile", "--config", "/dev/stdin")
+	var stderr bytes.Buffer
+	c.Stdin, c.Stderr = strings.NewReader(caddyfile), &stderr
+	out, err := read(c, 4<<20)
+	if err != nil {
+		// The last line holds the reason, in newer versions as JSON.
+		lines := strings.Split(strings.TrimSpace(stderr.String()), "\n")
+		reason := strings.TrimPrefix(lines[len(lines)-1], "Error: ")
+		var entry struct{ Msg string }
+		if json.Unmarshal([]byte(reason), &entry) == nil {
+			reason = entry.Msg
+		}
+		if reason == "" {
+			return "", fmt.Errorf("caddy %s: %w", check, err)
+		}
+		// A long chain of modules leads to the one that failed.
+		if i := strings.LastIndex(reason, ": provision "); i >= 0 {
+			reason = reason[i+len(": provision "):]
+		}
+		return "", errors.New("Caddy says: " + strings.ReplaceAll(reason, "/dev/stdin:", "line "))
+	}
+	return out, nil
+}
+
+// checkRoutes refuses a push that takes the port of another stack, or a .caddy
+// file that does more than answer for its domain.
+func (s server) checkRoutes(ctx context.Context, stacks map[string]stack) error {
 	owners := map[string]string{}
 	for _, name := range slices.Sorted(maps.Keys(stacks)) {
 		spec := stacks[name]
+		used := map[string]bool{}
 		for _, domain := range slices.Sorted(maps.Keys(spec.Routes)) {
 			target := spec.Routes[domain]
-			if !digits.MatchString(target) {
-				continue // another machine
+			ports := []string{target}
+			if isCaddyFile(target) {
+				used[target] = true
+				text, err := s.text(ctx, spec, target)
+				if err == nil {
+					ports, err = checkSite(ctx, domain, text)
+				}
+				if err != nil {
+					return fmt.Errorf("stacks/%s/%s: %w", name, target, err)
+				}
 			}
-			if err := claim(owners, "port "+target, name); err != nil {
-				return err
+			for _, port := range ports {
+				if !digits.MatchString(port) {
+					continue // another machine
+				}
+				if err := claim(owners, "port "+port, name); err != nil {
+					return err
+				}
+			}
+		}
+		for path := range spec.files {
+			// Without this, a forgotten line in stack.yml drops a password.
+			if isCaddyFile(path) && !used[path] {
+				return fmt.Errorf("stacks/%s: no route uses %s", name, path)
 			}
 		}
 	}
 	return nil
+}
+
+// nextSite stands for the site of another stack during a check.
+const nextSite = "herald.invalid"
+
+// checkSite adapts one .caddy file inside the brackets that Herald writes, and
+// returns the ports of this server that it uses. A bracket too many could close
+// the site and open a foreign one. A missing bracket would swallow the next site,
+// and Caddy only notices when there is one.
+func checkSite(ctx context.Context, domain, text string) (ports []string, err error) {
+	for line := range strings.Lines(text) {
+		if f := strings.Fields(line); len(f) > 0 && strings.Trim(f[0], "\"`") == "import" {
+			return nil, errors.New("import is not allowed, the review would not show the other file")
+		}
+	}
+	// Caddy fills these in before it parses, even in a comment.
+	if strings.Contains(text, "{$") {
+		return nil, errors.New("{$NAME} reads the environment, write the value out")
+	}
+	out, err := caddy(ctx, "adapt", site(domain, text)+site(nextSite, ""))
+	if err != nil {
+		if strings.Contains(err.Error(), nextSite) {
+			return nil, outside(domain)
+		}
+		return nil, err
+	}
+	return inspectSite(domain, out)
+}
+
+func outside(domain string) error {
+	return fmt.Errorf("the file must stay inside the site %s, check its brackets", domain)
+}
+
+// inspectSite reads the JSON that Caddy makes of one site and nextSite.
+func inspectSite(domain, adapted string) (ports []string, err error) {
+	var config struct {
+		Apps struct {
+			HTTP struct {
+				Servers map[string]struct {
+					Listen []string
+					Routes []struct{ Match []struct{ Host []string } }
+				}
+			}
+		}
+	}
+	var all any
+	if err := errors.Join(json.Unmarshal([]byte(adapted), &config), json.Unmarshal([]byte(adapted), &all)); err != nil {
+		return nil, fmt.Errorf("reading Caddy's answer: %w", err)
+	}
+	foreign := len(config.Apps.HTTP.Servers) != 1
+	for _, server := range config.Apps.HTTP.Servers {
+		foreign = foreign || !slices.Equal(server.Listen, []string{":443"})
+		for _, r := range server.Routes {
+			foreign = foreign || len(r.Match) != 1 || len(r.Match[0].Host) != 1 || r.Match[0].Host[0] != domain && r.Match[0].Host[0] != nextSite
+		}
+	}
+	if foreign {
+		return nil, outside(domain)
+	}
+	eachString(all, "", func(key, text string) {
+		if strings.Contains(text, "{env.") || strings.Contains(text, "{file.") {
+			err = errors.New("placeholders must not read files or the environment")
+		}
+		if key != "dial" {
+			return
+		}
+		if strings.HasPrefix(text, "unix") {
+			err = errors.New("use a port, Herald's own control sockets are Unix sockets")
+		}
+		if port, ok := localPort(text); ok {
+			ports = append(ports, port)
+		}
+	})
+	return ports, err
+}
+
+// localPort returns the port of an upstream on this server.
+func localPort(dial string) (string, bool) {
+	i := strings.LastIndex(dial, ":")
+	if i < 0 {
+		return "", false
+	}
+	host := strings.Trim(dial[:i], "[]")
+	ip, err := netip.ParseAddr(host)
+	here := host == "" || strings.EqualFold(host, "localhost") || err == nil && (ip.Unmap().IsLoopback() || ip.IsUnspecified())
+	return dial[i+1:], here
+}
+
+// eachString visits every key and every text of a JSON value, with the key that
+// leads to the text.
+func eachString(value any, key string, visit func(key, text string)) {
+	switch v := value.(type) {
+	case string:
+		visit(key, v)
+	case []any:
+		for _, item := range v {
+			eachString(item, key, visit)
+		}
+	case map[string]any:
+		for k, item := range v {
+			visit("", k)
+			eachString(item, k, visit)
+		}
+	}
 }

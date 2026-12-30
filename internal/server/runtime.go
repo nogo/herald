@@ -325,7 +325,7 @@ func (s server) checkFiles(ctx context.Context, stacks map[string]stack) error {
 			return fmt.Errorf("stacks/%s: %w", name, err)
 		}
 	}
-	return checkRoutes(stacks)
+	return s.checkRoutes(ctx, stacks)
 }
 
 func (s server) checkStack(ctx context.Context, name string, spec stack) error {

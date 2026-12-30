@@ -77,6 +77,7 @@ Herald keeps app output out of its own log. It may contain secrets.
 - **Rejected by mistake.** For infrastructure, push a new commit. For an app, run `deploy NAME`.
 - **Reboot.** Stacks start again by themselves. A Quadlet unit needs `WantedBy=default.target`, a Compose service needs `restart`. The helper restores the firewall before Quadlet stacks start.
 - **Lost passkey.** On the server, as root: remove `/var/lib/herald-review/operator.json`, restart `herald.approvals.service`, then run `sudo herald enroll`. Root access is the only way back in, so keep it separate from the passkey.
+- **Caddy refuses the routes.** The stack shows `failed`, or the worker says `kept the old routes`. The live routes did not change. Fix the `.caddy` file or `/etc/herald/Caddyfile`, then run `sync`.
 - **Lost journal.** Without `/var/lib/herald-server/journal.json`, nothing is approved. Running apps continue. Run `sync` and approve again.
 
 Back up these paths, encrypted:

@@ -1,6 +1,8 @@
 package server
 
 import (
+	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -22,6 +24,160 @@ func TestAddress(t *testing.T) {
 		if got, err := address(target); got != want || (err == nil) != (want != "") {
 			t.Errorf("%q: got %q, %v, want %q", target, got, err, want)
 		}
+	}
+}
+
+// The names say what the file holds. The answers follow Caddy 2.11.9, shortened.
+func TestInspectSite(t *testing.T) {
+	const domain = "web.example.com"
+	server := func(listen, routes string) string { return `{"listen":["` + listen + `"],"routes":[` + routes + `]}` }
+	at := func(host, handle string) string {
+		return `{"match":[{"host":["` + host + `"]}],"handle":[{"handler":"subroute","routes":[{"handle":[` + handle + `]}]}],"terminal":true}`
+	}
+	config := func(servers ...string) string {
+		var b strings.Builder
+		for i, s := range servers {
+			if i > 0 {
+				b.WriteString(",")
+			}
+			b.WriteString(`"srv` + string(rune('0'+i)) + `":` + s)
+		}
+		return `{"apps":{"http":{"servers":{` + b.String() + `}}}}`
+	}
+	proxy := func(dial string) string {
+		return `{"handler":"reverse_proxy","upstreams":[{"dial":"` + dial + `"}]}`
+	}
+	hi := `{"body":"hi","handler":"static_response"}`
+	for name, tc := range map[string]struct {
+		adapted, ports, want string
+	}{
+		"two local ports":       {config(server(":443", at(domain, proxy("127.0.0.1:8081")+","+proxy("localhost:8080")))), "8081 8080", ""},
+		"no host is local":      {config(server(":443", at(domain, proxy(":8080")+","+proxy("[::1]:8081")+","+proxy("127.0.0.2:8082")))), "8080 8081 8082", ""},
+		"another machine":       {config(server(":443", at(domain, proxy("192.0.2.7:80")))), "", ""},
+		"second site":           {config(server(":443", at("evil.example.com", hi)+","+at(domain, hi))), "", "check its brackets"},
+		"second port":           {config(server(":443", at(domain, hi)), server(":8080", at(domain, hi))), "", "check its brackets"},
+		"site without a name":   {config(server(":443", at(domain, hi)), server(":8080", `{"handle":[`+hi+`]}`)), "", "check its brackets"},
+		"catches all on 443":    {config(server(":443", at(domain, hi)+`,{"handle":[`+hi+`]}`)), "", "check its brackets"},
+		"plain HTTP":            {config(server(":80", at(domain, hi))), "", "check its brackets"},
+		"reads the environment": {config(server(":443", at(domain, `{"body":"{env.HOME}","handler":"static_response"}`))), "", "placeholders must not read"},
+		"reads a file":          {config(server(":443", at(domain, `{"handler":"headers","response":{"set":{"{file./etc/x}":["a"]}}}`))), "", "placeholders must not read"},
+		"control socket":        {config(server(":443", at(domain, proxy("unix//run/herald-approvals.sock")))), "", "use a port"},
+		"nothing":               {"{}", "", "check its brackets"},
+	} {
+		ports, err := inspectSite(domain, tc.adapted)
+		if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+			t.Errorf("%s: %v, want %q", name, err, tc.want)
+		}
+		if tc.want == "" && strings.Join(ports, " ") != tc.ports {
+			t.Errorf("%s: ports %v, want %s", name, ports, tc.ports)
+		}
+	}
+}
+
+// realCaddy finds the program before a fixture puts its fake in front.
+func realCaddy(t *testing.T) string {
+	t.Helper()
+	path, err := exec.LookPath("caddy")
+	if err != nil {
+		t.Skip("caddy not installed")
+	}
+	return filepath.Dir(path)
+}
+
+func TestCheckSite_RealCaddy(t *testing.T) {
+	realCaddy(t)
+	for name, tc := range map[string]struct{ text, want string }{
+		"handlers":          {"@api path /api/*\nhandle @api {\n\treverse_proxy h2c://127.0.0.1:8081\n}\nhandle {\n\treverse_proxy 127.0.0.1:8080\n}\n", ""},
+		"password":          {"basic_auth {\n\tme $2a$14$stand.in\n}\nreverse_proxy 127.0.0.1:8080\n", ""},
+		"second site":       {"}\nevil.example.com {\n respond hi\n", "check its brackets"},
+		"same name, HTTP":   {"}\nhttp://web.example.com:8080 {\n respond hi\n", "check its brackets"},
+		"open bracket":      {"handle {\n respond hi\n", "check its brackets"},
+		"name of the check": {"}\nherald.invalid {\n respond hi\n", "check its brackets"},
+		"unknown word":      {"respnd hi\n", "unrecognized directive"},
+		"import":            {"respond hi\n\timport /etc/hosts\n", "import is not allowed"},
+		"quoted import":     {"\"import\" /etc/hosts\n", "import is not allowed"},
+		"import in block":   {"handle {\n\t`import` /etc/hosts\n}\n", "import is not allowed"},
+		"early variable":    {"respond \"{$HOME}\"\n", "reads the environment"},
+		"late variable":     {"respond \"{env.HOME}\"\n", "placeholders must not read"},
+		"control socket":    {"reverse_proxy unix//run/herald-caddy/admin.sock\n", "use a port"},
+	} {
+		ports, err := checkSite(t.Context(), "web.example.com", tc.text)
+		if tc.want == "" && (err != nil || !slices.Contains(ports, "8080")) || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+			t.Errorf("%s: %v, %v, want %q", name, ports, err, tc.want)
+		}
+	}
+}
+
+func TestCheckSites_RealCaddyNamesABadPassword(t *testing.T) {
+	bin := realCaddy(t)
+	f := newFixture(t)
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	for hash, want := range map[string]string{
+		"$2a$14$stand.in": "",
+		"PASTE_HASH_HERE": "Caddy says: http.authentication.providers.http_basic: base64-decoding password",
+	} {
+		err := f.checkSites(t.Context(), site("web.example.com", "basic_auth {\n\tme "+hash+"\n}"))
+		if want == "" && err != nil || want != "" && (err == nil || !strings.HasPrefix(err.Error(), want)) {
+			t.Errorf("%s: %v, want %q", hash, err, want)
+		}
+	}
+	// Another site of the operator's own Caddyfile already has the name.
+	put(t, f.caddyfile, "web.example.com {\n}\nimport "+f.routes+"\n")
+	if err := f.checkSites(t.Context(), site("web.example.com", "respond hi")); err == nil || !strings.Contains(err.Error(), "ambiguous") {
+		t.Errorf("name twice: %v", err)
+	}
+}
+
+// refusing puts a Caddy in front that cannot load a config with the word broken.
+func refusing(t *testing.T) {
+	t.Helper()
+	dir := t.TempDir()
+	put(t, filepath.Join(dir, "caddy"), "#!/bin/sh\nif grep -q broken; then echo 'Error: base64-decoding password' >&2; exit 1; fi\n"+
+		`[ "$1" = validate ] || printf '%s' '{"apps":{"http":{"servers":{"srv0":{"listen":[":443"],"routes":[{"match":[{"host":["web.example.com"]}]}]}}}}}'`+"\n")
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+}
+
+// A Caddy that cannot load the routes would not start after a reboot, and the
+// approval page would be gone with it.
+func TestDeploy_RoutesThatCaddyCannotLoadNeverGoLive(t *testing.T) {
+	log := fakeDocker(t, "")
+	f := newFixture(t)
+	refusing(t)
+	put(t, filepath.Join(f.infra, "stacks/web/route.caddy"), "reverse_proxy 127.0.0.1:8080\n")
+	definition := continuous + "routes:\n  web.example.com: route.caddy\n"
+	f.propose("web", definition)
+	f.decide("approve")
+	live := contents(t, f.routes)
+	if !strings.Contains(live, "web.example.com {\nreverse_proxy 127.0.0.1:8080\n}\n") {
+		t.Fatalf("routes:\n%s", live)
+	}
+
+	// The operator changed the main file. It breaks together with new routes only.
+	put(t, f.caddyfile, "# broken\nimport "+f.routes+"\n")
+	put(t, log, "")
+	if err := f.locked(t.Context(), "deploy", "web"); err == nil {
+		t.Fatal("deployed routes that Caddy cannot load")
+	}
+	if got := f.web(); got.Outcome != "failed" || !strings.Contains(got.Reason, "Caddy says: base64-decoding password") {
+		t.Errorf("journal: %+v", got)
+	}
+	if got := contents(t, log); got != "" {
+		t.Errorf("the app restarted before the routes were checked:\n%s", got)
+	}
+	f.stack("api", "routes:\n  api.example.com: 9000\n")
+	f.push(true)
+	items, err := f.reviews.List()
+	if err != nil || len(items) != 1 || f.reviews.Decide(items[0], "approve") != nil {
+		t.Fatalf("pending: %v %+v", err, items)
+	}
+	if err := f.locked(t.Context(), "drain", ""); err == nil {
+		t.Fatal("deployed routes that Caddy cannot load")
+	}
+	if err := f.locked(t.Context(), "down", "web"); err == nil || !strings.Contains(err.Error(), "kept the old routes") {
+		t.Errorf("down with a broken Caddyfile: %v", err)
+	}
+	if got := contents(t, f.routes); got != live {
+		t.Errorf("live routes changed:\n%s", got)
 	}
 }
 

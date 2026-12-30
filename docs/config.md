@@ -6,6 +6,7 @@ Push `stacks/` to `main` of `/var/lib/herald-server/server.git`. Each directory 
 stacks/web/
   stack.yml      what Herald needs, see below
   compose.yml    or the file of another runtime
+  route.caddy    only for a route that needs more than an address
 ```
 
 ```yaml
@@ -45,10 +46,23 @@ Limits:
 | --- | --- |
 | `8080` | this port on 127.0.0.1, from 1024 to 65535 |
 | `192.0.2.7:7300` | another machine. Write its address, not a name |
+| `route.caddy` | this file of the stack, in Caddy's language |
 
 Each domain and each local port belongs to one stack. A route goes live after the deploy succeeded, and `down` removes it. `sudo herald` lists all live routes.
 
 A stack without `runtime` has routes and nothing else. Use it for a service that Herald does not run.
+
+A `.caddy` file holds only what goes between the brackets of the site. Herald writes the domain and the brackets.
+
+```caddy
+basic_auth {
+	operator BCRYPT_HASH
+}
+reverse_proxy 127.0.0.1:8080
+```
+
+- `import`, Unix sockets and placeholders that read files or the environment are refused.
+- Before a route goes live, Herald loads the complete routes with `caddy validate`, as the user `herald`. A route file cannot use a certificate or a log file that only Caddy may open. If the check fails, the old routes stay.
 
 ## Runtimes
 

@@ -116,10 +116,13 @@ func newFixture(t *testing.T) fixture {
 	f := fixture{t: t, app: filepath.Join(base, "app"), infra: filepath.Join(base, "infra")}
 	f.server = server{
 		dir: filepath.Join(base, "data"), id: "test", origin: "https://review.example.com", out: new(bytes.Buffer),
-		limit: time.Minute, queue: time.Minute,
+		limit: time.Minute, queue: time.Minute, caddyfile: filepath.Join(base, "Caddyfile"),
 		routes: filepath.Join(base, "sites.caddy"), inbox: filepath.Join(base, "inbox"),
 		reviews: approval.Paths{Inbox: filepath.Join(base, "pending.json"), Decisions: filepath.Join(base, "decisions")},
 	}
+	put(t, f.caddyfile, "import "+f.routes+"\n")
+	put(t, filepath.Join(base, "bin", "caddy"), "#!/bin/sh\ncat >/dev/null\n")
+	t.Setenv("PATH", filepath.Join(base, "bin")+":"+os.Getenv("PATH"))
 	for _, dir := range []string{f.inbox, f.reviews.Decisions} {
 		if err := os.Mkdir(dir, 0700); err != nil {
 			t.Fatal(err)

@@ -254,6 +254,9 @@ func (spec stack) validate() error {
 		if !domainPattern.MatchString(domain) {
 			return fmt.Errorf("route %q is not a domain", domain)
 		}
+		if _, ok := spec.files[target]; ok && isCaddyFile(target) {
+			continue
+		}
 		if _, err := address(target); err != nil {
 			return fmt.Errorf("route %s: %w", domain, err)
 		}

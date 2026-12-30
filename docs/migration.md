@@ -15,7 +15,7 @@ The [upgrade command](deploy.md#upgrades) accepts existing Herald 6 installation
 | Compose file in the app repository, plus `override` | One `compose.yml` in the stack directory, with every file it needs |
 | `key`, `target`, `type`, `generate` and `length` of a secret | `NAME: manual`, or an encoding. The name is the variable |
 | `/opt/deploy/NAME` | `docker compose -p herald-NAME exec` works without any file |
-| Caddy labels | `routes` |
+| Caddy labels | `routes`, with a `.caddy` file for more than an address |
 | `limits`, `allow_private`, `native.allow`, `native.args`, `native.env` | Not available. [Fixed rules](config.md#runtimes) apply |
 | Status page, preview, `update_script` | Not available |
 
