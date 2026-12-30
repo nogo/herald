@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/nogo/herald/internal/config"
 	"github.com/nogo/herald/internal/secrets"
 	"github.com/nogo/herald/internal/sockhttp"
 )
@@ -41,8 +42,8 @@ func (c caller) String() string {
 
 // Server answers the helper's operations.
 type Server struct {
-	Store     *secrets.Store // the root-owned store; must be local, not remote
-	WorkerUID int            // uid of the herald user
+	Store     *secrets.Store
+	WorkerUID int // uid of the herald user
 	// WorkerHasDocker reports whether the herald user may talk to Docker.
 	// Such a user is root-equivalent, so withholding secret values from it
 	// protects nothing; on a server without Docker it must return false.
@@ -84,16 +85,7 @@ func refuse(format string, a ...any) error {
 // Handler serves every operation.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
-	for op, fn := range map[string]func(caller, secrets.Call) (secrets.Reply, error){
-		secrets.OpGet:         s.secretGet,
-		secrets.OpSet:         s.secretSet,
-		secrets.OpSetIfAbsent: s.secretSetIfAbsent,
-		secrets.OpDelete:      s.secretDelete,
-		secrets.OpList:        s.secretList,
-		secrets.OpResolve:     s.secretResolve,
-	} {
-		mux.HandleFunc("POST "+op, handle(s.Logger, op, fn))
-	}
+	mux.HandleFunc("POST "+OpSecretsResolve, handle(s.Logger, OpSecretsResolve, s.resolveSecrets))
 	s.runtimeRoutes(mux)
 	return mux
 }
@@ -127,61 +119,36 @@ func handle[In any, Out any](logger *slog.Logger, op string, fn func(caller, In)
 	}
 }
 
-// The secret store belongs to root. A worker that could change a stack secret
-// could swap it for a value it knows. It may only resolve the secrets of a
-// Compose stack, and only when it is root-equivalent through Docker anyway.
-func rootOnly(c caller) error {
-	if c == callerRoot {
-		return nil
-	}
-	return refuse("only root may use the secret store; run sudo herald secret")
+// OpSecretsResolve is the only secret operation of the helper. Nothing here can
+// change a secret: a worker that could would swap it for a value it knows.
+const OpSecretsResolve = "/v1/secrets/resolve"
+
+// SecretsCall names the secrets of a Compose stack.
+type SecretsCall struct {
+	Refs []config.SecretRef `json:"refs"`
 }
 
-func (s *Server) secretGet(c caller, in secrets.Call) (secrets.Reply, error) {
-	if err := rootOnly(c); err != nil {
-		return secrets.Reply{}, err
-	}
-	v, err := s.Store.Get(in.Key)
-	return secrets.Reply{Value: v}, err
+// SecretValues maps environment variables to values.
+type SecretValues struct {
+	Env map[string]string `json:"env"`
 }
 
-func (s *Server) secretSet(c caller, in secrets.Call) (secrets.Reply, error) {
-	if err := rootOnly(c); err != nil {
-		return secrets.Reply{}, err
-	}
-	return secrets.Reply{}, s.Store.Set(in.Key, in.Value)
-}
-
-func (s *Server) secretSetIfAbsent(c caller, in secrets.Call) (secrets.Reply, error) {
-	if err := rootOnly(c); err != nil {
-		return secrets.Reply{}, err
-	}
-	written, err := s.Store.SetIfAbsent(in.Key, in.Value)
-	return secrets.Reply{Written: written}, err
-}
-
-func (s *Server) secretDelete(c caller, in secrets.Call) (secrets.Reply, error) {
-	if err := rootOnly(c); err != nil {
-		return secrets.Reply{}, err
-	}
-	return secrets.Reply{}, s.Store.Delete(in.Key)
-}
-
-func (s *Server) secretList(c caller, in secrets.Call) (secrets.Reply, error) {
-	if err := rootOnly(c); err != nil {
-		return secrets.Reply{}, err
-	}
-	keys, err := s.Store.List()
-	return secrets.Reply{Keys: keys}, err
-}
-
-// secretResolve hands out values, and generates the missing ones that may
-// be generated. It serves Compose deploys, which pass the values to docker
-// compose as environment variables.
-func (s *Server) secretResolve(c caller, in secrets.Call) (secrets.Reply, error) {
+// resolveSecrets hands out values, and generates the missing ones that may be
+// generated. It serves Compose deploys, which pass the values to docker compose
+// as environment variables.
+func (s *Server) resolveSecrets(c caller, in SecretsCall) (SecretValues, error) {
 	if c != callerRoot && (s.WorkerHasDocker == nil || !s.WorkerHasDocker()) {
-		return secrets.Reply{}, refuse("the herald user may not read stack secrets without Docker access")
+		return SecretValues{}, refuse("the herald user may not read stack secrets without Docker access")
 	}
-	env, docker, err := s.Store.Resolve(in.Refs)
-	return secrets.Reply{Env: env, Docker: docker}, err
+	env, err := s.Store.Values(context.Background(), in.Refs)
+	if err != nil {
+		return SecretValues{}, err
+	}
+	for target, value := range env {
+		// Whatever reads an environment line by line would see a second variable.
+		if strings.ContainsAny(value, "\r\n") {
+			return SecretValues{}, fmt.Errorf("the secret for %s has several lines, and an environment variable takes one", target)
+		}
+	}
+	return SecretValues{Env: env}, nil
 }

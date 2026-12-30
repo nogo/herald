@@ -16,7 +16,7 @@ See [trust boundaries](docs/security.md) for credential handling and service iso
 
 - An agent can push proposed infrastructure. The operator signs in with a passkey and verifies each decision.
 - Protect the worker, approval service and native Caddy. Anyone who controls the worker can change its journal.
-- The root helper holds the age-encrypted secret store. Use `sudo herald helper seal-key` to seal its key to the machine.
+- systemd encrypts each secret with the host key. Back this key up, or the secrets are lost.
 - Each Quadlet stack has its own user. Native apps run in a systemd sandbox.
 - Docker grants root-equivalent access. It is off unless you install with `--with-docker`.
 

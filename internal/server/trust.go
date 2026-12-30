@@ -173,7 +173,7 @@ func (s server) verify(ctx context.Context, rev string) (manifest, error) {
 			if err := ref.ValidateGeneration("stack", name, i); err != nil {
 				return cfg, err
 			}
-			if !strings.HasPrefix(ref.Key, name+"/") || ref.Target == "" {
+			if !strings.HasPrefix(ref.Key, name+"/") || !config.ValidSecretKey(ref.Key) || ref.Target == "" {
 				return cfg, fmt.Errorf("%s: invalid secret reference", name)
 			}
 			if spec.Runtime == "compose" && (ref.Type != "env" || !envName.MatchString(ref.Target)) {

@@ -36,6 +36,15 @@ func (sec SecretRef) ValidateGeneration(kind, name string, i int) error {
 
 var stackNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)
 
+var secretNameRe = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$`)
+
+// ValidSecretKey reports whether key is STACK/NAME. The store uses it as a
+// path, so it holds exactly one slash and no part starts with a dot.
+func ValidSecretKey(key string) bool {
+	stack, name, ok := strings.Cut(key, "/")
+	return ok && ValidStackName(stack) && secretNameRe.MatchString(name)
+}
+
 // ValidStackName reports whether name is safe as a directory, a Compose
 // project and a part of unit and user names. A stack NAME owns the names
 // herald-NAME, so it may not take one that Herald uses itself.

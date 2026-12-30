@@ -12,8 +12,12 @@ import (
 
 type application struct{}
 
-func openStore() *secrets.Store {
-	return secrets.NewRemoteStore(helper.DefaultSocket)
+// openStore opens the secret store, which only root can read.
+func openStore() (*secrets.Store, error) {
+	if err := requireRoot(); err != nil {
+		return nil, err
+	}
+	return secrets.NewStore(helper.DefaultDir), nil
 }
 
 // usageHint wraps every command's argument check so a wrong number of

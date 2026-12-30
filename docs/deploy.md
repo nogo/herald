@@ -77,10 +77,11 @@ Back up these paths, encrypted:
 | --- | --- |
 | `/var/lib/herald-server` | Repository and journal |
 | `/var/lib/herald-review/operator.json` | The public part of your passkey |
-| `/var/lib/herald` | Secret store and its key |
+| `/var/lib/herald` | Encrypted secrets |
+| `/var/lib/systemd/credential.secret` | The key of these secrets |
 | App data | Volumes and `/var/lib/private/herald-NAME` |
 
-`sudo herald helper seal-key` binds the store key to this machine. Save the plain key offline first, or a new machine cannot read the backup.
+**Without the key, nobody can read the secrets.** Keep it apart from the other paths, or a thief of one backup has both. On a new machine, restore the key before you use a secret. It replaces the key of that machine, so encrypt its other credentials again, such as the webhook secret.
 
 ## Upgrades
 

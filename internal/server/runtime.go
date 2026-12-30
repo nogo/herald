@@ -13,7 +13,6 @@ import (
 
 	"github.com/nogo/herald/internal/config"
 	"github.com/nogo/herald/internal/helper"
-	"github.com/nogo/herald/internal/secrets"
 )
 
 // apply starts one resolved version. rev is the approved infrastructure that
@@ -97,7 +96,11 @@ func (s server) compose(ctx context.Context, name, definition string, refs []con
 	path := filepath.Join(dir, "compose.yml")
 	var env []string
 	if len(refs) > 0 {
-		vars, _, err := secrets.NewRemoteStore(s.helperSocket).Resolve(refs)
+		client, err := helper.Dial(s.helperSocket)
+		if err != nil {
+			return err
+		}
+		vars, err := client.ResolveSecrets(ctx, refs)
 		if err != nil {
 			return err
 		}

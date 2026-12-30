@@ -11,6 +11,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/nogo/herald/internal/config"
 	"github.com/nogo/herald/internal/sockhttp"
 )
 
@@ -22,7 +23,7 @@ const (
 )
 
 // Client calls the helper's runtime operations. The worker and the pin
-// commands use it; the secret operations go through secrets.NewRemoteStore.
+// commands use it. Root changes secrets in the store itself, without a call.
 type Client struct {
 	http *http.Client
 }
@@ -46,6 +47,13 @@ func call[In any, Out any](ctx context.Context, c *Client, op string, in In) (Ou
 		return out, fmt.Errorf("herald helper: %w", err)
 	}
 	return out, nil
+}
+
+// ResolveSecrets returns the values of a Compose stack by target. The helper
+// refuses it to a worker without Docker access.
+func (c *Client) ResolveSecrets(ctx context.Context, refs []config.SecretRef) (map[string]string, error) {
+	out, err := call[SecretsCall, SecretValues](ctx, c, OpSecretsResolve, SecretsCall{Refs: refs})
+	return out.Env, err
 }
 
 // PrepareQuadlet runs every check of ApplyQuadlet and pulls the images, and

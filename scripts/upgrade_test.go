@@ -19,7 +19,7 @@ func TestUpgrade(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, scenario := range []string{"success", "rollback", "missing", "busy", "symlink"} {
+	for _, scenario := range []string{"success", "rollback", "missing", "busy", "symlink", "age store"} {
 		t.Run(scenario, func(t *testing.T) {
 			dir := t.TempDir()
 			put := func(path, value string) {
@@ -57,6 +57,9 @@ func TestUpgrade(t *testing.T) {
 			put("var/lib/herald/state", "original")
 			put("var/lib/herald-server/server.git/HEAD", "original")
 			put("var/lib/herald-server/lock", "")
+			if scenario == "age store" {
+				put("var/lib/herald/secrets.age", "original")
+			}
 			if scenario == "symlink" {
 				if err := os.Symlink(filepath.Join(dir, "etc/herald/server"), filepath.Join(dir, "etc/systemd/system/herald.drain.service")); err != nil {
 					t.Fatal(err)

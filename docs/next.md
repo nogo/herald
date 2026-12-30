@@ -8,5 +8,6 @@
 - There is no notification service. The operator opens the approval page or reviews a push in a local session.
 - Herald runs on fresh servers only. It does not convert a live installation or remove orphaned stacks.
 - Infrastructure can opt a host-owned Podman service into digest updates. Git cannot supply its unit, mounts or hooks.
+- Secrets rely on symmetric encryption only, through systemd and its host key. This is safe from quantum computers. The TPM stays unused, because a new machine could not read the backup.
 - Out of scope: more operators, automatic rollback, a fleet controller.
 - Quadlet and native stacks share one network rule and one resource cap. There is no setting per stack. Add one when a real app needs it.

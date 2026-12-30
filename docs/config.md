@@ -70,7 +70,7 @@ Set a value on the server. The prompt hides it.
 sudo herald secret set web/token
 ```
 
-Reference it in `server.json`. A key starts with the name of its stack.
+Reference it in `server.json`. A key is `STACK/NAME`. `NAME` has up to 128 letters, digits, `_`, `-` and `.`, and does not start with `-` or `.`.
 
 ```json
 "secrets": [{"key": "web/token", "type": "env", "target": "APP_TOKEN"}]
@@ -84,7 +84,7 @@ Reference it in `server.json`. A key starts with the name of its stack.
 
 Herald can create a missing value: add `"generate": "base64"`, `"hex"` or `"alphanumeric"`, and an optional `"length"` from 16 to 512.
 
-After you change a value, run `deploy NAME`.
+After you change a value, run `deploy NAME`. A native app reads its secrets at each start, so do not delete one that it still uses.
 
 ## App releases
 

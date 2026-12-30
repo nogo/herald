@@ -51,7 +51,7 @@ Without Docker, a compromised worker is not root. It can still deploy any Quadle
 
 ## Secrets
 
-The helper encrypts the store with age and answers only root. A worker with Docker access may also read values, to pass them to Compose. Docker shows these values in `docker inspect`. Native secrets are encrypted systemd credentials. Podman keeps Quadlet secrets unencrypted and readable by root only.
+Each secret is a file that systemd encrypts with AES-256 and a key only root can read. No public-key step is involved, so a stolen copy stays safe from a quantum computer. Only root can list or change secrets. A worker with Docker access may read values, to pass them to Compose. Docker shows these values in `docker inspect`. Native secrets are encrypted systemd credentials. Podman keeps Quadlet secrets unencrypted and readable by root only.
 
 Never commit a secret. Use the hidden prompt of `sudo herald secret set`, not a command argument.
 

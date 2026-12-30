@@ -1,399 +1,239 @@
+// Package secrets keeps each secret in one file that systemd encrypts with the
+// host key. Only root can read that key, so only root can use the store.
+//
+// systemd uses AES-256-GCM there and no public-key step, so a stolen copy
+// stays safe from a quantum computer too.
 package secrets
 
 import (
-	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
+	"time"
 
-	"filippo.io/age"
 	"github.com/nogo/herald/internal/config"
 )
 
-// Store manages an age-encrypted secrets file, or, made by NewRemoteStore,
-// forwards every call to the root helper that holds that file.
-type Store struct {
-	keyPath     string  // path to age.key
-	sealedPath  string  // path to age.key.cred, the key sealed with systemd-creds
-	secretsPath string  // path to secrets.age
-	remote      *remote // non-nil: calls go to the helper, the fields above are unused
-}
+// Store is a directory with one encrypted file per secret: STACK/NAME.
+type Store struct{ dir string }
 
-// NewStore creates the root helper's Store rooted at dataDir. Its key can be
-// sealed for the machine, so only root can unseal it.
+// NewStore returns the store under Herald's root-only data directory.
 func NewStore(dataDir string) *Store {
-	return &Store{
-		keyPath:     filepath.Join(dataDir, "age.key"),
-		sealedPath:  filepath.Join(dataDir, sealedKeyFile),
-		secretsPath: filepath.Join(dataDir, "secrets.age"),
-	}
+	return &Store{dir: filepath.Join(dataDir, "secrets")}
 }
 
-// Init generates the age key if it doesn't exist. If the key file has
-// wrong permissions it fixes them and logs a warning. A sealed key counts as
-// existing: generating a new one beside it would orphan secrets.age.
-func (s *Store) Init() error {
-	if s.remote != nil {
-		return nil // the helper owns its key
+// Path is the encrypted file of key. A native unit loads it directly.
+func (s *Store) Path(key string) (string, error) {
+	// The key becomes a path that root opens, and the worker may supply it.
+	if !config.ValidSecretKey(key) {
+		return "", fmt.Errorf("secret key %q: write STACK/NAME, with letters, digits, '_', '-' or '.' in NAME", key)
 	}
-	if plaintext, sealed := s.KeyState(); !plaintext && sealed {
-		return nil
+	return filepath.Join(s.dir, key), nil
+}
+
+// Set adds or replaces a secret.
+func (s *Store) Set(ctx context.Context, key, value string) error {
+	return s.write(ctx, key, value, os.Rename)
+}
+
+// SetIfAbsent reports whether it wrote the value. It never replaces one.
+func (s *Store) SetIfAbsent(ctx context.Context, key, value string) (bool, error) {
+	err := s.write(ctx, key, value, os.Link) // unlike a rename, a link fails if the file exists
+	if errors.Is(err, fs.ErrExist) {
+		return false, nil
 	}
-	info, err := os.Stat(s.keyPath)
+	return err == nil, err
+}
+
+func (s *Store) write(ctx context.Context, key, value string, publish func(from, to string) error) error {
+	path, err := s.Path(key)
+	if err != nil {
+		return err
+	}
+	// The host key alone, never the TPM: a TPM cannot move to a new machine,
+	// and the backup could not be read there. The embedded name stays empty,
+	// because an app may load the secret under a name of its own.
+	sealed, err := creds(ctx, value, "encrypt", "--with-key=host", "--name=", "-", "-")
+	if err != nil {
+		return err
+	}
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return fmt.Errorf("storing secret %s: %w", key, err)
+	}
+	f, err := os.CreateTemp(dir, ".next-")
+	if err != nil {
+		return fmt.Errorf("storing secret %s: %w", key, err)
+	}
+	defer os.Remove(f.Name())
+	if _, err = f.Write(sealed); err == nil {
+		err = f.Sync()
+	}
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
 	if err == nil {
-		if info.Mode().Perm() != 0600 {
-			slog.Warn("age key has insecure permissions, fixing", "path", s.keyPath, "mode", info.Mode().Perm())
-			if err := os.Chmod(s.keyPath, 0600); err != nil {
-				return fmt.Errorf("fixing age key permissions: %w", err)
-			}
-		}
-		return nil
+		err = publish(f.Name(), path)
 	}
-	if !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("checking age key %s: %w", s.keyPath, err)
-	}
-
-	if err := os.MkdirAll(filepath.Dir(s.keyPath), 0700); err != nil {
-		return fmt.Errorf("creating data directory: %w", err)
-	}
-
-	identity, err := age.GenerateX25519Identity()
 	if err != nil {
-		return fmt.Errorf("generating age key: %w", err)
-	}
-
-	// O_EXCL prevents overwriting if two processes race to init.
-	f, err := os.OpenFile(s.keyPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-	if err != nil {
-		return fmt.Errorf("creating age key file: %w", err)
-	}
-	defer f.Close()
-
-	if _, err := fmt.Fprintln(f, identity.String()); err != nil {
-		return fmt.Errorf("writing age key: %w", err)
+		return fmt.Errorf("storing secret %s: %w", key, err)
 	}
 	return nil
 }
 
-// loadIdentity reads the master key. A sealed key wins over a plaintext one:
-// once the operator sealed it, a failing decrypt is an error to see, not a
-// reason to quietly keep using the plaintext copy.
-func (s *Store) loadIdentity() (*age.X25519Identity, error) {
-	var data []byte
-	var err error
-	if s.sealed() {
-		data, err = s.unseal(s.sealedPath)
-		if err != nil {
-			return nil, err
-		}
-	} else if data, err = os.ReadFile(s.keyPath); err != nil {
-		return nil, fmt.Errorf("reading age key %s: %w", s.keyPath, err)
-	}
-	identity, err := age.ParseX25519Identity(strings.TrimSpace(string(data)))
-	if err != nil {
-		return nil, fmt.Errorf("parsing age key: %w", err)
-	}
-	return identity, nil
-}
-
-// withLock acquires an exclusive flock on a lock file for the duration of fn.
-func (s *Store) withLock(fn func() error) error {
-	lockPath := s.secretsPath + ".lock"
-	lf, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0600)
-	if err != nil {
-		return fmt.Errorf("opening lock file: %w", err)
-	}
-	defer lf.Close()
-
-	if err := syscall.Flock(int(lf.Fd()), syscall.LOCK_EX); err != nil {
-		return fmt.Errorf("acquiring secrets lock: %w", err)
-	}
-	defer syscall.Flock(int(lf.Fd()), syscall.LOCK_UN) //nolint:errcheck
-
-	return fn()
-}
-
-func (s *Store) readSecrets() (map[string]string, error) {
-	data, err := os.ReadFile(s.secretsPath)
-	if errors.Is(err, os.ErrNotExist) {
-		return make(map[string]string), nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("reading secrets file: %w", err)
-	}
-
-	identity, err := s.loadIdentity()
-	if err != nil {
-		return nil, err
-	}
-
-	r, err := age.Decrypt(bytes.NewReader(data), identity)
-	if err != nil {
-		return nil, fmt.Errorf("cannot decrypt secrets store: %w. Is the age key correct?", err)
-	}
-
-	var secrets map[string]string
-	if err := json.NewDecoder(r).Decode(&secrets); err != nil {
-		return nil, fmt.Errorf("decoding secrets: %w", err)
-	}
-	return secrets, nil
-}
-
-func (s *Store) writeSecrets(secrets map[string]string) error {
-	identity, err := s.loadIdentity()
-	if err != nil {
-		return err
-	}
-
-	jsonData, err := json.Marshal(secrets)
-	if err != nil {
-		return fmt.Errorf("encoding secrets: %w", err)
-	}
-
-	tmpPath := s.secretsPath + ".tmp"
-	f, err := os.OpenFile(tmpPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0600)
-	if err != nil {
-		return fmt.Errorf("creating temp secrets file: %w", err)
-	}
-
-	w, err := age.Encrypt(f, identity.Recipient())
-	if err != nil {
-		f.Close()
-		os.Remove(tmpPath)
-		return fmt.Errorf("initializing encryption: %w", err)
-	}
-
-	if _, err := w.Write(jsonData); err != nil {
-		f.Close()
-		os.Remove(tmpPath)
-		return fmt.Errorf("writing encrypted data: %w", err)
-	}
-
-	if err := w.Close(); err != nil {
-		f.Close()
-		os.Remove(tmpPath)
-		return fmt.Errorf("finalizing encryption: %w", err)
-	}
-
-	if err := f.Close(); err != nil {
-		os.Remove(tmpPath)
-		return fmt.Errorf("closing temp file: %w", err)
-	}
-
-	return os.Rename(tmpPath, s.secretsPath)
-}
-
-// Set adds or updates a secret.
-func (s *Store) Set(key, value string) error {
-	if s.remote != nil {
-		_, err := s.remote.call(OpSet, Call{Key: key, Value: value})
-		return err
-	}
-	return s.withLock(func() error {
-		secrets, err := s.readSecrets()
-		if err != nil {
-			return err
-		}
-		secrets[key] = value
-		return s.writeSecrets(secrets)
-	})
-}
-
-// SetIfAbsent writes key=value only if the key is not already present.
-// Returns true if the value was written, false if the key already existed.
-func (s *Store) SetIfAbsent(key, value string) (bool, error) {
-	if s.remote != nil {
-		r, err := s.remote.call(OpSetIfAbsent, Call{Key: key, Value: value})
-		return r.Written, err
-	}
-	var written bool
-	err := s.withLock(func() error {
-		secrets, err := s.readSecrets()
-		if err != nil {
-			return err
-		}
-		if _, ok := secrets[key]; ok {
-			return nil
-		}
-		secrets[key] = value
-		written = true
-		return s.writeSecrets(secrets)
-	})
-	return written, err
-}
-
-// Get retrieves a secret value by key.
-func (s *Store) Get(key string) (string, error) {
-	if s.remote != nil {
-		r, err := s.remote.call(OpGet, Call{Key: key})
-		return r.Value, err
-	}
-	secrets, err := s.readSecrets()
+// Get decrypts one secret.
+func (s *Store) Get(ctx context.Context, key string) (string, error) {
+	path, err := s.Path(key)
 	if err != nil {
 		return "", err
 	}
-	val, ok := secrets[key]
-	if !ok {
-		return "", fmt.Errorf("secret '%s' not found in store", key)
+	if _, err := os.Stat(path); err != nil {
+		return "", missing(key, err)
 	}
-	return val, nil
+	value, err := creds(ctx, "", "decrypt", path, "-")
+	if err != nil {
+		return "", fmt.Errorf("reading secret %s: %w", key, err)
+	}
+	return string(value), nil
 }
 
-// List returns all secret keys sorted alphabetically.
+// List returns all keys in order.
 func (s *Store) List() ([]string, error) {
-	if s.remote != nil {
-		r, err := s.remote.call(OpList, Call{})
-		return r.Keys, err
-	}
-	secrets, err := s.readSecrets()
+	files, err := filepath.Glob(filepath.Join(s.dir, "*", "*"))
 	if err != nil {
 		return nil, err
 	}
-	keys := make([]string, 0, len(secrets))
-	for k := range secrets {
-		keys = append(keys, k)
+	keys := []string{}
+	for _, file := range files {
+		// Skips a temporary file that a crash left behind.
+		if key, err := filepath.Rel(s.dir, file); err == nil && config.ValidSecretKey(key) {
+			keys = append(keys, key)
+		}
 	}
 	slices.Sort(keys)
 	return keys, nil
 }
 
-// Delete removes a secret. Returns an error if the key doesn't exist.
+// Delete removes a secret. It is an error if the key does not exist.
 func (s *Store) Delete(key string) error {
-	if s.remote != nil {
-		_, err := s.remote.call(OpDelete, Call{Key: key})
+	path, err := s.Path(key)
+	if err != nil {
 		return err
 	}
-	return s.withLock(func() error {
-		secrets, err := s.readSecrets()
+	if err := os.Remove(path); err != nil {
+		return missing(key, err)
+	}
+	return nil
+}
+
+// Ensure checks that every secret exists, and generates the missing ones that
+// may be generated.
+func (s *Store) Ensure(ctx context.Context, refs []config.SecretRef) error {
+	for _, ref := range refs {
+		path, err := s.Path(ref.Key)
 		if err != nil {
 			return err
 		}
-		if _, ok := secrets[key]; !ok {
-			return fmt.Errorf("secret '%s' not found in store", key)
+		_, err = os.Stat(path)
+		if err == nil {
+			continue
 		}
-		delete(secrets, key)
-		return s.writeSecrets(secrets)
-	})
-}
-
-// Import reads filePath and stores its contents as a secret.
-func (s *Store) Import(key, filePath string) error {
-	data, err := os.ReadFile(filePath)
-	if err != nil {
-		return fmt.Errorf("reading file %s: %w", filePath, err)
+		if !errors.Is(err, fs.ErrNotExist) || ref.Generate == "" {
+			return missing(ref.Key, err)
+		}
+		value, err := Generate(ref.Generate, ref.Length)
+		if err != nil {
+			return fmt.Errorf("generating secret %s: %w", ref.Key, err)
+		}
+		written, err := s.SetIfAbsent(ctx, ref.Key, value)
+		if err != nil {
+			return err
+		}
+		if written {
+			slog.Info("generated secret", "key", ref.Key)
+		}
 	}
-	return s.Set(key, string(data))
+	return nil
 }
 
-// GenerateSecret produces a cryptographically random value using the given
-// encoding ("base64", "hex", or "alphanumeric"). n is the number of source
-// random bytes for base64/hex, or the output length for alphanumeric. n<=0
-// defaults to 32.
-func GenerateSecret(encoding string, n int) (string, error) {
-	const minGeneratedLen = 16 // defense-in-depth floor; config validation also enforces >=16
+// Values returns the decrypted value for each target, see Ensure.
+func (s *Store) Values(ctx context.Context, refs []config.SecretRef) (map[string]string, error) {
+	if err := s.Ensure(ctx, refs); err != nil {
+		return nil, err
+	}
+	values := map[string]string{}
+	for _, ref := range refs {
+		value, err := s.Get(ctx, ref.Key)
+		if err != nil {
+			return nil, err
+		}
+		values[ref.Target] = value
+	}
+	return values, nil
+}
+
+func missing(key string, err error) error {
+	if errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("secret %s does not exist; create it with sudo herald secret set %s", key, key)
+	}
+	return fmt.Errorf("secret %s: %w", key, err)
+}
+
+// creds runs systemd-creds. Values travel over pipes, never in an argument.
+func creds(ctx context.Context, in string, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	c := exec.CommandContext(ctx, "systemd-creds", args...)
+	c.Stdin = strings.NewReader(in)
+	out, err := c.Output()
+	if exit := (*exec.ExitError)(nil); errors.As(err, &exit) {
+		return nil, fmt.Errorf("systemd-creds %s: %w: %s", args[0], err, strings.TrimSpace(string(exit.Stderr)))
+	}
+	if err != nil {
+		return nil, fmt.Errorf("systemd-creds %s: %w", args[0], err)
+	}
+	return out, nil
+}
+
+// Generate returns a random value. n counts random bytes for base64 and hex,
+// and characters for alphanumeric. Zero means 32, and 16 is the minimum.
+func Generate(encoding string, n int) (string, error) {
 	if n <= 0 {
 		n = 32
-	} else if n < minGeneratedLen {
-		n = minGeneratedLen
 	}
+	n = max(n, 16)
 	switch encoding {
-	case "base64":
+	case "base64", "hex":
 		buf := make([]byte, n)
 		rand.Read(buf)
+		if encoding == "hex" {
+			return hex.EncodeToString(buf), nil
+		}
 		return base64.StdEncoding.EncodeToString(buf), nil
-	case "hex":
-		buf := make([]byte, n)
-		rand.Read(buf)
-		return hex.EncodeToString(buf), nil
 	case "alphanumeric":
 		const alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
-		result := make([]byte, n)
-		buf := make([]byte, n*2) // extra bytes for rejection sampling
-		written := 0
-		for written < n {
+		out := make([]byte, 0, n)
+		buf := make([]byte, n)
+		for len(out) < n {
 			rand.Read(buf)
 			for _, b := range buf {
-				if written >= n {
-					break
+				// Bytes from 248 up would favour the first letters: 248 = 4*62.
+				if b < 248 && len(out) < n {
+					out = append(out, alphabet[int(b)%len(alphabet)])
 				}
-				// Reject bytes >= 248 to avoid modulo bias (248 = floor(256/62)*62).
-				if b >= 248 {
-					continue
-				}
-				result[written] = alphabet[int(b)%62]
-				written++
 			}
 		}
-		return string(result), nil
-	default:
-		return "", fmt.Errorf("unknown generate encoding %q", encoding)
+		return string(out), nil
 	}
-}
-
-// Resolve maps a list of SecretRefs to environment variables and Docker secret
-// values. Returns an error if any referenced key is missing. If a key is
-// absent and the ref has Generate set, a value is generated and stored.
-func (s *Store) Resolve(refs []config.SecretRef) (envVars map[string]string, dockerSecrets map[string]string, err error) {
-	if s.remote != nil {
-		r, err := s.remote.call(OpResolve, Call{Refs: refs})
-		return r.Env, r.Docker, err
-	}
-	secrets, err := s.readSecrets()
-	if err != nil {
-		return nil, nil, err
-	}
-
-	envVars = make(map[string]string)
-	dockerSecrets = make(map[string]string)
-
-	for _, ref := range refs {
-		val, ok := secrets[ref.Key]
-		if !ok {
-			if ref.Generate == "" {
-				return nil, nil, fmt.Errorf("secret '%s' not found in store", ref.Key)
-			}
-			generated, err := GenerateSecret(ref.Generate, ref.Length)
-			if err != nil {
-				return nil, nil, fmt.Errorf("generating secret '%s': %w", ref.Key, err)
-			}
-			written, err := s.SetIfAbsent(ref.Key, generated)
-			if err != nil {
-				return nil, nil, fmt.Errorf("storing generated secret '%s': %w", ref.Key, err)
-			}
-			if written {
-				slog.Info("generated secret", "key", ref.Key)
-				val = generated
-			} else {
-				// Another process stored the key between our read and SetIfAbsent.
-				// Re-read to get the stored value.
-				reread, rerr := s.readSecrets()
-				if rerr != nil {
-					return nil, nil, rerr
-				}
-				val = reread[ref.Key]
-			}
-		}
-		switch ref.Type {
-		case "env":
-			// A .env file is line-oriented with no escaping; a newline in a value
-			// would inject additional KEY=VALUE entries into the container env.
-			if strings.ContainsAny(val, "\r\n") {
-				return nil, nil, fmt.Errorf("secret %q: value for env target %q contains a newline, which cannot be represented in a .env file", ref.Key, ref.Target)
-			}
-			envVars[ref.Target] = val
-		case "docker-secret":
-			dockerSecrets[ref.Target] = val
-		}
-	}
-
-	return envVars, dockerSecrets, nil
+	return "", fmt.Errorf("unknown generate encoding %q", encoding)
 }

@@ -429,3 +429,16 @@ func TestCommit_NewestTagNamesItsCommit(t *testing.T) {
 		}
 	}
 }
+
+// A secret key becomes a path that root opens.
+func TestCheckPush_SecretKeyStaysInItsStack(t *testing.T) {
+	f := newFixture(t)
+	put(t, filepath.Join(f.infra, "stacks/web/compose.yml"), "services: {}\n")
+	for key, ok := range map[string]bool{"web/api_token.v2": true, "db/token": false, "web/../db/token": false, "web/a/b": false, "web/.next-1": false} {
+		put(t, filepath.Join(f.infra, "server.json"), fmt.Sprintf(`{"server":"test","stacks":{"web":{"runtime":"compose","secrets":[{"key":%q,"type":"env","target":"APP_TOKEN"}]}}}`, key))
+		f.commit(f.infra)
+		if out := git(t, f.infra, ok, "push", "--force", f.repo(), "HEAD:main"); !ok && !strings.Contains(out, "invalid secret reference") {
+			t.Errorf("%s: %s", key, out)
+		}
+	}
+}

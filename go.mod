@@ -3,14 +3,12 @@ module github.com/nogo/herald
 go 1.27.1
 
 require (
-	filippo.io/age v1.3.2
 	github.com/go-webauthn/webauthn v0.18.2
 	github.com/spf13/cobra v1.10.2
 	golang.org/x/term v0.46.0
 )
 
 require (
-	filippo.io/hpke v0.4.0 // indirect
 	github.com/fxamacker/cbor/v2 v2.9.4 // indirect
 	github.com/go-viper/mapstructure/v2 v2.5.0 // indirect
 	github.com/go-webauthn/x v0.3.1 // indirect

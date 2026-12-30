@@ -10,6 +10,9 @@ tmpfiles=/etc/tmpfiles.d/herald.conf
 worker=/var/lib/herald-server
 [ -x "$binary" ] && [ -f /etc/herald/server ] && [ -d "$worker/server.git" ] ||
     fail "upgrade requires an existing Herald 6 installation"
+# This version cannot read the age store of an early Herald 6.
+[ ! -e /var/lib/herald/secrets.age ] ||
+    fail "save each value with herald secret get, remove /var/lib/herald/secrets.age, upgrade, then set the values again"
 exec 9</var/lib/herald
 flock -n 9 || fail "another upgrade is running"
 restart=herald-helper.service

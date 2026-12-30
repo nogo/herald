@@ -10,406 +10,182 @@ import (
 	"github.com/nogo/herald/internal/config"
 )
 
-func newTestStore(t *testing.T) *Store {
+// newStore puts a reversible systemd-creds on PATH. Its log holds every call.
+func newStore(t *testing.T) (s *Store, log string) {
 	t.Helper()
-	dir := t.TempDir()
-	return NewStore(dir)
+	bin := t.TempDir()
+	log = filepath.Join(bin, "calls")
+	script := "#!/bin/sh\necho \"$*\" >>'" + log + "'\ncase $1 in\nencrypt) printf CRED:; base64 -w0;;\ndecrypt) sed s/^CRED:// \"$2\" | base64 -d;;\nesac\n"
+	if err := os.WriteFile(filepath.Join(bin, "systemd-creds"), []byte(script), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	return NewStore(t.TempDir()), log
 }
 
-func initedStore(t *testing.T) *Store {
+func (s *Store) mustGet(t *testing.T, key string) string {
 	t.Helper()
-	s := newTestStore(t)
-	if err := s.Init(); err != nil {
-		t.Fatalf("Init: %v", err)
-	}
-	return s
-}
-
-// TestResolve_RejectsNewlineInEnvValue verifies that a secret value containing a
-// newline is rejected for env targets (a .env file cannot represent it safely),
-// but accepted for docker-secret targets (written to a standalone file).
-func TestResolve_RejectsNewlineInEnvValue(t *testing.T) {
-	s := initedStore(t)
-	if err := s.Set("app/multiline", "line1\nINJECTED=true"); err != nil {
-		t.Fatalf("Set: %v", err)
-	}
-
-	// env target → rejected.
-	_, _, err := s.Resolve([]config.SecretRef{
-		{Key: "app/multiline", Type: "env", Target: "PASSWORD"},
-	})
-	if err == nil {
-		t.Fatal("expected error for newline in env secret value, got nil")
-	}
-	if !strings.Contains(err.Error(), "newline") {
-		t.Errorf("error = %q, want it to mention 'newline'", err.Error())
-	}
-
-	// docker-secret target → accepted (file-based, arbitrary bytes are fine).
-	_, dockerSecrets, err := s.Resolve([]config.SecretRef{
-		{Key: "app/multiline", Type: "docker-secret", Target: "ssl_key"},
-	})
-	if err != nil {
-		t.Fatalf("docker-secret with newline should be allowed: %v", err)
-	}
-	if dockerSecrets["ssl_key"] != "line1\nINJECTED=true" {
-		t.Errorf("docker secret value not preserved: %q", dockerSecrets["ssl_key"])
-	}
-}
-
-// TestInit_GeneratesKey verifies that Init creates the key file with 0600 perms.
-func TestInit_GeneratesKey(t *testing.T) {
-	s := newTestStore(t)
-	if err := s.Init(); err != nil {
-		t.Fatalf("Init: %v", err)
-	}
-
-	info, err := os.Stat(s.keyPath)
-	if err != nil {
-		t.Fatalf("key file not created: %v", err)
-	}
-	if info.Mode().Perm() != 0600 {
-		t.Errorf("key perms = %o, want 0600", info.Mode().Perm())
-	}
-
-	data, err := os.ReadFile(s.keyPath)
+	value, err := s.Get(t.Context(), key)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(strings.TrimSpace(string(data)), "AGE-SECRET-KEY-1") {
-		t.Errorf("key file content doesn't look like an age key: %q", string(data))
-	}
+	return value
 }
 
-// TestInit_Idempotent verifies that a second Init call doesn't overwrite the key.
-func TestInit_Idempotent(t *testing.T) {
-	s := newTestStore(t)
-	if err := s.Init(); err != nil {
-		t.Fatal(err)
-	}
-	first, _ := os.ReadFile(s.keyPath)
-
-	if err := s.Init(); err != nil {
-		t.Fatal(err)
-	}
-	second, _ := os.ReadFile(s.keyPath)
-
-	if string(first) != string(second) {
-		t.Error("Init overwrote existing key")
-	}
-}
-
-// TestInit_FixesPermissions verifies that Init corrects insecure key file permissions.
-func TestInit_FixesPermissions(t *testing.T) {
-	s := newTestStore(t)
-	if err := s.Init(); err != nil {
-		t.Fatal(err)
-	}
-
-	// Make permissions too permissive.
-	if err := os.Chmod(s.keyPath, 0644); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := s.Init(); err != nil {
-		t.Fatalf("Init with bad perms: %v", err)
-	}
-
-	info, err := os.Stat(s.keyPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if info.Mode().Perm() != 0600 {
-		t.Errorf("perms after fix = %o, want 0600", info.Mode().Perm())
-	}
-}
-
-// TestSetGet verifies a basic set/get round trip.
-func TestSetGet(t *testing.T) {
-	s := initedStore(t)
-
-	if err := s.Set("myapp/password", "s3cret"); err != nil {
-		t.Fatalf("Set: %v", err)
-	}
-
-	got, err := s.Get("myapp/password")
-	if err != nil {
-		t.Fatalf("Get: %v", err)
-	}
-	if got != "s3cret" {
-		t.Errorf("Get = %q, want %q", got, "s3cret")
-	}
-}
-
-// TestSet_Overwrite verifies that setting an existing key replaces the value.
-func TestSet_Overwrite(t *testing.T) {
-	s := initedStore(t)
-
-	s.Set("k", "old")
-	s.Set("k", "new")
-
-	got, err := s.Get("k")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got != "new" {
-		t.Errorf("Get after overwrite = %q, want %q", got, "new")
-	}
-}
-
-// TestGet_NotFound verifies the error message for a missing key.
-func TestGet_NotFound(t *testing.T) {
-	s := initedStore(t)
-
-	_, err := s.Get("no/such/key")
-	if err == nil {
-		t.Fatal("expected error, got nil")
-	}
-	if !strings.Contains(err.Error(), "not found in store") {
-		t.Errorf("unexpected error: %v", err)
-	}
-}
-
-// TestList_Empty verifies that List returns an empty slice (not nil) when no secrets exist.
-func TestList_Empty(t *testing.T) {
-	s := initedStore(t)
-
-	keys, err := s.List()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(keys) != 0 {
-		t.Errorf("List on empty store = %v, want []", keys)
-	}
-}
-
-// TestList_Sorted verifies that List returns keys in alphabetical order.
-func TestList_Sorted(t *testing.T) {
-	s := initedStore(t)
-
-	s.Set("z/key", "1")
-	s.Set("a/key", "2")
-	s.Set("m/key", "3")
-
-	keys, err := s.List()
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := []string{"a/key", "m/key", "z/key"}
-	if len(keys) != len(want) {
-		t.Fatalf("List = %v, want %v", keys, want)
-	}
-	for i, k := range keys {
-		if k != want[i] {
-			t.Errorf("List[%d] = %q, want %q", i, k, want[i])
+func TestStore_KeepsValuesExactly(t *testing.T) {
+	s, _ := newStore(t)
+	for name, value := range map[string]string{
+		"quotes": `it's a "test"`, "lines": "a\nb\n", "unicode": "日本語", "backslash": `C:\x`, "empty": "", "nul": "a\x00b",
+	} {
+		for _, v := range []string{"old", value} {
+			if err := s.Set(t.Context(), "web/"+name, v); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := s.mustGet(t, "web/"+name); got != value {
+			t.Errorf("%s = %q, want %q", name, got, value)
 		}
 	}
 }
 
-// TestDelete removes a key and verifies it's gone.
-func TestDelete(t *testing.T) {
-	s := initedStore(t)
-
-	s.Set("myapp/pass", "val")
-	if err := s.Delete("myapp/pass"); err != nil {
-		t.Fatalf("Delete: %v", err)
-	}
-
-	_, err := s.Get("myapp/pass")
-	if err == nil {
-		t.Error("Get after Delete should return error")
-	}
-}
-
-// TestDelete_NotFound verifies the error message for deleting a missing key.
-func TestDelete_NotFound(t *testing.T) {
-	s := initedStore(t)
-
-	err := s.Delete("no/such/key")
-	if err == nil {
-		t.Fatal("expected error, got nil")
-	}
-	if !strings.Contains(err.Error(), "not found in store") {
-		t.Errorf("unexpected error: %v", err)
-	}
-}
-
-// TestImport reads a temp file and stores its contents.
-func TestImport(t *testing.T) {
-	s := initedStore(t)
-
-	content := "-----BEGIN CERTIFICATE-----\nMIIF...\n-----END CERTIFICATE-----\n"
-	f, err := os.CreateTemp(t.TempDir(), "cert*.pem")
-	if err != nil {
+// The host key moves to a new machine with the backup, a TPM does not. Without
+// an embedded name, an app may load the secret under a name of its own.
+func TestStore_EncryptsWithTheHostKeyOnly(t *testing.T) {
+	s, log := newStore(t)
+	if err := s.Set(t.Context(), "web/token", "s3cret"); err != nil {
 		t.Fatal(err)
 	}
-	f.WriteString(content)
-	f.Close()
-
-	if err := s.Import("myapp/cert", f.Name()); err != nil {
-		t.Fatalf("Import: %v", err)
+	calls, err := os.ReadFile(log)
+	if err != nil || string(calls) != "encrypt --with-key=host --name= - -\n" {
+		t.Fatalf("calls: %v %s", err, calls)
 	}
-
-	got, err := s.Get("myapp/cert")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got != content {
-		t.Errorf("Get after Import = %q, want %q", got, content)
-	}
-}
-
-// TestImport_FileNotFound returns an error when the file doesn't exist.
-func TestImport_FileNotFound(t *testing.T) {
-	s := initedStore(t)
-
-	err := s.Import("k", filepath.Join(t.TempDir(), "nonexistent.pem"))
-	if err == nil {
-		t.Error("expected error for missing import file")
-	}
-}
-
-// TestSpecialCharacters verifies that values with quotes, newlines, and binary-ish
-// content survive the encrypt/decrypt round trip.
-func TestSpecialCharacters(t *testing.T) {
-	s := initedStore(t)
-
-	cases := map[string]string{
-		"quotes":    `it's a "test"`,
-		"newlines":  "line1\nline2\nline3",
-		"unicode":   "日本語テスト",
-		"backslash": `C:\Users\test\path`,
-		"json":      `{"key":"value","nested":{"a":1}}`,
-	}
-
-	for k, v := range cases {
-		if err := s.Set("test/"+k, v); err != nil {
-			t.Fatalf("Set %q: %v", k, err)
-		}
-	}
-
-	for k, want := range cases {
-		got, err := s.Get("test/" + k)
-		if err != nil {
-			t.Fatalf("Get %q: %v", k, err)
-		}
-		if got != want {
-			t.Errorf("Get %q = %q, want %q", k, got, want)
+	path, _ := s.Path("web/token")
+	for file, want := range map[string]os.FileMode{path: 0600, filepath.Dir(path): 0700, s.dir: 0700} {
+		info, err := os.Stat(file)
+		if err != nil || info.Mode().Perm() != want {
+			t.Errorf("%s: %v %v, want %v", file, err, info.Mode(), want)
 		}
 	}
 }
 
-// TestNoSecretsFileOnRead verifies that reading from a non-existent secrets file
-// returns an empty map (not an error).
-func TestNoSecretsFileOnRead(t *testing.T) {
-	s := initedStore(t)
-
-	keys, err := s.List()
-	if err != nil {
-		t.Fatalf("List on missing secrets file: %v", err)
+// Root opens the path, and the worker may supply the key.
+func TestStore_KeyNeverLeavesTheStore(t *testing.T) {
+	s, log := newStore(t)
+	for _, key := range []string{"", "web", "web/", "/web", "web/../db/token", "../web/token", "web/a/b", "web/.next-1", "web/..", "herald/token", "Web/token", "web/a b", "web/a\n"} {
+		if _, err := s.Path(key); err == nil {
+			t.Errorf("accepted path %q", key)
+		}
+		if s.Set(t.Context(), key, "x") == nil || s.Delete(key) == nil {
+			t.Errorf("accepted %q", key)
+		}
+		if _, err := s.Get(t.Context(), key); err == nil {
+			t.Errorf("read %q", key)
+		}
 	}
-	if len(keys) != 0 {
-		t.Errorf("expected empty list, got %v", keys)
+	if _, err := os.Stat(log); err == nil {
+		t.Error("an invalid key reached systemd-creds")
 	}
 }
 
-// TestWrongKeyReturnsError verifies the error message when secrets.age can't be decrypted.
-func TestWrongKeyReturnsError(t *testing.T) {
-	s := initedStore(t)
-	s.Set("k", "v")
-
-	// Swap in a different key.
-	s2 := NewStore(t.TempDir())
-	if err := s2.Init(); err != nil {
+func TestStore_ListAndDelete(t *testing.T) {
+	s, _ := newStore(t)
+	if keys, err := s.List(); err != nil || len(keys) != 0 {
+		t.Fatalf("empty store: %v %v", keys, err)
+	}
+	for _, key := range []string{"web/b", "db/x", "web/a"} {
+		if err := s.Set(t.Context(), key, "x"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// What a crash between write and rename leaves behind.
+	if err := os.WriteFile(filepath.Join(s.dir, "web/.next-9"), nil, 0600); err != nil {
 		t.Fatal(err)
 	}
-	// Point s2 at s's secrets file.
-	s2.secretsPath = s.secretsPath
-
-	_, err := s2.Get("k")
-	if err == nil {
-		t.Fatal("expected decryption error, got nil")
+	if err := s.Delete("web/b"); err != nil {
+		t.Fatal(err)
 	}
-	if !strings.Contains(err.Error(), "cannot decrypt secrets store") {
-		t.Errorf("unexpected error: %v", err)
+	if keys, err := s.List(); err != nil || strings.Join(keys, " ") != "db/x web/a" {
+		t.Fatalf("keys: %v %v", keys, err)
 	}
-	if !strings.Contains(err.Error(), "Is the age key correct?") {
-		t.Errorf("error missing hint: %v", err)
+	if err := s.Delete("web/b"); err == nil || !strings.Contains(err.Error(), "does not exist") {
+		t.Fatalf("second delete: %v", err)
 	}
 }
 
-// TestResolve verifies that Resolve splits refs into envVars and dockerSecrets.
-func TestResolve(t *testing.T) {
-	s := initedStore(t)
-	s.Set("myapp/db_pass", "db-secret")
-	s.Set("myapp/api_key", "key-val")
-
-	refs := []config.SecretRef{
-		{Key: "myapp/db_pass", Type: "env", Target: "DB_PASSWORD"},
-		{Key: "myapp/api_key", Type: "docker-secret", Target: "api_key_secret"},
+// A failed write must leave the old value and no rest.
+func TestSet_FailureKeepsTheOldValue(t *testing.T) {
+	s, _ := newStore(t)
+	if err := s.Set(t.Context(), "web/token", "old"); err != nil {
+		t.Fatal(err)
 	}
-
-	envVars, dockerSecrets, err := s.Resolve(refs)
-	if err != nil {
-		t.Fatalf("Resolve: %v", err)
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "systemd-creds"), []byte("#!/bin/sh\necho no host key >&2\nexit 1\n"), 0755); err != nil {
+		t.Fatal(err)
 	}
-
-	if envVars["DB_PASSWORD"] != "db-secret" {
-		t.Errorf("envVars[DB_PASSWORD] = %q, want %q", envVars["DB_PASSWORD"], "db-secret")
+	path := os.Getenv("PATH")
+	t.Setenv("PATH", bin+":"+path)
+	if err := s.Set(t.Context(), "web/token", "new"); err == nil || !strings.Contains(err.Error(), "no host key") {
+		t.Fatalf("err = %v, want the cause", err)
 	}
-	if dockerSecrets["api_key_secret"] != "key-val" {
-		t.Errorf("dockerSecrets[api_key_secret] = %q, want %q", dockerSecrets["api_key_secret"], "key-val")
+	t.Setenv("PATH", path)
+	if got := s.mustGet(t, "web/token"); got != "old" {
+		t.Fatalf("value = %q", got)
 	}
 }
 
-// TestResolve_MissingSecret verifies the error message when a ref key is absent.
-func TestResolve_MissingSecret(t *testing.T) {
-	s := initedStore(t)
-
-	refs := []config.SecretRef{
-		{Key: "missing/key", Type: "env", Target: "SOME_VAR"},
-	}
-
-	_, _, err := s.Resolve(refs)
-	if err == nil {
-		t.Fatal("expected error, got nil")
-	}
-	if !strings.Contains(err.Error(), "not found in store") {
-		t.Errorf("unexpected error: %v", err)
-	}
-}
-
-// TestConcurrentWrites verifies that concurrent Set calls don't corrupt the store.
-func TestConcurrentWrites(t *testing.T) {
-	s := initedStore(t)
-
+func TestSetIfAbsent_OneWriterWins(t *testing.T) {
+	s, _ := newStore(t)
 	var wg sync.WaitGroup
-	for i := range 20 {
-		wg.Add(1)
-		go func(n int) {
-			defer wg.Done()
-			key := "concurrent/key"
-			_ = s.Set(key, strings.Repeat("x", n+1))
-		}(i)
+	var mu sync.Mutex // guards winners
+	var winners []string
+	for _, value := range []string{"a", "b", "c", "d", "e", "f"} {
+		wg.Go(func() {
+			written, err := s.SetIfAbsent(t.Context(), "web/token", value)
+			if err != nil {
+				t.Error(err)
+			}
+			if written {
+				mu.Lock()
+				defer mu.Unlock()
+				winners = append(winners, value)
+			}
+		})
 	}
 	wg.Wait()
-
-	// Store must still be readable.
-	if _, err := s.List(); err != nil {
-		t.Fatalf("List after concurrent writes: %v", err)
+	if len(winners) != 1 || s.mustGet(t, "web/token") != winners[0] {
+		t.Fatalf("winners %v, stored %q", winners, s.mustGet(t, "web/token"))
 	}
 }
 
-// TestSecretsFilePermissions verifies that secrets.age is written with 0600.
-func TestSecretsFilePermissions(t *testing.T) {
-	s := initedStore(t)
-	s.Set("k", "v")
-
-	info, err := os.Stat(s.secretsPath)
-	if err != nil {
-		t.Fatal(err)
+func TestValues_GeneratesOnceAndNamesWhatIsMissing(t *testing.T) {
+	s, _ := newStore(t)
+	refs := []config.SecretRef{{Key: "web/session", Target: "APP_SESSION", Generate: "hex", Length: 16}}
+	first, err := s.Values(t.Context(), refs)
+	if err != nil || len(first["APP_SESSION"]) != 32 {
+		t.Fatalf("generated: %v %v", first, err)
 	}
-	if info.Mode().Perm() != 0600 {
-		t.Errorf("secrets.age perms = %o, want 0600", info.Mode().Perm())
+	second, err := s.Values(t.Context(), refs)
+	if err != nil || second["APP_SESSION"] != first["APP_SESSION"] {
+		t.Fatalf("changed a generated value: %v %v", second, err)
+	}
+	refs = append(refs, config.SecretRef{Key: "web/token", Target: "APP_TOKEN"})
+	if _, err := s.Values(t.Context(), refs); err == nil || !strings.Contains(err.Error(), "herald secret set web/token") {
+		t.Fatalf("err = %v, want the command that fixes it", err)
+	}
+}
+
+func TestGenerate(t *testing.T) {
+	for _, c := range []struct {
+		encoding  string
+		n, length int
+	}{{"hex", 16, 32}, {"hex", 0, 64}, {"base64", 48, 64}, {"alphanumeric", 40, 40}, {"alphanumeric", 1, 16}} {
+		a, err := Generate(c.encoding, c.n)
+		b, _ := Generate(c.encoding, c.n)
+		if err != nil || len(a) != c.length || a == b {
+			t.Errorf("%s %d: %q %q %v, want %d characters", c.encoding, c.n, a, b, err, c.length)
+		}
+	}
+	if _, err := Generate("rot13", 32); err == nil {
+		t.Error("accepted an unknown encoding")
 	}
 }

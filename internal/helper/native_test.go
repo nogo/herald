@@ -15,21 +15,14 @@ import (
 	"github.com/nogo/herald/internal/config"
 )
 
-// fakeNativeBin puts systemctl and systemd-creds on PATH. systemd-creds
-// encrypt writes "CRED:" and its stdin to the output file.
+// fakeNativeBin puts a systemctl on PATH and returns the log of its calls.
 func fakeNativeBin(t *testing.T) string {
 	t.Helper()
 	bin := t.TempDir()
 	log := filepath.Join(bin, "calls.log")
-	scripts := map[string]string{
-		"systemctl": "#!/bin/sh\necho \"systemctl $*\" >> " + log + "\n" + running,
-		"systemd-creds": "#!/bin/sh\necho \"systemd-creds $*\" >> " + log + "\n" +
-			"for a; do out=$a; done\n{ printf 'CRED:'; cat; } > \"$out\"\n",
-	}
-	for name, script := range scripts {
-		if err := os.WriteFile(filepath.Join(bin, name), []byte(script), 0755); err != nil {
-			t.Fatal(err)
-		}
+	script := "#!/bin/sh\necho \"systemctl $*\" >> " + log + "\n" + running
+	if err := os.WriteFile(filepath.Join(bin, "systemctl"), []byte(script), 0755); err != nil {
+		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	return log
@@ -40,7 +33,6 @@ func nativeRuntime(t *testing.T) *Runtime {
 	rt := newRuntime(t, newStore(t))
 	dir := t.TempDir()
 	rt.NativeDir = filepath.Join(dir, "native")
-	rt.CredDir = filepath.Join(dir, "creds")
 	rt.UnitDir = filepath.Join(dir, "units")
 	rt.HeraldBin = "/usr/local/bin/herald"
 	return rt
@@ -62,11 +54,18 @@ func upload(t *testing.T, rt *Runtime, content string) string {
 func TestApplyNative(t *testing.T) {
 	log := fakeNativeBin(t)
 	rt := nativeRuntime(t)
-	if err := rt.Store.Set("anvil/session", "s3cret"); err != nil {
+	if err := rt.Store.Set(t.Context(), "anvil/session", "s3cret"); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(rt.ResolvConf, []byte("nameserver 192.168.42.1\n"), 0644); err != nil {
 		t.Fatal(err)
+	}
+	file := func(key string) string {
+		path, err := rt.Store.Path(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return path
 	}
 	sum := upload(t, rt, "ELF binary")
 	err := rt.applyNative(context.Background(), NativeApply{
@@ -85,8 +84,8 @@ func TestApplyNative(t *testing.T) {
 		`ExecStart="/usr/local/bin/herald" "exec-creds" "--env" "ANVIL_SESSION_SECRET" "--" "` + bin + `"`,
 		"DynamicUser=yes",
 		"StateDirectory=herald-anvil",
-		"LoadCredentialEncrypted=ANVIL_SESSION_SECRET:" + filepath.Join(rt.CredDir, "anvil", "ANVIL_SESSION_SECRET.cred"),
-		"LoadCredentialEncrypted=ANVIL_TOKEN:" + filepath.Join(rt.CredDir, "anvil", "ANVIL_TOKEN.cred"),
+		"LoadCredentialEncrypted=ANVIL_SESSION_SECRET:" + file("anvil/session") + "\n",
+		"LoadCredentialEncrypted=ANVIL_TOKEN:" + file("anvil/token") + "\n",
 		"IPAddressDeny=10.0.0.0/8\n",
 		"IPAddressDeny=100.64.0.0/10\n",
 		"IPAddressDeny=169.254.0.0/16\n",
@@ -105,18 +104,14 @@ func TestApplyNative(t *testing.T) {
 	if strings.Contains(unit, "s3cret") {
 		t.Error("a secret value is in the unit file")
 	}
-	cred := readLog(t, filepath.Join(rt.CredDir, "anvil", "ANVIL_SESSION_SECRET.cred"))
-	if cred != "CRED:s3cret" {
-		t.Errorf("credential = %q", cred)
+	if v, err := rt.Store.Get(t.Context(), "anvil/token"); err != nil || len(v) != 64 {
+		t.Errorf("generated secret not stored: %q, %v", v, err)
 	}
 	calls := readLog(t, log)
-	for _, want := range []string{"systemd-creds encrypt --name=ANVIL_SESSION_SECRET -", "systemctl daemon-reload", "systemctl enable herald-anvil.service", "systemctl restart herald-anvil.service"} {
+	for _, want := range []string{"systemctl daemon-reload", "systemctl enable herald-anvil.service", "systemctl restart herald-anvil.service"} {
 		if !strings.Contains(calls, want) {
 			t.Errorf("missing call %q in:\n%s", want, calls)
 		}
-	}
-	if strings.Contains(calls, "s3cret") {
-		t.Error("a secret value reached a command line")
 	}
 }
 
@@ -134,6 +129,7 @@ func TestApplyNative_Refusals(t *testing.T) {
 	for name, in := range map[string]NativeApply{
 		"another stack's key": {Stack: "anvil", Binary: sum, Secrets: []config.SecretRef{{Key: "budget/x", Type: "env", Target: "X"}}},
 		"reserved key":        {Stack: "anvil", Binary: sum, Secrets: []config.SecretRef{{Key: "herald/github_token", Type: "env", Target: "X"}}},
+		"key path":            {Stack: "anvil", Binary: sum, Secrets: []config.SecretRef{{Key: "anvil/../budget/x", Type: "env", Target: "X"}}},
 		"credential path":     {Stack: "anvil", Binary: sum, Secrets: []config.SecretRef{{Key: "anvil/x", Type: "credential", Target: "../age.key"}}},
 		"binary path":         {Stack: "anvil", Binary: "../../../bin/sh"},
 	} {

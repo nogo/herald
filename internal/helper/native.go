@@ -10,7 +10,6 @@ import (
 	"maps"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -161,7 +160,7 @@ func (rt *Runtime) applyNative(ctx context.Context, in NativeApply) error {
 	if info, err := os.Stat(bin); err != nil || !info.Mode().IsRegular() {
 		return fmt.Errorf("binary %s was not uploaded for stack %s", in.Binary, in.Stack)
 	}
-	creds, err := rt.sealCredentials(ctx, in.Stack, in.Secrets)
+	creds, err := rt.credentials(ctx, in.Secrets)
 	if err != nil {
 		return err
 	}
@@ -183,50 +182,21 @@ func (rt *Runtime) applyNative(ctx context.Context, in NativeApply) error {
 	return nil
 }
 
-// sealCredentials encrypts each secret with systemd-creds for this machine
-// into CredDir/<stack>/<target>.cred, which only root reads; systemd
+// credentials maps each target to the encrypted file of its secret. systemd
 // decrypts it into the service's private credentials directory at start.
-// Credentials the stack no longer names are removed. It returns target →
-// file.
-func (rt *Runtime) sealCredentials(ctx context.Context, stack string, refs []config.SecretRef) (map[string]string, error) {
-	dir := filepath.Join(rt.CredDir, stack)
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return nil, fmt.Errorf("creating %s: %w", dir, err)
+func (rt *Runtime) credentials(ctx context.Context, refs []config.SecretRef) (map[string]string, error) {
+	if err := rt.Store.Ensure(ctx, refs); err != nil {
+		return nil, err
 	}
-	typed := make([]config.SecretRef, len(refs))
-	for i, r := range refs {
-		r.Type = "docker-secret" // one map keyed by target
-		typed[i] = r
-	}
-	_, values, err := rt.Store.Resolve(typed)
-	if err != nil {
-		return nil, fmt.Errorf("resolving secrets: %w", err)
-	}
-	out := map[string]string{}
-	for _, target := range slices.Sorted(maps.Keys(values)) {
-		path := filepath.Join(dir, target+".cred")
-		tmp := path + ".tmp"
-		os.Remove(tmp)
-		cmd := exec.CommandContext(ctx, "systemd-creds", "encrypt", "--name="+target, "-", tmp)
-		cmd.Stdin = strings.NewReader(values[target])
-		if b, err := cmd.CombinedOutput(); err != nil {
-			return nil, fmt.Errorf("sealing credential %s: %w: %s", target, err, strings.TrimSpace(string(b)))
+	files := map[string]string{}
+	for _, ref := range refs {
+		path, err := rt.Store.Path(ref.Key)
+		if err != nil {
+			return nil, err
 		}
-		if err := os.Chmod(tmp, 0600); err != nil {
-			return nil, fmt.Errorf("sealing credential %s: %w", target, err)
-		}
-		if err := os.Rename(tmp, path); err != nil {
-			return nil, fmt.Errorf("sealing credential %s: %w", target, err)
-		}
-		out[target] = path
+		files[ref.Target] = path
 	}
-	entries, _ := os.ReadDir(dir)
-	for _, e := range entries {
-		if t, ok := strings.CutSuffix(e.Name(), ".cred"); ok && out[t] == "" {
-			os.Remove(filepath.Join(dir, e.Name()))
-		}
-	}
-	return out, nil
+	return files, nil
 }
 
 // pruneBinaries keeps the current binary and the one before it, for a
@@ -379,12 +349,15 @@ func nativeUnitHeader(stack string) string {
 	return "# Written by the herald helper for native stack " + stack + ". Edits are overwritten on the next deploy."
 }
 
-// checkSecretKeys keeps a stack to its own secrets: every key is
-// <stack>/<name>.
+// checkSecretKeys keeps a stack to its own secrets: every key is <stack>/<name>,
+// and no name can climb out of the stack's directory.
 func checkSecretKeys(stack string, refs []config.SecretRef) error {
 	for _, ref := range refs {
 		if !strings.HasPrefix(ref.Key, stack+"/") {
 			return refuse("secret %q is not stack %q's: a stack's secret keys start with %s/", ref.Key, stack, stack)
+		}
+		if !config.ValidSecretKey(ref.Key) {
+			return refuse("secret key %q: write %s/NAME, with letters, digits, '_', '-' or '.' in NAME", ref.Key, stack)
 		}
 	}
 	return nil

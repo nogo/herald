@@ -33,7 +33,6 @@ type Runtime struct {
 	QuadletDir string         // /etc/containers/systemd/herald: one directory of units per stack
 	PinFile    string         // /var/lib/herald/pinned: stacks only root may deploy
 	NativeDir  string         // /usr/local/lib/herald/native: native binaries, readable by their DynamicUser
-	CredDir    string         // /var/lib/herald/creds: sealed credentials of native stacks, root only
 	UnitDir    string         // /etc/systemd/system: where native stacks' services go
 	HeraldBin  string         // the herald binary, run by a native service as exec-creds
 	EgressFile string         // /var/lib/herald/egress.json: the network bridges of each Quadlet stack
@@ -471,14 +470,9 @@ func (rt *Runtime) deliverSecrets(ctx context.Context, stack string, refs []conf
 	if len(refs) == 0 {
 		return nil
 	}
-	typed := make([]config.SecretRef, len(refs))
-	for i, r := range refs {
-		r.Type = "docker-secret" // one map keyed by target is all Podman needs
-		typed[i] = r
-	}
-	_, values, err := rt.Store.Resolve(typed)
+	values, err := rt.Store.Values(ctx, refs)
 	if err != nil {
-		return fmt.Errorf("resolving secrets: %w", err)
+		return err
 	}
 	for _, target := range slices.Sorted(maps.Keys(values)) {
 		name := stack + "." + target

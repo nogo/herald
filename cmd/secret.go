@@ -77,8 +77,8 @@ func (cli *application) runSecretSet(cmd *cobra.Command, args []string) error {
 	length, _ := cmd.Flags().GetInt("length")
 	force, _ := cmd.Flags().GetBool("force")
 
-	store := openStore()
-	if err := store.Init(); err != nil {
+	store, err := openStore()
+	if err != nil {
 		return err
 	}
 
@@ -86,16 +86,16 @@ func (cli *application) runSecretSet(cmd *cobra.Command, args []string) error {
 		if length < 16 || length > 512 {
 			return fmt.Errorf("--length must be between 16 and 512, got %d", length)
 		}
-		value, err := secrets.GenerateSecret(generate, length)
+		value, err := secrets.Generate(generate, length)
 		if err != nil {
 			return err
 		}
 		if force {
-			if err := store.Set(key, value); err != nil {
+			if err := store.Set(cmd.Context(), key, value); err != nil {
 				return err
 			}
 		} else {
-			written, err := store.SetIfAbsent(key, value)
+			written, err := store.SetIfAbsent(cmd.Context(), key, value)
 			if err != nil {
 				return err
 			}
@@ -131,7 +131,7 @@ func (cli *application) runSecretSet(cmd *cobra.Command, args []string) error {
 			return fmt.Errorf("no value provided")
 		}
 	}
-	if err := store.Set(key, value); err != nil {
+	if err := store.Set(cmd.Context(), key, value); err != nil {
 		return err
 	}
 	fmt.Fprintf(cmd.OutOrStdout(), "secret '%s' set\n", key)
@@ -139,8 +139,11 @@ func (cli *application) runSecretSet(cmd *cobra.Command, args []string) error {
 }
 
 func (cli *application) runSecretGet(cmd *cobra.Command, args []string) error {
-	store := openStore()
-	val, err := store.Get(args[0])
+	store, err := openStore()
+	if err != nil {
+		return err
+	}
+	val, err := store.Get(cmd.Context(), args[0])
 	if err != nil {
 		return err
 	}
@@ -149,7 +152,10 @@ func (cli *application) runSecretGet(cmd *cobra.Command, args []string) error {
 }
 
 func (cli *application) runSecretList(cmd *cobra.Command, args []string) error {
-	store := openStore()
+	store, err := openStore()
+	if err != nil {
+		return err
+	}
 	keys, err := store.List()
 	if err != nil {
 		return err
@@ -166,26 +172,28 @@ func (cli *application) runSecretList(cmd *cobra.Command, args []string) error {
 
 func (cli *application) runSecretImport(cmd *cobra.Command, args []string) error {
 	key, filePath := args[0], args[1]
-	store := openStore()
-	if err := store.Init(); err != nil {
+	store, err := openStore()
+	if err != nil {
 		return err
 	}
 
-	info, err := os.Stat(filePath)
+	data, err := os.ReadFile(filePath)
 	if err != nil {
 		return fmt.Errorf("cannot read file: %w", err)
 	}
-
-	if err := store.Import(key, filePath); err != nil {
+	if err := store.Set(cmd.Context(), key, string(data)); err != nil {
 		return err
 	}
-	fmt.Fprintf(cmd.OutOrStdout(), "secret '%s' imported from %s (%d bytes)\n", key, filePath, info.Size())
+	fmt.Fprintf(cmd.OutOrStdout(), "secret '%s' imported from %s (%d bytes)\n", key, filePath, len(data))
 	return nil
 }
 
 func (cli *application) runSecretDelete(cmd *cobra.Command, args []string) error {
 	key := args[0]
-	store := openStore()
+	store, err := openStore()
+	if err != nil {
+		return err
+	}
 	if err := store.Delete(key); err != nil {
 		return err
 	}

@@ -57,7 +57,7 @@ Tools run through `go run` at a pinned version, so nothing needs installing.
 - Never a fixed `time.Sleep` as the wait. Wait on a channel or `WaitGroup`, or poll a condition until a deadline and fail with a message.
 
 ### Dependencies
-- The stdlib first. Current direct dependencies: cobra, age, x/term and go-webauthn for passkey verification. A new one needs a reason the stdlib can't meet, and `go mod tidy` must leave go.mod clean.
+- The stdlib first. Current direct dependencies: cobra, x/term and go-webauthn for passkey verification. A new one needs a reason the stdlib can't meet, and `go mod tidy` must leave go.mod clean.
 - Pure Go, no CGO: herald ships as one static binary.
 - Logging is `log/slog`. Use an explicit writer for worker progress.
 

@@ -22,11 +22,13 @@ func discard() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, ni
 
 func newStore(t *testing.T) *secrets.Store {
 	t.Helper()
-	s := secrets.NewStore(t.TempDir())
-	if err := s.Init(); err != nil {
+	bin := t.TempDir()
+	script := "#!/bin/sh\ncase $1 in\nencrypt) printf CRED:; base64 -w0;;\ndecrypt) sed s/^CRED:// \"$2\" | base64 -d;;\nesac\n"
+	if err := os.WriteFile(filepath.Join(bin, "systemd-creds"), []byte(script), 0755); err != nil {
 		t.Fatal(err)
 	}
-	return s
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return secrets.NewStore(t.TempDir())
 }
 
 // serve runs srv on a real Unix socket, so SO_PEERCRED identifies the test
@@ -56,28 +58,31 @@ func TestPolicy_WorkerOverSocket(t *testing.T) {
 		t.Skip("running as root: the caller is root")
 	}
 	store := newStore(t)
-	if err := store.Set("budget/session", "s3cret"); err != nil {
+	if err := store.Set(t.Context(), "budget/session", "s3cret"); err != nil {
 		t.Fatal(err)
 	}
 	docker := false
 	c := serve(t, &Server{Store: store, WorkerUID: os.Getuid(), WorkerHasDocker: func() bool { return docker }, Logger: discard()})
-	resolve := secrets.Call{Refs: []config.SecretRef{{Key: "budget/session", Target: "S", Type: "env"}}}
+	resolve := SecretsCall{Refs: []config.SecretRef{{Key: "budget/session", Target: "S", Type: "env"}}}
 
-	if _, err := post[secrets.Reply](t, c, secrets.OpResolve, resolve); !errors.Is(err, sockhttp.ErrRefused) {
+	if _, err := post[SecretValues](t, c, OpSecretsResolve, resolve); !errors.Is(err, sockhttp.ErrRefused) {
 		t.Errorf("resolve without Docker: %v, want refused", err)
 	}
 	docker = true
-	out, err := post[secrets.Reply](t, c, secrets.OpResolve, resolve)
+	out, err := post[SecretValues](t, c, OpSecretsResolve, resolve)
 	if err != nil || out.Env["S"] != "s3cret" {
 		t.Errorf("resolve with Docker: %v, %v", out.Env, err)
 	}
-	for _, op := range []string{secrets.OpGet, secrets.OpSet, secrets.OpSetIfAbsent, secrets.OpDelete, secrets.OpList} {
-		if _, err := post[secrets.Reply](t, c, op, secrets.Call{Key: "budget/session", Value: "attacker"}); !errors.Is(err, sockhttp.ErrRefused) {
-			t.Errorf("%s: %v, want refused", op, err)
-		}
+	resolve.Refs[0].Key = "budget/../../etc/shadow"
+	if out, err := post[SecretValues](t, c, OpSecretsResolve, resolve); err == nil {
+		t.Errorf("read outside the store: %v", out)
 	}
-	if v, _ := store.Get("budget/session"); v != "s3cret" {
-		t.Errorf("stack secret changed to %q", v)
+	if err := store.Set(t.Context(), "budget/session", "a\nADMIN=1"); err != nil {
+		t.Fatal(err)
+	}
+	resolve.Refs[0].Key = "budget/session"
+	if out, err := post[SecretValues](t, c, OpSecretsResolve, resolve); err == nil {
+		t.Errorf("a value of several lines became an environment variable: %v", out)
 	}
 }
 
@@ -87,7 +92,7 @@ func TestPolicy_UnknownCallerRefused(t *testing.T) {
 	if os.Getuid() == 0 {
 		t.Skip("running as root: the caller is root")
 	}
-	_, err := post[secrets.Reply](t, c, secrets.OpList, secrets.Call{})
+	_, err := post[SecretValues](t, c, OpSecretsResolve, SecretsCall{})
 	if !errors.Is(err, sockhttp.ErrRefused) {
 		t.Fatalf("err = %v, want refused", err)
 	}
@@ -160,7 +165,7 @@ func readLog(t *testing.T, path string) string {
 func TestApplyQuadlet_CreatesUserInstallsUnitsDeliversSecrets(t *testing.T) {
 	log := fakeBin(t)
 	store := newStore(t)
-	if err := store.Set("mail/admin", "pw"); err != nil {
+	if err := store.Set(t.Context(), "mail/admin", "pw"); err != nil {
 		t.Fatal(err)
 	}
 	rt := newRuntime(t, store)
@@ -193,7 +198,7 @@ func TestApplyQuadlet_CreatesUserInstallsUnitsDeliversSecrets(t *testing.T) {
 			t.Errorf("rootful deploy still calls %q:\n%s", gone, calls)
 		}
 	}
-	if v, err := store.Get("mail/gen"); err != nil || len(v) != 64 {
+	if v, err := store.Get(t.Context(), "mail/gen"); err != nil || len(v) != 64 {
 		t.Errorf("generated secret not stored: %q, %v", v, err)
 	}
 	dir := filepath.Join(rt.QuadletDir, "mail")

@@ -28,7 +28,7 @@ func (cli *application) addHelper(rootCmd *cobra.Command) {
 	helperCmd := &cobra.Command{
 		Use:   "helper",
 		Short: "Run and manage the root helper that holds secrets and stack users",
-		Long: `The helper is herald's root half. It holds the secret store and does what
+		Long: `The helper is herald's root half. It reads the secret store and does what
 needs root: it creates each Quadlet stack's own user, installs its units and
 hands it its secrets. The herald worker reaches it over /run/herald/helper.sock
 and cannot read or change secrets. A worker in the docker group, which is
@@ -59,20 +59,10 @@ as root.`,
 		RunE:   func(cmd *cobra.Command, args []string) error { return cli.runHelperRestoreEgress(cmd, args, opts) },
 	}
 
-	helperSealKeyCmd := &cobra.Command{
-		Use:   "seal-key",
-		Short: "Seal the helper's age key with systemd-creds",
-		Long: `Encrypt the helper's age.key with systemd-creds into age.key.cred, bound to
-this machine (TPM2 where present). The helper then reads only the sealed key.
-Back the plaintext key up offline first, then delete it yourself.`,
-		Args: cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, args []string) error { return cli.runHelperSealKey(cmd, args, opts) },
-	}
-
 	helperCmd.PersistentFlags().StringVar(&opts.helperDir, "helper-dir", helper.DefaultDir, "Directory of the helper's store and state")
 	helperCmd.PersistentFlags().StringVar(&opts.helperWorkerUser, "worker-user", "herald", "User the herald worker runs as")
 	helperServeCmd.Flags().StringVar(&opts.helperSocket, "socket", helper.DefaultSocket, "Socket to listen on without socket activation")
-	helperCmd.AddCommand(helperServeCmd, helperRestoreEgressCmd, helperSealKeyCmd,
+	helperCmd.AddCommand(helperServeCmd, helperRestoreEgressCmd,
 		pinCommand("pin", "Refuse every change to a Quadlet, native or Podman stack", true),
 		pinCommand("unpin", "Allow changes to a stack again", false))
 	helperCmd.GroupID = "secrets"
@@ -81,7 +71,7 @@ Back the plaintext key up offline first, then delete it yourself.`,
 
 func requireRoot() error {
 	if os.Geteuid() != 0 {
-		return errors.New("run this as root, with sudo herald helper <command>")
+		return errors.New("run this as root, with sudo herald")
 	}
 	return nil
 }
@@ -134,9 +124,6 @@ func (cli *application) runHelperServe(cmd *cobra.Command, args []string, opts *
 		return fmt.Errorf("worker uid %q: %w", worker.Uid, err)
 	}
 	store := secrets.NewStore(opts.helperDir)
-	if err := store.Init(); err != nil {
-		return err
-	}
 	self, err := os.Executable()
 	if err != nil {
 		return fmt.Errorf("finding the herald binary: %w", err)
@@ -151,7 +138,6 @@ func (cli *application) runHelperServe(cmd *cobra.Command, args []string, opts *
 			QuadletDir: helper.DefaultQuadletDir,
 			PinFile:    filepath.Join(opts.helperDir, "pinned"),
 			NativeDir:  "/usr/local/lib/herald/native",
-			CredDir:    filepath.Join(opts.helperDir, "creds"),
 			UnitDir:    "/etc/systemd/system",
 			HeraldBin:  self,
 			EgressFile: filepath.Join(opts.helperDir, "egress.json"),
@@ -198,26 +184,4 @@ func (cli *application) runHelperRestoreEgress(cmd *cobra.Command, args []string
 		Logger:     slog.Default(),
 	}
 	return rt.RestoreEgress(cmd.Context())
-}
-
-func (cli *application) runHelperSealKey(cmd *cobra.Command, args []string, opts *helperOptions) error {
-	if err := requireRoot(); err != nil {
-		return err
-	}
-	store := secrets.NewStore(opts.helperDir)
-	plaintext, sealed := store.KeyState()
-	if !plaintext {
-		if sealed {
-			fmt.Fprintf(cmd.OutOrStdout(), "age key is already sealed: %s\n", store.SealedKeyPath())
-			return nil
-		}
-		return fmt.Errorf("no age key at %s; start herald-helper once to create it", store.KeyPath())
-	}
-	if err := store.Seal(cmd.Context()); err != nil {
-		return err
-	}
-	w := cmd.OutOrStdout()
-	fmt.Fprintf(w, "sealed age key: %s (verified)\n", store.SealedKeyPath())
-	fmt.Fprintf(w, "Back up %s offline, then delete it: shred -u %s\n", store.KeyPath(), store.KeyPath())
-	return nil
 }
