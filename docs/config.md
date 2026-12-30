@@ -131,4 +131,4 @@ Provision these root-owned files outside Git. Only root may write them.
 - `/var/lib/herald/images/NAME.env` contains only `HERALD_IMAGE=` followed by the initial full reference.
 - `/etc/systemd/system/herald.image-NAME.service` uses `EnvironmentFile=/var/lib/herald/images/NAME.env` and runs Podman with `--pull=never` and `${HERALD_IMAGE}`. Include an install target and host-specific readiness checks.
 
-Run `systemctl daemon-reload`. Herald accepts digest changes within that repository. It fetches the image before restart. A failed start leaves the requested digest in place. Check the service journal before retrying. The `down` command stops and disables the unit.
+Run `systemctl daemon-reload`. Herald accepts digest changes within that repository. It fetches the image before restart. A failed start leaves the requested digest in place. Check the service journal before retrying. After a successful start, Herald removes older untagged images of that repository. It keeps the image before the update, every image in `/var/lib/herald/images/` and all tagged images. The `down` command stops and disables the unit.

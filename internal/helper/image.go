@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 )
@@ -89,5 +90,51 @@ func (rt *Runtime) image(ctx context.Context, in ImageApply, down bool) error {
 	if err := rt.start(ctx, unit); err != nil {
 		return errors.New(unit + " failed, inspect the service journal on the host")
 	}
+	if in.Image != current {
+		rt.pruneHostImages(ctx, repo, current)
+	}
 	return nil
+}
+
+// pruneHostImages removes older untagged images of repo. It keeps the previous
+// one and every image a stack pins, because the units start with --pull=never.
+// Tagged images belong to the operator. Best effort: a leftover image must not
+// fail a running deployment.
+func (rt *Runtime) pruneHostImages(ctx context.Context, repo, previous string) {
+	ctx, cancel := context.WithTimeout(ctx, cmdTimeout)
+	defer cancel()
+	keep := []string{previous}
+	pins, _ := filepath.Glob(filepath.Join(filepath.Dir(rt.PinFile), "images", "*.env"))
+	for _, pin := range pins {
+		data, err := os.ReadFile(pin)
+		if err != nil {
+			return
+		}
+		image, _ := strings.CutPrefix(strings.TrimSpace(string(data)), "HERALD_IMAGE=")
+		if strings.HasPrefix(image, repo+"@") {
+			keep = append(keep, image)
+		}
+	}
+	// Compare IDs. Podman may list another digest than the one it pulled,
+	// because an index and its platform image have one each.
+	for i, image := range keep {
+		id, err := exec.CommandContext(ctx, "podman", "image", "inspect", "--format", "{{.Id}}", image).Output()
+		if err != nil {
+			return
+		}
+		keep[i] = strings.TrimSpace(string(id))
+	}
+	out, err := exec.CommandContext(ctx, "podman", "image", "ls", "--no-trunc", "--filter", "reference="+repo, "--format", "{{.ID}} {{.Repository}} {{.Tag}}").Output()
+	if err != nil {
+		return
+	}
+	for line := range strings.Lines(string(out)) {
+		f := strings.Fields(line)
+		if len(f) != 3 || f[1] != repo || f[2] != "<none>" {
+			continue
+		}
+		if id := strings.TrimPrefix(f[0], "sha256:"); !slices.Contains(keep, id) {
+			_ = run(ctx, "podman", "image", "rm", id)
+		}
+	}
 }

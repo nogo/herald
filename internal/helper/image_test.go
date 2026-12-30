@@ -63,3 +63,48 @@ func TestPodmanHostPolicy(t *testing.T) {
 		t.Fatal("unexpected unit change")
 	}
 }
+
+func TestPodman_PrunesOldImages(t *testing.T) {
+	log := fakeNativeBin(t)
+	rt := nativeRuntime(t)
+	c := &Client{http: serve(t, &Server{WorkerUID: os.Getuid(), Runtime: rt, Logger: discard()})}
+	repo := "registry.example.com/org/app"
+	image := func(digit string) string { return repo + "@sha256:" + strings.Repeat(digit, 64) }
+	pins := filepath.Join(filepath.Dir(rt.PinFile), "images")
+	for file, content := range map[string]string{
+		filepath.Join(pins, "mail.env"):                        "HERALD_IMAGE=" + image("b") + "\n",
+		filepath.Join(pins, "spare.env"):                       "HERALD_IMAGE=" + image("d") + "\n",
+		filepath.Join(rt.UnitDir, "herald.image-mail.service"): "host unit",
+	} {
+		if err := writeFileAtomic(file, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// As in real Podman, the listed ID has a prefix that inspect omits.
+	podman := `#!/bin/sh
+echo "podman $*" >> ` + log + `
+case "$*" in
+*"image inspect"*) for image; do :; done; digest=${image##*:}; echo "id-${digest%"${digest#?}"}";;
+*"image ls"*)
+	for id in a b c d; do echo "sha256:id-$id ` + repo + ` <none>"; done
+	echo "sha256:id-e ` + repo + ` v1"
+	echo "sha256:id-f ` + repo + `-other <none>";;
+esac
+`
+	if err := os.WriteFile(filepath.Join(filepath.Dir(log), "podman"), []byte(podman), 0755); err != nil {
+		t.Fatal(err)
+	}
+	// Repeating the pinned digest says nothing about what came before it.
+	if err := c.ApplyImage(t.Context(), ImageApply{"mail", image("b")}); err != nil {
+		t.Fatal(err)
+	}
+	if calls := readLog(t, log); strings.Contains(calls, "image rm") {
+		t.Fatalf("a repeated deploy removed images:\n%s", calls)
+	}
+	if err := c.ApplyImage(t.Context(), ImageApply{"mail", image("c")}); err != nil {
+		t.Fatal(err)
+	}
+	if calls := readLog(t, log); strings.Count(calls, "image rm") != 1 || !strings.Contains(calls, "podman image rm id-a\n") {
+		t.Fatalf("want only the oldest untagged image removed:\n%s", calls)
+	}
+}
