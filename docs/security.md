@@ -12,7 +12,13 @@ Herald separates who proposes a change, who approves it and who applies it. Each
 | `herald` with Docker | **everything, like root** | |
 | root helper | hold secrets, create users, units and firewall rules | accept a unit that breaks its rules |
 
-## What protects a decision
+## Local approval
+
+The installation selects one mode. Local mode trusts the host login and access to a root terminal. It adds no independent second factor. Keep the operator account and credentials away from the proposing agent. An unattended root session can approve. Web hosts refuse terminal approvals.
+
+For host-managed Podman, trust the image publisher and the host unit. A compromised worker can select any digest in the provisioned repository or stop that service. The unit determines network access, capabilities and mounted data. Quadlet isolation does not apply.
+
+## What protects a decision on web hosts
 
 - A link names a request and gives no access. The diff appears only after a passkey login, which lasts five minutes.
 - Each approval or rejection needs a new passkey check, bound to one request.
@@ -51,6 +57,6 @@ Never commit a secret. Use the hidden prompt of `sudo herald secret set`, not a 
 
 ## Known limits
 
-- One operator, one passkey.
+- One operator, one passkey on web hosts.
 - Slow uploads can fill the webhook receiver's 64 connections and delay automatic releases. Approvals do not use the receiver.
 - The agent can fill the disk with large pushes. Give its key only to an agent you trust that far.

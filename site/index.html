@@ -167,7 +167,7 @@ web compose <span class="hl">awaiting approval</span></pre>
       <tbody>
         <tr><th scope="row">continuous</th><td>on each push to its branch</td></tr>
         <tr><th scope="row">tagged</th><td>on each new version tag, such as v1.4.0</td></tr>
-        <tr><th scope="row">approval</th><td>when you approve the exact commit with your passkey</td></tr>
+        <tr><th scope="row">approval</th><td>when you approve the exact commit on the web or in a local session</td></tr>
         <tr><th scope="row">manual</th><td>when you run <code>herald deploy</code> on the server</td></tr>
       </tbody>
     </table>
@@ -175,10 +175,11 @@ web compose <span class="hl">awaiting approval</span></pre>
 
   <section id="runtimes" aria-labelledby="runtimes-h">
     <h2 id="runtimes-h">cat runtimes.txt</h2>
-    <p>Pick a runtime for each stack. They run side by side behind native Caddy, which handles HTTPS.</p>
+    <p>Pick a runtime for each stack. Native Caddy handles HTTPS for web hosts.</p>
     <table>
       <thead><tr><th scope="col">runtime</th><th scope="col">runs as</th><th scope="col">an escaped app reaches</th></tr></thead>
       <tbody>
+        <tr><th scope="row">podman</th><td>the user set by the host unit, with image updates by digest</td><td data-label="escape reaches">depends on the unit, potentially root</td></tr>
         <tr><th scope="row">quadlet</th><td>its own user under Podman, without capabilities, behind a firewall for private networks</td><td data-label="escape reaches">that one user</td></tr>
         <tr><th scope="row">native</th><td>one binary in a systemd sandbox, behind the same rule for private networks</td><td data-label="escape reaches">a temporary user</td></tr>
         <tr><th scope="row">compose</th><td>Docker, only if you grant access at install time</td><td data-label="escape reaches">root</td></tr>
@@ -200,7 +201,8 @@ web compose <span class="hl">awaiting approval</span></pre>
 
   <section id="install" aria-labelledby="install-h">
     <h2 id="install-h">herald install</h2>
-    <p>You need a fresh host with systemd, Git, OpenSSH, native Caddy and the runtimes you use. <a href="https://github.com/nogo/herald#verify-a-release">Verify the release</a> and copy the binary and the agent's public key to the host. Then run:</p>
+    <p>For local approval, install with <code>--local-approval</code> in place of the domain. Review the diff with <code>herald approve SHA</code> in a root terminal. This skips Caddy, webhooks and public routes.</p>
+    <p>For web approval, you need a fresh host with systemd, Git, OpenSSH, native Caddy and the runtimes you use. <a href="https://github.com/nogo/herald#verify-a-release">Verify the release</a> and copy the binary and the agent's public key to the host. Then run:</p>
     <pre class="command"><code>sudo ./herald install lab review.example.com agent.pub</code></pre>
     <p>The installer prints a code. Use it within ten minutes to create your passkey. Then the agent can push.</p>
     <ul class="links">

@@ -19,3 +19,7 @@ The [upgrade command](deploy.md#upgrades) accepts existing Herald 6 installation
 | Status page, preview, `update_script` | Not available |
 
 The Herald 5 guides are in Git under [v5.1.0](https://github.com/nogo/herald/tree/v5.1.0).
+
+## Approval mode on Herald 6
+
+Upgrades preserve the installed mode. Existing web hosts keep passkey enforcement. Choose `--local-approval` during a fresh installation. Omit domains and webhooks in this mode. Provision [host-managed Podman units](config.md#host-managed-podman) separately before the first push.

@@ -7,11 +7,12 @@ Read [project](docs/project.md), [decisions](docs/next.md), [deploy flows](docs/
 ## Rules
 
 - Use the root Go module and one static binary. Keep installer assets in install/. Keep OS packages, accounts for human operators, SSH policy and firewall defaults in infrastructure.
-- A push proposes infrastructure. Only the operator can approve it. A link identifies a request. Require a fresh passkey login before showing changes and fresh verification for each decision.
+- A push proposes infrastructure. Only the operator can approve it. A link identifies a request. On web hosts require a fresh passkey login before showing changes and fresh verification for each decision.
+- Local approval requires an interactive operator session. Never enable the terminal shortcut on web hosts. Keep Podman service units and repository selection under host control.
 - Check every decision against the private journal, its expiry, the approved base and the current revision. Never let a manual deploy bypass release approval.
 - Keep the review service separate from Git, the root helper, runtime control and credentials for apps. Only Caddy faces the network over HTTPS.
 - The worker must never receive secrets or output from native or Quadlet apps. Docker access grants root-equivalent authority. Keep it opt-in.
-- Report pending until the runtime confirms an outcome. Preserve the last successful revision on failure. Document differences between Compose, Quadlet and native.
+- Report pending until the runtime confirms an outcome. Preserve the last successful revision on failure. Document differences between Compose, Quadlet, host-managed Podman and native.
 - Never put secrets, private keys or real hostnames in source, tests or docs.
 - Update docs/config.md, docs/migration.md, examples/server and site/llms.txt when behaviour changes. Preserve the host boundary in docs/project.md.
 

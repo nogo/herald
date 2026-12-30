@@ -47,3 +47,9 @@ you -----> caddy --> approvals --> decision
 | `internal/sockhttp` | JSON calls over a Unix socket |
 
 `internal/approval` must not import the worker, the helper or the secret store. `mise run boundaries` checks this.
+
+## Local approval
+
+The installer omits the HTTP sockets and Caddy integration. The operator runs `herald approve SHA` as root. Git resolves the prefix as `herald`. The process switches to `hreview` to display the request and record the decision. Both modes use the same journal checks and worker.
+
+For host-managed Podman, the helper checks the root-owned unit and environment file, fetches the approved digest, updates the file and restarts the unit.

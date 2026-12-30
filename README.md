@@ -1,10 +1,10 @@
 # Herald
 
-Deploy apps on one Linux server with a Git push and one binary. An agent proposes changes to the server. You read the diff and approve it with your passkey. Each app then follows its own release policy.
+Deploy apps on one Linux server with a Git push and one binary. An agent proposes changes to the server. You read the diff and approve it with your passkey or in a local operator session. Each app then follows its own release policy.
 
 - **Infrastructure** is `server.json` and `stacks/` in a bare Git repository on the server. Nothing changes without your approval.
 - **Apps** stay in their own GitHub repositories. They release on push, on a version tag, by hand, or after approval.
-- **Runtimes** are Podman Quadlet, a sandboxed native binary, or Docker Compose.
+- **Runtimes** are Podman Quadlet, a sandboxed native binary, Docker Compose, or a [host-managed Podman service](docs/config.md#host-managed-podman).
 
 ## Prepare the host
 
@@ -15,6 +15,12 @@ Herald does not provision or harden Linux. Your infrastructure script does. It m
 - OpenSSH that [accepts the herald account](docs/config.md#ssh-access).
 - DNS for the approval domain, and open ports 80 and 443.
 - The runtimes you use: Podman and nftables for Quadlet, Docker with Compose for Compose. Native apps need only systemd.
+
+## Install without Caddy
+
+If the host already serves HTTPS, skip Caddy, the approval domain and the web installation below. After verifying the binary, run `./herald install lab --local-approval agent.pub` as root. Replace `lab` with the server ID.
+
+This mode has no enrollment, HTTP listener, application routes or GitHub webhook. Keep the operator login separate from the Git key. [Review each proposal in a root terminal](docs/deploy.md#local-approval).
 
 ## Verify a release
 
@@ -63,7 +69,7 @@ git remote add lab herald@review.example.com:/var/lib/herald-server/server.git
 git push lab main
 ```
 
-The push prints a link. Sign in, read the diff and confirm with your passkey. Then check the result on the server:
+The push prints a link. Sign in, read the diff and confirm with your passkey or in a local operator session. Then check the result on the server:
 
 ```sh
 sudo -u herald herald status
