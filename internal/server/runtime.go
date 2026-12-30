@@ -16,68 +16,50 @@ import (
 	"github.com/nogo/herald/internal/secrets"
 )
 
-func (s server) apply(ctx context.Context, rev, name string, spec stack, previous record, appPush bool, allowed string) (version string, resultErr error) {
+// apply starts one resolved version. rev is the approved infrastructure that
+// supplies the definition. previous is the last version that ran.
+func (s server) apply(ctx context.Context, rev, name string, spec stack, version, previous string) error {
 	switch spec.Runtime {
 	case "podman":
-		return s.podman(ctx, rev, name)
+		return s.podman(ctx, name, version)
 	case "native":
-		return rev, s.native(ctx, rev, name, spec)
+		return s.native(ctx, rev, name, spec)
 	}
 	definition, err := s.definition(ctx, rev, name, spec)
 	if err != nil {
-		return "", err
+		return err
 	}
-	version = rev
-	if spec.Repo != "" {
-		work, err := os.MkdirTemp(s.dir, "build-")
-		if err != nil {
-			return "", err
-		}
-		defer os.RemoveAll(work)
-		src := filepath.Join(work, "src")
-		if version, err = spec.fetch(ctx, src); err != nil {
-			return "", err
-		}
-		if spec.Release == "approval" && version != allowed {
-			return "", errors.New("branch changed since approval, request a fresh review")
-		}
-		if appPush && previous.Outcome == "deployed" && previous.Version == version {
-			return version, nil
-		}
-		if appPush || allowed != "" {
-			s.report(ctx, spec.Repo, name, version, "pending")
-			defer func() {
-				state := "success"
-				if resultErr != nil {
-					state = "failure"
-				}
-				s.report(ctx, spec.Repo, name, version, state)
-			}()
-		}
+	if spec.Runtime == "quadlet" {
 		// Only pull published images through the privileged helper. Never build as root.
-		image := "ghcr.io/" + strings.ToLower(spec.Repo) + ":" + version
-		if spec.Runtime == "compose" {
-			if image, err = s.build(ctx, name, version, src); err != nil {
-				return version, err
-			}
+		if spec.Repo != "" {
+			definition = strings.ReplaceAll(definition, "@IMAGE@", "ghcr.io/"+strings.ToLower(spec.Repo)+":"+version)
+		}
+		return s.quadlet(ctx, name, definition, spec)
+	}
+	if spec.Repo != "" {
+		image, err := s.build(ctx, name, version, spec)
+		if err != nil {
+			return err
 		}
 		definition = strings.ReplaceAll(definition, "@IMAGE@", image)
 	}
-	if spec.Runtime == "quadlet" {
-		return version, s.quadlet(ctx, name, definition, spec)
-	}
 	if err := s.compose(ctx, name, definition, spec.Secrets); err != nil {
-		return version, err
+		return err
 	}
-	s.pruneImages(ctx, name, version, previous.Version)
-	return version, nil
+	s.pruneImages(ctx, name, version, previous)
+	return nil
 }
 
-// build turns the source of one release into a local image. The app supplies the
-// build context only. The approved infrastructure supplies all run options,
-// mounts and credentials.
-func (s server) build(ctx context.Context, name, version, src string) (string, error) {
-	if err := os.RemoveAll(filepath.Join(src, ".git")); err != nil {
+// build turns one app commit into a local image. The app supplies the build
+// context only. The approved infrastructure supplies all run options, mounts
+// and credentials.
+func (s server) build(ctx context.Context, name, version string, spec stack) (string, error) {
+	src, err := os.MkdirTemp(s.dir, "build-")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(src)
+	if err := spec.fetch(ctx, version, src); err != nil {
 		return "", err
 	}
 	image := "localhost/herald-" + name + ":" + version
@@ -183,16 +165,12 @@ func (s server) quadlet(ctx context.Context, name, definition string, spec stack
 	return client.ApplyQuadlet(ctx, in)
 }
 
-func (s server) podman(ctx context.Context, rev, name string) (string, error) {
-	image, err := s.image(ctx, rev, name)
-	if err != nil {
-		return "", err
-	}
+func (s server) podman(ctx context.Context, name, image string) error {
 	client, err := helper.Dial(s.helperSocket)
 	if err != nil {
-		return "", err
+		return err
 	}
-	return image, client.ApplyImage(ctx, helper.ImageApply{Stack: name, Image: image})
+	return client.ApplyImage(ctx, helper.ImageApply{Stack: name, Image: image})
 }
 
 func (s server) native(ctx context.Context, rev, name string, spec stack) error {

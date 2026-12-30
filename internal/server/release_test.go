@@ -296,3 +296,136 @@ func TestDeploy_HelperGetsTheApprovedImage(t *testing.T) {
 		t.Errorf("journal: %v %+v", err, j.Records)
 	}
 }
+
+func (f fixture) web() record {
+	f.t.Helper()
+	j, err := f.load()
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return j.Records["web"]
+}
+
+// offline runs fn while the app repository cannot be reached.
+func (f fixture) offline(fn func()) {
+	f.t.Helper()
+	for _, move := range [][2]string{{f.app, f.app + ".away"}, {f.app + ".away", f.app}} {
+		if err := os.Rename(move[0], move[1]); err != nil {
+			f.t.Fatal(err)
+		}
+		if move[0] == f.app {
+			fn()
+		}
+	}
+}
+
+func (f fixture) event(ref string) {
+	f.t.Helper()
+	if err := os.Mkdir(filepath.Join(f.inbox, eventKey("demo/app", ref)), 0700); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+// The worker consumes an event or a decision before it asks GitHub. If GitHub
+// does not answer, status must say so and sync must recover.
+func TestDrain_UnreachableSourceFailsAndSyncRecovers(t *testing.T) {
+	fakeDocker(t, "")
+	f := newFixture(t)
+	drainOffline := func() {
+		t.Helper()
+		f.offline(func() {
+			if err := f.locked(t.Context(), "drain", ""); err == nil {
+				t.Fatal("unreachable source reported success")
+			}
+		})
+	}
+	f.propose(protected)
+	f.decide("approve") // infrastructure
+	items, err := f.reviews.List()
+	if err != nil || len(items) != 1 {
+		t.Fatalf("pending: %v %+v", err, items)
+	}
+	if err := f.reviews.Decide(items[0], "approve"); err != nil {
+		t.Fatal(err)
+	}
+	drainOffline()
+	if got := f.web(); got.Outcome != "failed" {
+		t.Fatalf("lost approval shows %+v", got)
+	}
+	f.run("sync", "")
+	f.decide("approve")
+	first := f.web()
+	if first.Outcome != "deployed" {
+		t.Fatalf("release after recovery: %+v", first)
+	}
+
+	second := f.commit(f.app)
+	f.event("main")
+	drainOffline()
+	if got := f.web(); got.Outcome != "failed" || got.Version != first.Version {
+		t.Fatalf("lost push shows %+v", got)
+	}
+	if !strings.Contains(contents(t, f.routes), "web.example.com") {
+		t.Fatal("the running version lost its route")
+	}
+	f.run("sync", "")
+	f.decide("approve")
+	if got := f.web(); got.Outcome != "deployed" || got.Version != second {
+		t.Fatalf("sync did not recover the push: %+v", got)
+	}
+}
+
+// A failed lookup starts nothing, so a stopped stack stays held without a route.
+func TestDeploy_UnreachableSourceKeepsHold(t *testing.T) {
+	fakeDocker(t, "")
+	f := newFixture(t)
+	f.propose(strings.Replace(protected, `"release":"approval",`, "", 1))
+	f.decide("approve")
+	f.run("down", "web")
+	f.offline(func() {
+		if err := f.locked(t.Context(), "deploy", "web"); err == nil {
+			t.Fatal("unreachable source reported success")
+		}
+	})
+	if !f.web().Held || strings.Contains(contents(t, f.routes), "reverse_proxy") {
+		t.Fatalf("a failed lookup released the hold: %+v", f.web())
+	}
+}
+
+// The commit is fixed before the build. A push during the build waits.
+func TestFetch_ExactCommitAfterBranchMoved(t *testing.T) {
+	f := newFixture(t)
+	put(t, filepath.Join(f.app, "version"), "approved")
+	approved := f.commit(f.app)
+	put(t, filepath.Join(f.app, "version"), "newer")
+	f.commit(f.app)
+	src := t.TempDir()
+	if err := (stack{Repo: "demo/app"}).fetch(t.Context(), approved, src); err != nil {
+		t.Fatal(err)
+	}
+	if got := contents(t, filepath.Join(src, "version")); got != "approved" {
+		t.Fatalf("fetched %q", got)
+	}
+	if _, err := os.Stat(filepath.Join(src, ".git")); !os.IsNotExist(err) {
+		t.Fatal("the build context contains .git")
+	}
+}
+
+func TestCommit_NewestTagNamesItsCommit(t *testing.T) {
+	f := newFixture(t)
+	spec := stack{Repo: "demo/app", Release: "tagged"}
+	if _, err := spec.commit(t.Context()); err == nil {
+		t.Fatal("found a version without tags")
+	}
+	git(t, f.app, true, "tag", "-a", "v1.9.0", "-m", "old")
+	for _, tag := range [][]string{{"v1.10.0", "-a", "-m", "annotated"}, {"v1.11.0"}} {
+		want := f.commit(f.app)
+		git(t, f.app, true, append([]string{"tag"}, tag...)...)
+		f.commit(f.app)
+		git(t, f.app, true, "tag", "-f", "v2.0.0-rc1")
+		git(t, f.app, true, "branch", tag[0])
+		if got, err := spec.commit(t.Context()); err != nil || got != want {
+			t.Fatalf("%v: got %s, %v, want %s", tag, got, err, want)
+		}
+	}
+}

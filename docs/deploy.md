@@ -47,7 +47,7 @@ To remove a stack, run `down NAME` first. Then delete it from the repository. He
 | --- | --- |
 | `pending` | Work started and has no result. After a crash, run `sync` |
 | `deployed` | The runtime confirmed the start, and the app still ran 5 seconds later |
-| `failed` | The new version did not start. `last-success` names the version before it |
+| `failed` | Herald could not read the app repository, or the new version did not start. `last-success` names the version before it. Fix the cause and run `sync`, or `deploy NAME` for a `manual` stack |
 | `awaiting approval`, `rejected` | The current commit has no approval |
 | `stopped`, `stop failed` | The result of `down` |
 
@@ -63,6 +63,7 @@ Herald keeps app output out of its own log. It may contain secrets.
 
 ## Recovery
 
+- **GitHub was unreachable.** The stack shows `failed`, and the old version keeps running. Run `sync`, or `deploy NAME` for a `manual` stack. For `approval` stacks, `sync` opens a new request.
 - **Request expired.** Requests live for 24 hours. Run `sync` for infrastructure or `deploy NAME` for an app.
 - **Rejected by mistake.** For infrastructure, push a new commit. For an app, run `deploy NAME`.
 - **Reboot.** Stacks start again by themselves. A Quadlet unit needs `WantedBy=default.target`, a Compose service needs `restart`. The helper restores the firewall before Quadlet stacks start.

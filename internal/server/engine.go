@@ -170,6 +170,8 @@ func (s server) reconcile(ctx context.Context, operation, target string) error {
 	return errors.Join(errors.Join(failures...), s.publish(j), s.writeRoutes(j))
 }
 
+// release decides whether a stack changes, and to which exact version. Only
+// apply touches the runtime, and it gets that version without a say in it.
 func (s server) release(ctx context.Context, j *journal, name string, spec stack, manual, push bool, allowed string) error {
 	r := j.Records[name]
 	// Only an explicit deploy opens a request for a held stack, so an approval
@@ -189,51 +191,50 @@ func (s server) release(ctx context.Context, j *journal, name string, spec stack
 	if err != nil {
 		return err
 	}
-	if !manual && !push && allowed == "" && inputs == r.Inputs && r.Outcome == "deployed" {
+	settled := !manual && inputs == r.Inputs && r.Outcome == "deployed"
+	if settled && !push && allowed == "" {
 		fmt.Fprintln(s.out, name, "unchanged")
 		return nil
 	}
-	previous := r
+	lastSuccess := r.Version
 	r.Runtime = spec.Runtime
-	if spec.Release == "approval" {
-		head, err := spec.head(ctx)
-		if err != nil {
-			return err
-		}
-		if !manual && head == r.Rejected && head != allowed {
+	version, err := s.resolve(ctx, j.Approved, name, spec)
+	if err != nil {
+		// The event or approval that led here is already consumed. Without this
+		// record, status would show the old outcome and sync would not retry.
+		r.Outcome = "failed"
+		j.Records[name] = r
+		return errors.Join(err, s.write(*j))
+	}
+	if settled && version == r.Version {
+		fmt.Fprintln(s.out, name, "unchanged")
+		delete(j.Pending, name)
+		return s.write(*j)
+	}
+	if spec.Release == "approval" && version != allowed {
+		if !manual && version == r.Rejected {
 			delete(j.Pending, name)
 			r.Outcome = "rejected"
 			j.Records[name] = r
 			return s.write(*j)
 		}
-		if !manual && head == r.Version && inputs == r.Inputs && r.Outcome == "deployed" {
-			delete(j.Pending, name)
-			return s.write(*j)
-		}
-		if head != allowed {
-			if manual {
-				r.Rejected = ""
-			}
-			r.Outcome = "awaiting approval"
-			j.Records[name] = r
-			detail := fmt.Sprintf("%s · %s\nPrevious release %s\nhttps://github.com/%s/commit/%s", spec.Repo, spec.Branch, r.Version, spec.Repo, head)
-			if r.Version != "" {
-				detail += "\nhttps://github.com/" + spec.Repo + "/compare/" + r.Version + "..." + head
-			}
-			if j.Pending[name].Revision != head {
-				s.report(ctx, spec.Repo, name, head, "pending")
-			}
-			return s.request(j, name, "Application release", head, j.Approved, detail)
-		}
+		return s.requestRelease(ctx, j, name, spec, r, version, manual)
 	}
+
 	r.Held = false
 	r.Outcome = "pending"
 	j.Records[name] = r
 	if err := s.write(*j); err != nil {
 		return err
 	}
-	version, err := s.apply(ctx, j.Approved, name, spec, previous, push && inputs == previous.Inputs && !manual, allowed)
+	report := push || allowed != ""
+	if report {
+		s.report(ctx, spec.Repo, name, version, "pending")
+	}
+	err = s.apply(ctx, j.Approved, name, spec, version, lastSuccess)
+	state := "success"
 	if err != nil {
+		state = "failure"
 		r.Outcome = "failed"
 	} else {
 		r.Outcome = "deployed"
@@ -244,10 +245,42 @@ func (s server) release(ctx context.Context, j *journal, name string, spec stack
 	}
 	j.Records[name] = r
 	if saveErr := s.write(*j); saveErr != nil {
-		return saveErr
+		return errors.Join(err, saveErr)
+	}
+	if report {
+		s.report(ctx, spec.Repo, name, version, state)
 	}
 	fmt.Fprintln(s.out, name, r.Outcome, version)
 	return err
+}
+
+// requestRelease asks the operator to approve one exact app commit.
+func (s server) requestRelease(ctx context.Context, j *journal, name string, spec stack, r record, version string, manual bool) error {
+	if manual {
+		r.Rejected = ""
+	}
+	r.Outcome = "awaiting approval"
+	j.Records[name] = r
+	detail := fmt.Sprintf("%s · %s\nPrevious release %s\nhttps://github.com/%s/commit/%s", spec.Repo, spec.Branch, r.Version, spec.Repo, version)
+	if r.Version != "" {
+		detail += "\nhttps://github.com/" + spec.Repo + "/compare/" + r.Version + "..." + version
+	}
+	if j.Pending[name].Revision != version {
+		s.report(ctx, spec.Repo, name, version, "pending")
+	}
+	return s.request(j, name, "Application release", version, j.Approved, detail)
+}
+
+// resolve names what a release would run: an app commit, a pinned image or, for
+// a stack without an app repository, the approved infrastructure commit.
+func (s server) resolve(ctx context.Context, rev, name string, spec stack) (string, error) {
+	switch {
+	case spec.Runtime == "podman":
+		return s.image(ctx, rev, name)
+	case spec.Repo != "":
+		return spec.commit(ctx)
+	}
+	return rev, nil
 }
 
 func (s server) inputs(ctx context.Context, rev, name string, spec stack) (string, error) {
