@@ -21,13 +21,21 @@ for arg do
 done
 case "$server$domain" in *[!a-z0-9.-]*) fail "invalid server or domain" ;; esac
 printf '%s\n' "$server" | grep -Eq '^[a-z][a-z0-9-]{0,47}$' || fail "invalid server ID"
-printf '%s\n' "$domain" | grep -Eq '^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$' || fail "invalid approval domain"
+origin=https://$domain
+routes=/var/lib/herald-routes/sites.caddy
+if [ "$domain" = --local-approval ]; then
+    origin=local
+    routes=
+    [ "$webhook" = no ] || fail "local approvals have no HTTP receiver"
+else
+    printf '%s\n' "$domain" | grep -Eq '^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$' || fail "invalid approval domain"
+    [ -x /usr/bin/caddy ] && id caddy >/dev/null || fail "install native Caddy first"
+fi
 [ -f "$key" ] && [ "$(awk 'END {print NR}' "$key")" = 1 ] || fail "expected one SSH public key"
 awk '$1 !~ /^(sk-)?ssh-ed25519(@openssh.com)?$/ || NF<2 {exit 1}' "$key" && ssh-keygen -l -f "$key" >/dev/null || fail "expected an Ed25519 public key"
 for command in systemctl systemd-tmpfiles git runuser useradd groupadd; do
     command -v "$command" >/dev/null || fail "missing $command"
 done
-[ -x /usr/bin/caddy ] && id caddy >/dev/null || fail "install native Caddy first"
 if [ "$docker" = yes ]; then docker compose version >/dev/null || fail "install Docker Compose first"; fi
 if [ "$webhook" = yes ]; then
     [ -s /etc/credstore.encrypted/herald-webhook ] || fail "provision the encrypted webhook credential first"
@@ -43,23 +51,27 @@ trap '[ "$?" = 0 ] || echo "Installation failed. Fix the cause and start again f
 groupadd --system herald-events
 useradd --system --user-group --no-create-home --home-dir /home/herald --shell /bin/sh --groups herald-events herald
 useradd --system --user-group --no-create-home --shell /usr/sbin/nologin hreview
-useradd --system --user-group --no-create-home --shell /usr/sbin/nologin hhook
+if [ "$origin" != local ]; then useradd --system --user-group --no-create-home --shell /usr/sbin/nologin hhook; fi
 if [ "$docker" = yes ]; then usermod -aG docker herald; fi
-install -d -m 755 /etc/herald /usr/local/bin /usr/local/lib/herald/native /home/herald/.ssh /etc/systemd/system/caddy.service.d
+install -d -m 755 /etc/herald /usr/local/bin /usr/local/lib/herald/native /home/herald/.ssh
 install -d -m 700 /var/lib/herald
 install -d -m 700 -o herald -g herald /var/lib/herald-server
 install -d -m 700 -o hreview -g hreview /var/lib/herald-review
 install -d -m 2750 -o herald -g hreview /var/lib/herald-requests
 install -d -m 2770 -o herald -g hreview /var/lib/herald-decisions
-install -d -m 2750 -o herald -g caddy /var/lib/herald-routes
-install -m 640 -o herald -g caddy /dev/null /var/lib/herald-routes/sites.caddy
-echo "# Written by Herald. Caddy 2.6 refuses to import an empty file." > /var/lib/herald-routes/sites.caddy
+if [ "$origin" != local ]; then
+    install -d -m 755 /etc/systemd/system/caddy.service.d
+    install -d -m 2750 -o herald -g caddy /var/lib/herald-routes
+    install -m 640 -o herald -g caddy /dev/null /var/lib/herald-routes/sites.caddy
+    echo "# Written by Herald. Caddy 2.6 refuses to import an empty file." > /var/lib/herald-routes/sites.caddy
+fi
 if [ "$binary" != /usr/local/bin/herald ]; then install -m 755 "$binary" /usr/local/bin/herald; fi
 cat > /etc/herald/server <<ENV
 HERALD_SERVER=$server
-HERALD_ORIGIN=https://$domain
-HERALD_ROUTES=/var/lib/herald-routes/sites.caddy
+HERALD_ORIGIN=$origin
+HERALD_ROUTES=$routes
 ENV
+if [ "$origin" != local ]; then
 cat > /etc/herald/Caddyfile <<CONF
 {
     admin unix//run/herald-caddy/admin.sock
@@ -80,6 +92,7 @@ $domain {
 
 import /var/lib/herald-routes/sites.caddy
 CONF
+fi
 cat > /usr/local/lib/herald/git-access <<'GATE'
 #!/bin/sh
 case "$SSH_ORIGINAL_COMMAND" in
@@ -92,18 +105,29 @@ chmod 755 /usr/local/lib/herald/git-access
 awk '{print "restrict,command=\042/usr/local/lib/herald/git-access\042 " $1 " " $2}' "$key" > /home/herald/.ssh/authorized_keys
 usermod -p '*' herald
 for file in "$units"/*.socket "$units"/*.service "$units"/*.path; do
+    case "$origin:${file##*/}" in
+        local:herald.approvals.*|local:herald.webhook*|local:herald.routes.*) continue ;;
+    esac
     install -m 644 "$file" /etc/systemd/system/
 done
-install -m 644 "$units/herald.conf" /etc/tmpfiles.d/herald.conf
+conf=herald.conf
+if [ "$origin" = local ]; then conf=local.conf; fi
+install -m 644 "$units/$conf" /etc/tmpfiles.d/herald.conf
 systemd-tmpfiles --create /etc/tmpfiles.d/herald.conf
-runuser -u herald -- env HERALD_SERVER="$server" HERALD_ORIGIN="https://$domain" HERALD_ROUTES=/var/lib/herald-routes/sites.caddy /usr/local/bin/herald init
-runuser -u caddy -- /usr/bin/caddy validate --config /etc/herald/Caddyfile --adapter caddyfile
-install -m 644 "$units/caddy.override" /etc/systemd/system/caddy.service.d/herald.conf
+runuser -u herald -- /usr/local/bin/herald init
+if [ "$origin" != local ]; then
+    runuser -u caddy -- /usr/bin/caddy validate --config /etc/herald/Caddyfile --adapter caddyfile
+    install -m 644 "$units/caddy.override" /etc/systemd/system/caddy.service.d/herald.conf
+fi
 systemctl daemon-reload
-systemctl enable --now herald-helper.socket herald.approvals.socket herald.drain.path herald.routes.path
-systemctl enable herald-helper.service caddy.service
-if [ "$webhook" = yes ]; then systemctl enable --now herald.webhook.socket; fi
-systemctl restart caddy.service
+systemctl enable --now herald-helper.socket herald.drain.path
+systemctl enable herald-helper.service
+if [ "$origin" != local ]; then
+    systemctl enable --now herald.approvals.socket herald.routes.path
+    systemctl enable caddy.service
+    if [ "$webhook" = yes ]; then systemctl enable --now herald.webhook.socket; fi
+    systemctl restart caddy.service
+fi
 # SSH policy belongs to the host. Point out a policy that would refuse the key.
 if policy=$(sshd -T -C user=herald,host=localhost,addr=127.0.0.1 2>/dev/null); then
     printf '%s\n' "$policy" | grep -Eq '^authorizedkeysfile .*\.ssh/authorized_keys' ||
@@ -111,6 +135,10 @@ if policy=$(sshd -T -C user=herald,host=localhost,addr=127.0.0.1 2>/dev/null); t
     if printf '%s\n' "$policy" | grep -q '^allowusers ' && ! printf '%s\n' "$policy" | grep -q '^allowusers herald$'; then
         echo "Warning: AllowUsers in sshd_config does not name herald. See docs/config.md, SSH access." >&2
     fi
+fi
+if [ "$origin" = local ]; then
+    echo "Local approvals enabled. Run herald approve SHA or herald review from a root terminal."
+    exit 0
 fi
 echo "Open https://$domain/ to enroll your passkey."
 runuser -u hreview -- /usr/local/bin/herald enroll

@@ -31,7 +31,7 @@ func Run(ctx context.Context, action string, args []string) error {
 		}
 		script = "upgrade.sh"
 	} else if len(args) == 0 || args[0] == "--help" {
-		fmt.Println("herald install SERVER DOMAIN SSH_PUBLIC_KEY [--with-docker] [--webhook]\nFresh server only. Requires native Caddy and takes over its service configuration.")
+		fmt.Println("herald install SERVER DOMAIN SSH_PUBLIC_KEY [--with-docker] [--webhook]\nherald install SERVER --local-approval SSH_PUBLIC_KEY [--with-docker]\nFresh Herald installation only. Domain mode takes over native Caddy. Local mode uses the operator terminal without HTTP.")
 		return nil
 	}
 	if os.Geteuid() != 0 {

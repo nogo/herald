@@ -8,13 +8,25 @@ binary=/usr/local/bin/herald
 override=$system/caddy.service.d/herald.conf
 tmpfiles=/etc/tmpfiles.d/herald.conf
 worker=/var/lib/herald-server
-[ -x "$binary" ] && [ -f /etc/herald/server ] && [ -f /etc/herald/Caddyfile ] &&
-    [ -d "$worker/server.git" ] && [ -f "$system/herald.approvals.socket" ] &&
-    [ -f "$override" ] || fail "upgrade requires an existing Herald 6 installation"
+[ -x "$binary" ] && [ -f /etc/herald/server ] && [ -d "$worker/server.git" ] ||
+    fail "upgrade requires an existing Herald 6 installation"
 exec 9</var/lib/herald
 flock -n 9 || fail "another upgrade is running"
-runuser -u caddy -- /usr/bin/caddy validate --config /etc/herald/Caddyfile --adapter caddyfile
-systemd-analyze verify --man=no "$units"/*.socket "$units"/*.service "$units"/*.path
+restart=herald-helper.service
+sockets=herald-helper.socket
+conf=herald.conf
+if grep -qx 'HERALD_ORIGIN=local' /etc/herald/server; then
+    conf=local.conf
+    [ -f "$system/herald.drain.path" ] || fail "missing worker"
+    systemd-analyze verify --man=no "$units"/herald-helper.* "$units"/herald.drain.*
+else
+    [ -f /etc/herald/Caddyfile ] && [ -f "$system/herald.approvals.socket" ] && [ -f "$override" ] ||
+        fail "missing web approval configuration"
+    restart="$restart herald.approvals.service"
+    sockets="$sockets herald.approvals.socket"
+    runuser -u caddy -- /usr/bin/caddy validate --config /etc/herald/Caddyfile --adapter caddyfile
+    systemd-analyze verify --man=no "$units"/*.socket "$units"/*.service "$units"/*.path
+fi
 
 # Both locks stay held until the command exits. Workers wait on their
 # normal journal lock, so incoming decisions and events stay queued.
@@ -25,7 +37,6 @@ flock -n 8 || fail "deployment in progress, retry after it finishes"
 
 targets=""
 changed=""
-restart="herald-helper.service herald.approvals.service"
 activate() {
     systemd-tmpfiles --create "$tmpfiles" &&
     systemctl daemon-reload &&
@@ -50,7 +61,7 @@ finish() {
             fi
         done
         # A failed start may have exhausted systemd's service start limit.
-        systemctl reset-failed $restart herald-helper.socket herald.approvals.socket || :
+        systemctl reset-failed $restart $sockets || :
         activate || echo "Files restored. Service recovery failed, check systemctl status." >&2
     fi
     for dest in $targets; do
@@ -83,9 +94,12 @@ stage() {
 }
 
 stage "$1" "$binary" 755
-stage "$units/caddy.override" "$override" 644
-stage "$units/herald.conf" "$tmpfiles" 644
+if [ "$conf" != local.conf ]; then stage "$units/caddy.override" "$override" 644; fi
+stage "$units/$conf" "$tmpfiles" 644
 for file in "$units"/*.service "$units"/*.socket "$units"/*.path; do
+    case "$conf:${file##*/}" in
+        local.conf:herald.approvals.*|local.conf:herald.webhook*|local.conf:herald.routes.*) continue ;;
+    esac
     stage "$file" "$system/${file##*/}" 644
 done
 if [ -z "$targets" ]; then echo "Herald is already up to date."; exit 0; fi

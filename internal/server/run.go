@@ -31,6 +31,8 @@ const usage = `Herald · one server, one approval inbox
   herald install --help      Set up a fresh Linux server
   herald upgrade             Update an existing Herald 6 installation
   herald init                Create the bare server repository
+  herald approve SHA         Confirm a local infrastructure proposal
+  herald review [ID]         Review a pending request on a local-only host
   herald enroll              Issue a one-time registration code
   herald status              Show approvals and last deployment results
   herald sync                Reconcile approved infrastructure
@@ -82,6 +84,12 @@ func Run(parent context.Context, args []string) error {
 			}
 		}
 	}
+	if len(args) <= 2 && (args[0] == "review" || args[0] == "approve") {
+		return s.reviewLocal(parent, args)
+	}
+	if s.origin == "local" && (args[0] == "enroll" || args[0] == "approvals" || args[0] == "webhook") {
+		return errors.New("HTTP services are disabled on a local-only host")
+	}
 	if len(args) == 1 && args[0] == "webhook" {
 		return s.webhook()
 	}
@@ -91,7 +99,7 @@ func Run(parent context.Context, args []string) error {
 	if len(args) == 1 && args[0] == "approvals" {
 		return s.serve()
 	}
-	if !nameOK(s.id) || !filepath.IsAbs(s.dir) || !validOrigin(s.origin) {
+	if !nameOK(s.id) || !filepath.IsAbs(s.dir) || (s.origin != "local" && !validOrigin(s.origin)) {
 		return errors.New("set HERALD_SERVER and HERALD_ORIGIN (https://host) and use absolute paths")
 	}
 	if os.Geteuid() == 0 {

@@ -49,7 +49,7 @@ func (s server) request(j *journal, key, kind, rev, base, detail string) error {
 	if err := s.publish(*j); err != nil {
 		return err
 	}
-	fmt.Fprintf(s.out, "%s pending %s/#%s\n", r.Stack, s.origin, r.ID)
+	fmt.Fprintf(s.out, "%s pending %s\n", r.Stack, s.reviewLink(r))
 	return nil
 }
 
@@ -67,7 +67,7 @@ func (s server) propose(ctx context.Context, j *journal, tip string) error {
 	if err != nil {
 		return err
 	}
-	return s.request(j, "", "Infrastructure", tip, j.Approved, diff)
+	return s.request(j, "", infrastructure, tip, j.Approved, diff)
 }
 
 func (s server) reviewDiff(ctx context.Context, base, tip string) (string, error) {

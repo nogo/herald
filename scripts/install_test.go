@@ -23,7 +23,7 @@ func TestInstaller(t *testing.T) {
 		name, args string
 		reject     bool
 	}{
-		{"native", "", false}, {"webhook", "--webhook", false}, {"docker", "--with-docker", false}, {"existing", "", true}, {"webhook without credential", "--webhook", true}, {"invalid domain", "", true},
+		{"local", "", false}, {"local webhook", "--webhook", true}, {"native", "", false}, {"webhook", "--webhook", false}, {"docker", "--with-docker", false}, {"existing", "", true}, {"webhook without credential", "--webhook", true}, {"invalid domain", "", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -46,6 +46,7 @@ func TestInstaller(t *testing.T) {
 			write("key.pub", "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n")
 			write("usr/bin/caddy", "#!/bin/sh\nexit 0\n")
 			write("etc/tmpfiles.d/placeholder", "")
+			write("etc/systemd/system/placeholder", "")
 			if tc.name == "webhook" {
 				write("etc/credstore.encrypted/herald-webhook", "fixture")
 			}
@@ -76,6 +77,9 @@ install() {
 }
 `+script)
 			domain := "review.example.com"
+			if strings.HasPrefix(tc.name, "local") {
+				domain = "--local-approval"
+			}
 			if tc.name == "invalid domain" {
 				domain = "not/a/domain"
 			}
@@ -99,6 +103,17 @@ install() {
 			}
 			if !strings.Contains(read("home/herald/.ssh/authorized_keys"), "restrict,command=\"") {
 				t.Fatal("unrestricted SSH key")
+			}
+			if tc.name == "local" {
+				for _, name := range []string{"etc/herald/Caddyfile", "etc/systemd/system/herald.approvals.socket", "etc/systemd/system/herald.webhook.socket", "etc/systemd/system/herald.routes.path", "etc/systemd/system/caddy.service.d/herald.conf"} {
+					if _, err := os.Stat(filepath.Join(dir, name)); !os.IsNotExist(err) {
+						t.Fatal("unexpected file", name)
+					}
+				}
+				if !strings.Contains(read("etc/herald/server"), "HERALD_ORIGIN=local") || strings.Contains(read("services")+read("runs")+read("etc/tmpfiles.d/herald.conf"), "caddy") {
+					t.Fatal("local install used Caddy")
+				}
+				return
 			}
 			if !strings.Contains(read("etc/herald/Caddyfile"), "herald-approvals.sock") || !strings.Contains(read("services"), "herald.drain.path") || !strings.Contains(read("runs"), "herald enroll") {
 				t.Fatal("missing approval wiring")

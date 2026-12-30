@@ -62,7 +62,7 @@ func (s server) status() error {
 	}
 	fmt.Fprintln(s.out, "approved", j.Approved)
 	for _, req := range j.Pending {
-		fmt.Fprintln(s.out, req.Stack, "pending", req.Revision, s.origin+"/#"+req.ID)
+		fmt.Fprintln(s.out, req.Stack, "pending", req.Revision, s.reviewLink(req))
 	}
 	for _, name := range slices.Sorted(maps.Keys(j.Records)) {
 		r := j.Records[name]

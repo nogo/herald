@@ -159,6 +159,9 @@ func (s server) verify(ctx context.Context, rev string) (manifest, error) {
 			return cfg, fmt.Errorf("invalid stack name %q", name)
 		}
 		if spec.Domain != "" {
+			if s.origin == "local" {
+				return cfg, errors.New("local approvals have no Caddy routes")
+			}
 			if !domainPattern.MatchString(spec.Domain) || domains[spec.Domain] || spec.Port < 1024 || spec.Port > 65535 {
 				return cfg, fmt.Errorf("%s: use a distinct domain and a loopback port between 1024 and 65535", name)
 			}

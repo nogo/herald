@@ -2,7 +2,15 @@
 
 A stack is one named workload. Infrastructure is `server.json` and `stacks/`. A release is one commit of an app repository.
 
+## Local approval
+
+On a host installed with `--local-approval`, a push prints a command with twelve digits. Sign in separately as the operator. In an interactive root terminal run `herald approve abc1234` with the actual infrastructure commit prefix. Git must resolve the 7–40 hexadecimal digits to one object. Herald requires a pending infrastructure request for that exact commit.
+
+Read the full revision and diff. Type `yes` to submit or press Enter to cancel. Use `herald review [ID]` to reject a proposal or decide an app release. Check `runuser -u herald -- herald status` for the worker result. Local hosts have no webhook. Run `sync` as the worker to check app repositories.
+
 ## Infrastructure
+
+On web hosts, follow these steps.
 
 1. The agent pushes to `main`. Git refuses a push that is not a fast-forward, does not parse, or breaks a rule for units.
 2. The push prints a link. Nothing runs yet.
