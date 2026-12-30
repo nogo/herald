@@ -12,20 +12,30 @@ import (
 	"path/filepath"
 )
 
-//go:embed setup.sh units/*
+//go:embed setup.sh upgrade.sh units/*
 var files embed.FS
 
-func Run(ctx context.Context, args []string) error {
+func Run(ctx context.Context, action string, args []string) error {
 	binary, err := os.Executable()
 	if err != nil {
 		return err
 	}
-	if len(args) == 0 || args[0] == "--help" {
+	script := "setup.sh"
+	if action == "upgrade" {
+		if len(args) == 1 && args[0] == "--help" {
+			fmt.Println("sudo ./herald upgrade\nRun the verified new binary on an existing Herald 6 host. Updates the binary and managed units.")
+			return nil
+		}
+		if len(args) != 0 {
+			return errors.New("usage: sudo ./herald upgrade")
+		}
+		script = "upgrade.sh"
+	} else if len(args) == 0 || args[0] == "--help" {
 		fmt.Println("herald install SERVER DOMAIN SSH_PUBLIC_KEY [--with-docker] [--webhook]\nFresh server only. Requires native Caddy and takes over its service configuration.")
 		return nil
 	}
 	if os.Geteuid() != 0 {
-		return errors.New("run herald install as root on a fresh host")
+		return fmt.Errorf("run herald %s as root", action)
 	}
 	dir, err := os.MkdirTemp("", "herald-install-")
 	if err != nil {
@@ -35,7 +45,7 @@ func Run(ctx context.Context, args []string) error {
 	if err := os.CopyFS(dir, files); err != nil {
 		return err
 	}
-	c := exec.CommandContext(ctx, "/bin/sh", append([]string{filepath.Join(dir, "setup.sh"), binary}, args...)...)
+	c := exec.CommandContext(ctx, "/bin/sh", append([]string{filepath.Join(dir, script), binary}, args...)...)
 	c.Stdout, c.Stderr = os.Stdout, os.Stderr
 	return c.Run()
 }

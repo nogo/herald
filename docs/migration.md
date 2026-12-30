@@ -1,6 +1,6 @@
 # Moving from Herald 5
 
-Herald 6 needs a fresh host. There is no in-place conversion. Keep the v5 server running until the new one works.
+The [upgrade command](deploy.md#upgrades) accepts existing Herald 6 installations only. Moving from Herald 5 needs a fresh host. There is no in-place conversion. Keep the v5 server running until the new one works.
 
 1. Prepare the new host and [install Herald](../README.md#install).
 2. Translate `config.yml` into [server.json and stacks/](config.md).

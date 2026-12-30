@@ -25,6 +25,8 @@ Herald deploys Podman Quadlet, native and Docker Compose stacks on one server. A
 - The infrastructure script provides Linux, systemd, Git, SSH, native Caddy and the runtimes. Use a fresh host.
 - The operator runs in a private terminal: sudo ./herald install SERVER DOMAIN SSH_PUBLIC_KEY [--with-docker] [--webhook]
 - --with-docker grants root-equivalent access.
+- For an existing Herald 6 installation, the operator runs sudo ./herald upgrade from a verified new release. Preserve local settings in separate drop-ins.
+- Existing native apps receive new sandbox rules on their next deploy. Use Quadlet for apps that must stay off host loopback.
 - Do not run Herald 5 scripts on this server.
 
 ## Docs

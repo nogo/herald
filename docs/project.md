@@ -8,6 +8,8 @@ The infrastructure script provisions the machine. It selects a distribution, con
 
 Herald installs its own service identities, restricted Git access, local repository, systemd units and a dedicated configuration for Caddy. It owns application routes, release policy, approval requests and deployment results. The helper manages stack users, encrypted secrets, isolation and stack-specific network rules.
 
+The operator upgrades Herald explicitly from a verified binary. Herald updates its own units and leaves app deployments to the existing release policies.
+
 ## Product limits
 
 - One server, one local bare repository, one operator and one passkey. No central account, database, general dashboard or hosted infrastructure dependency.

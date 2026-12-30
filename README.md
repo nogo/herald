@@ -16,6 +16,10 @@ Herald does not provision or harden Linux. Your infrastructure script does. It m
 - DNS for the approval domain, and open ports 80 and 443.
 - The runtimes you use: Podman and nftables for Quadlet, Docker with Compose for Compose. Native apps need only systemd.
 
+## Upgrade Herald 6
+
+From a verified new release, run `sudo ./herald upgrade`. The command updates the binary and managed units together. Read [upgrade and recovery](docs/deploy.md#upgrades) before replacing any files.
+
 ## Install
 
 Build with `mise run build` on Linux, or verify a Linux release. Copy the binary and the agent's Ed25519 **public** key to the host. Run the installer in a private terminal, because it prints your enrollment code.

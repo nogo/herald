@@ -37,7 +37,7 @@ you -----> caddy --> approvals --> decision
 
 | Package | Owns |
 | --- | --- |
-| `install` | Installer script and systemd units |
+| `install` | Install and upgrade commands, embedded systemd units |
 | `cmd` | Helper, secret, credential launcher and version commands |
 | `internal/server` | Manifest, journal, release policy, worker and webhook |
 | `internal/approval` | WebAuthn, review page and decision files |

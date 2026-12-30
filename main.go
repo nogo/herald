@@ -15,8 +15,8 @@ func main() {
 	ctx := context.Background()
 	if len(args) > 0 {
 		switch args[0] {
-		case "install":
-			if err := install.Run(ctx, args[1:]); err != nil {
+		case "install", "upgrade":
+			if err := install.Run(ctx, args[0], args[1:]); err != nil {
 				fmt.Fprintln(os.Stderr, err)
 				os.Exit(1)
 			}

@@ -74,11 +74,16 @@ Back up these paths, encrypted:
 
 ## Upgrades
 
-Replace the binary, then restart the two long-running services. Apps keep running.
+On a Herald 6 host, verify the new release and unpack it outside `/usr/local/bin`. Run the new binary from that directory.
 
 ```sh
-sudo install -m 755 herald /usr/local/bin/herald
-sudo systemctl restart herald-helper.service herald.approvals.service
+sudo ./herald upgrade
 ```
 
-This does not update unit files. If release notes mention a unit change, copy the unit from `install/units`.
+Herald validates the Caddy configuration and packaged units. If a deployment holds the worker lock, wait for it to finish and retry.
+
+Herald replaces the executable, managed systemd units, Caddy service override and tmpfiles rules. Use separate systemd drop-ins for local settings. The command keeps your Caddyfile, SSH key, passkey registration, repository, secrets and app data. It preserves the optional webhook socket's active state.
+
+The helper and approval service restart. Sign in again to review pending changes. Running apps keep their current units. To apply new native sandbox rules to an existing app, run `sudo -u herald herald deploy NAME` when you can restart it.
+
+If activation fails, Herald restores the previous files and tries to restart the services. Check `systemctl --failed` and the journal if recovery fails. After a power loss, inspect any adjacent `.herald-old` backups and `.herald-new` files before retrying. Herald refuses to overwrite these files. The upgrade never reverts app releases.

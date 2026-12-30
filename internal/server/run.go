@@ -29,6 +29,7 @@ type server struct {
 const usage = `Herald · one server, one approval inbox
 
   herald install --help      Set up a fresh Linux server
+  herald upgrade             Update an existing Herald 6 installation
   herald init                Create the bare server repository
   herald enroll              Issue a one-time registration code
   herald status              Show approvals and last deployment results
