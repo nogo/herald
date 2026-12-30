@@ -3,7 +3,7 @@ name: pages
 on:
   push:
     branches: [main]
-    paths: [site/**, docs/config.md]
+    paths: [site/**]
   workflow_dispatch:
 
 permissions:
@@ -23,7 +23,6 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
-      - run: mkdir -p site/docs && cp docs/config.md site/docs/
       - uses: actions/upload-pages-artifact@v3
         with:
           path: site

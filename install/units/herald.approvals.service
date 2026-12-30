@@ -1,0 +1,19 @@
+[Unit]
+Description=Herald passkey approval inbox
+Requires=herald.approvals.socket
+
+[Service]
+User=hreview
+ExecStart=/usr/local/bin/herald approvals
+EnvironmentFile=/etc/herald/server
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX
+ReadWritePaths=/var/lib/herald-review /var/lib/herald-decisions
+InaccessiblePaths=/var/lib/herald-server /var/lib/herald
+MemoryMax=128M
+UMask=0077
+Restart=on-failure

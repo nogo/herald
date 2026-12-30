@@ -11,7 +11,6 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -37,10 +36,11 @@ type Runtime struct {
 	CredDir    string         // /var/lib/herald/creds: sealed credentials of native stacks, root only
 	UnitDir    string         // /etc/systemd/system: where native stacks' services go
 	HeraldBin  string         // the herald binary, run by a native service as exec-creds
-	EgressFile string         // /var/lib/herald/egress.json: each Quadlet stack's egress exceptions
+	EgressFile string         // /var/lib/herald/egress.json: the network bridges of each Quadlet stack
 	ResolvConf string         // /etc/resolv.conf: its nameservers stay reachable for every stack
 	Store      *secrets.Store // the helper's store, for the stack's secret values
 	Logger     *slog.Logger
+	Settle     time.Duration // how long an app gets after its start before settled looks at it
 
 	mu sync.Mutex // serialises runtime operations and pin changes: users, units, slices and pins are shared state
 
@@ -66,24 +66,17 @@ const (
 	OpQuadletPrepare = "/v1/quadlet/prepare"
 	OpQuadletApply   = "/v1/quadlet/apply"
 	OpQuadletDown    = "/v1/quadlet/down"
-	OpQuadletState   = "/v1/quadlet/state"
-	OpMayDeploy      = "/v1/may-deploy"
 	OpPin            = "/v1/pin"
 )
 
 // QuadletApply installs a stack's Quadlet units and secrets and restarts it.
 // Units maps a file name to its content: the helper takes contents, never a
-// path to read, so nothing the daemon controls can point it at another file.
+// path to read, so nothing the worker controls can point it at another file.
 // The helper checks every unit and installs its own rendering of it.
 type QuadletApply struct {
 	Stack   string             `json:"stack"`
 	Units   map[string]string  `json:"units"`
 	Secrets []config.SecretRef `json:"secrets,omitempty"`
-	// AllowPrivate lists the private addresses the stack's containers may
-	// reach; every other private, CGNAT and link-local address is blocked.
-	AllowPrivate []string `json:"allow_private,omitempty"`
-	// Limits caps the stack's slice; nil takes the defaults.
-	Limits *config.Limits `json:"limits,omitempty"`
 }
 
 // StackCall names a stack.
@@ -95,11 +88,6 @@ type StackCall struct {
 type PinCall struct {
 	Stack  string `json:"stack"`
 	Pinned bool   `json:"pinned"`
-}
-
-// StackState lists a stack's main services and their systemd ActiveState.
-type StackState struct {
-	Services map[string]string `json:"services"`
 }
 
 // Done is the empty reply of an operation that only succeeds or fails.
@@ -117,18 +105,11 @@ var quadletExt = map[string]string{
 // StackUser is the system user a stack's containers run as.
 func StackUser(stack string) string { return "herald-" + stack }
 
-// stackNameRe matches config's stack names; the length limit keeps
+// checkStack accepts config's stack names. The length limit keeps
 // herald-<stack> within the 32 characters useradd accepts.
-var stackNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,24}$`)
-
 func checkStack(stack string) error {
-	if !stackNameRe.MatchString(stack) {
-		return refuse("stack name %q: use 1-25 lowercase letters, digits, '-' or '_'", stack)
-	}
-	// herald-helper.service, herald.service and herald-caddy are herald's
-	// own units: a stack by those names would replace them.
-	if stack == "helper" || stack == "caddy" || stack == "herald" || strings.HasPrefix(stack, "herald-") {
-		return refuse("stack name %q is reserved for herald's own units", stack)
+	if len(stack) > 25 || !config.ValidStackName(stack) {
+		return refuse("stack name %q: use 1-25 lowercase letters, digits, '-' or '_', and no name Herald reserves", stack)
 	}
 	return nil
 }
@@ -193,7 +174,7 @@ func (rt *Runtime) guard(c caller, stack string, fn func() error) error {
 			return err
 		}
 		if pinned {
-			return refuse("stack %q is pinned: deploy it as root (sudo herald deploy %s)", stack, stack)
+			return refuse("stack %q is pinned: release it with sudo herald helper unpin %s", stack, stack)
 		}
 	}
 	return fn()
@@ -205,9 +186,6 @@ func (s *Server) runtimeRoutes(mux *http.ServeMux) {
 		return
 	}
 	s.nativeRoutes(mux)
-	mux.HandleFunc("POST "+OpMayDeploy, handle(s.Logger, OpMayDeploy, func(c caller, in StackCall) (Done, error) {
-		return Done{}, rt.guard(c, in.Stack, func() error { return nil })
-	}))
 	mux.HandleFunc("POST "+OpQuadletPrepare, handle(s.Logger, OpQuadletPrepare, func(c caller, in QuadletApply) (Done, error) {
 		err := rt.guard(c, in.Stack, func() error { _, _, err := rt.checkApply(context.Background(), in); return err })
 		if err != nil {
@@ -221,12 +199,6 @@ func (s *Server) runtimeRoutes(mux *http.ServeMux) {
 	}))
 	mux.HandleFunc("POST "+OpQuadletDown, handle(s.Logger, OpQuadletDown, func(c caller, in StackCall) (Done, error) {
 		return Done{}, rt.guard(c, in.Stack, func() error { return rt.downQuadlet(context.Background(), in.Stack) })
-	}))
-	mux.HandleFunc("POST "+OpQuadletState, handle(s.Logger, OpQuadletState, func(c caller, in StackCall) (StackState, error) {
-		if err := checkStack(in.Stack); err != nil {
-			return StackState{}, err
-		}
-		return rt.quadletState(context.Background(), in.Stack)
 	}))
 	mux.HandleFunc("POST "+OpPin, handle(s.Logger, OpPin, func(c caller, in PinCall) (Done, error) {
 		if c != callerRoot {
@@ -266,12 +238,6 @@ func (rt *Runtime) checkApply(ctx context.Context, in QuadletApply) (*quadletPla
 	}
 	if err := checkSecretRefs(in.Stack, in.Secrets); err != nil {
 		return nil, nil, err
-	}
-	if err := checkAllowPrivate(in.AllowPrivate); err != nil {
-		return nil, nil, err
-	}
-	if err := config.ValidateLimits(in.Limits); err != nil {
-		return nil, nil, refuse("%v", err)
 	}
 	if err := rt.checkCollisions(ctx, in.Stack, in.Units); err != nil {
 		return nil, nil, err
@@ -331,11 +297,10 @@ func (rt *Runtime) applyQuadlet(ctx context.Context, in QuadletApply) error {
 	// stack starts. The limits cap the stack's slice: every container and
 	// conmon of the stack together. Without MemorySwapMax=0 the stack would
 	// spill past MemoryMax into all of the host's swap.
-	if err := rt.setEgress(ctx, in.Stack, plan.interfaces, in.AllowPrivate); err != nil {
+	if err := rt.setEgress(ctx, in.Stack, plan.interfaces); err != nil {
 		return err
 	}
-	memory, tasks := limitsOf(in.Limits)
-	if err := run(ctx, "systemctl", "set-property", StackSlice(in.Stack), "MemoryMax="+memory, "MemorySwapMax=0", "TasksMax="+strconv.Itoa(tasks)); err != nil {
+	if err := run(ctx, "systemctl", "set-property", StackSlice(in.Stack), "MemoryMax="+memoryLimit, "MemorySwapMax=0", "TasksMax="+strconv.Itoa(tasksLimit)); err != nil {
 		return err
 	}
 	if err := rt.deliverSecrets(ctx, in.Stack, in.Secrets); err != nil {
@@ -346,6 +311,7 @@ func (rt *Runtime) applyQuadlet(ctx context.Context, in QuadletApply) error {
 	if err != nil {
 		return err
 	}
+	unused := installedImages(dir)
 	keep := map[string]bool{}
 	for _, svc := range mainServices(plan.units) {
 		keep[svc] = true
@@ -367,8 +333,15 @@ func (rt *Runtime) applyQuadlet(ctx context.Context, in QuadletApply) error {
 	if err := run(ctx, "systemctl", "daemon-reload"); err != nil {
 		return err
 	}
-	if err := restartServices(ctx, mainServices(plan.units)...); err != nil {
+	if err := rt.start(ctx, mainServices(plan.units)...); err != nil {
 		return err
+	}
+	// Each app release has its own image tag, so the disk would fill with
+	// releases. Best effort: Podman keeps an image that a container uses.
+	for _, image := range unused {
+		if !slices.Contains(installedImages(dir), image) {
+			_ = run(ctx, "podman", "image", "rm", image)
+		}
 	}
 	rt.Logger.Info("quadlet stack applied", "stack", in.Stack, "user", u.Username, "units", len(plan.units), "secrets", len(in.Secrets))
 	return nil
@@ -387,31 +360,6 @@ func (rt *Runtime) downQuadlet(ctx context.Context, stack string) error {
 		return fmt.Errorf("removing units: %w", err)
 	}
 	return run(ctx, "systemctl", "daemon-reload")
-}
-
-func (rt *Runtime) quadletState(ctx context.Context, stack string) (StackState, error) {
-	state := StackState{Services: map[string]string{}}
-	services, err := installedServices(filepath.Join(rt.QuadletDir, stack))
-	if err != nil || len(services) == 0 {
-		return state, err
-	}
-	args := append([]string{"show", "-p", "ActiveState", "--value"}, services...)
-	out, err := exec.CommandContext(ctx, "systemctl", args...).Output()
-	if err != nil {
-		for _, s := range services {
-			state.Services[s] = "unknown"
-		}
-		return state, nil
-	}
-	lines := strings.Fields(string(out))
-	for i, s := range services {
-		v := "unknown"
-		if i < len(lines) {
-			v = lines[i]
-		}
-		state.Services[s] = v
-	}
-	return state, nil
 }
 
 // checkCollisions refuses units whose names another stack, the operator's
@@ -508,17 +456,12 @@ func (rt *Runtime) ensureUser(ctx context.Context, stack string) (*user.User, er
 	return u, nil
 }
 
-// limitsOf fills unset limits with the defaults.
-func limitsOf(l *config.Limits) (memory string, tasks int) {
-	memory, tasks = config.DefaultMemoryLimit, config.DefaultTasksLimit
-	if l != nil && l.Memory != "" {
-		memory = l.Memory
-	}
-	if l != nil && l.Tasks != 0 {
-		tasks = l.Tasks
-	}
-	return memory, tasks
-}
+// Every Quadlet and native stack gets the same cap, so that one app cannot take
+// the whole server.
+const (
+	memoryLimit = "2G"
+	tasksLimit  = 1024
+)
 
 // deliverSecrets stores each secret as the Podman secret <stack>.<target> in
 // root's store, generating missing values that may be generated. Values
@@ -583,6 +526,24 @@ func installedServices(dir string) ([]string, error) {
 	return mainServices(units), nil
 }
 
+// installedImages lists the images that the units installed in dir name.
+func installedImages(dir string) []string {
+	var out []string
+	files, _ := filepath.Glob(filepath.Join(dir, "*.container"))
+	for _, file := range files {
+		data, err := os.ReadFile(file)
+		if err != nil {
+			continue
+		}
+		for line := range strings.Lines(string(data)) {
+			if image, ok := strings.CutPrefix(line, "Image="); ok {
+				out = append(out, strings.TrimSpace(image))
+			}
+		}
+	}
+	return out
+}
+
 // replaceDir swaps dir for a new root-owned directory holding exactly files.
 // The new set is written beside it and renamed into place, so the generator
 // never sees half of it.
@@ -645,6 +606,31 @@ func run(ctx context.Context, name string, args ...string) error {
 	return nil
 }
 
+// SettleTime is long enough for an app that cannot start to crash, and for
+// systemd to schedule or perform its restart.
+const SettleTime = 5 * time.Second
+
+// start restarts the services and looks again once they had time to crash.
+// systemctl reports success as soon as the process exists, also for a binary
+// of the wrong architecture and for an app that exits on a missing setting.
+func (rt *Runtime) start(ctx context.Context, services ...string) error {
+	if err := restartServices(ctx, services...); err != nil {
+		return err
+	}
+	time.Sleep(rt.Settle)
+	for _, svc := range services {
+		out, err := exec.CommandContext(ctx, "systemctl", "show", "-p", "ActiveState,NRestarts", svc).Output()
+		if err != nil {
+			return fmt.Errorf("reading the state of %s: %w", svc, err)
+		}
+		state := strings.Fields(string(out))
+		if !slices.Contains(state, "ActiveState=active") || !slices.Contains(state, "NRestarts=0") {
+			return fmt.Errorf("%s stopped after its start; the app's output is on the server: sudo journalctl -u %s", svc, svc)
+		}
+	}
+	return nil
+}
+
 // restartServices restarts a stack's services. systemctl only says that one
 // failed, so the error adds what Podman said, or where the app's output is.
 func restartServices(ctx context.Context, services ...string) error {
@@ -665,7 +651,7 @@ func restartServices(ctx context.Context, services ...string) error {
 
 // podmanErrors returns the last error Podman itself logged for each service since
 // then: a missing image, a port in use. It leaves out every other line, because
-// the daemon gets this text and an app's own output may hold the stack's
+// the worker gets this text and an app's own output may hold the stack's
 // secrets. Best-effort: without a journal the error just stays short.
 func podmanErrors(ctx context.Context, since time.Time, services []string) string {
 	_ = run(ctx, "journalctl", "--sync") // or the last lines may be missing

@@ -1,0 +1,19 @@
+[Unit]
+Description=Verify one Herald webhook
+
+[Service]
+User=hhook
+Group=herald-events
+ExecStart=/usr/local/bin/herald webhook
+StandardInput=socket
+StandardOutput=journal
+LoadCredentialEncrypted=webhook:/etc/credstore.encrypted/herald-webhook
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX
+ReadWritePaths=/run/herald-inbox
+RuntimeMaxSec=10
+MemoryMax=64M

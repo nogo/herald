@@ -1,92 +1,34 @@
-# Herald
+# Herald on one Linux server
 
-> Herald turns one server (a VPS, a Raspberry Pi, any Linux box with Docker or Podman) into a git-driven host for Docker Compose stacks, Podman Quadlet stacks and native stacks (one released binary in a systemd sandbox). A push to an app repo deploys its stack. A push to the server repo reloads config and redeploys what changed. One `config.yml` in git describes everything that runs on the server.
+Herald deploys Podman Quadlet, native and Docker Compose stacks on one server. An agent proposes infrastructure with a Git push. A human operator approves it with a passkey.
 
-Herald is a single Go binary that runs as a systemd service. It has no database and no web UI for configuration. It reacts to GitHub webhooks, or to `git push` into a bare repo on the server. It wires Caddy for TLS and routing, resolves age-encrypted secrets, and runs `docker compose up`, or asks its root helper to install Quadlet units or a native service, each running as the stack's own user. Docker or systemd owns the runtime; Herald owns the path from push to running stacks. Docker is optional: a server with only Quadlet and native stacks sets `server.proxy: quadlet`. There is no dashboard, no HTTP API and no MCP server: git and the `herald` command are the interface.
+## If you are the agent
 
-## Model
+- Edit server.json and stacks/NAME/{app.container,app,compose.yml}. Push main to herald@DOMAIN:/var/lib/herald-server/server.git.
+- Give the operator the link that the push prints. You cannot approve. Never ask for the enrollment code or a passkey.
+- Never commit a secret. Reference it in server.json and ask the operator to run: sudo herald secret set NAME/KEY
+- Report "pending" until `sudo -u herald herald status` shows a result. "deployed" means that the app still ran after 5 seconds. Check the public URL separately.
+- Never bypass a hold, a pin or an approval.
 
-- Everything Herald manages is a **stack**: a Docker Compose project (default), Podman Quadlet units (`runtime: quadlet`) or one released binary as a sandboxed system service (`runtime: native`). A stack has secrets, one source and usually a domain.
-- Quadlet stacks are path stacks. They run under rootful Podman as the user `herald-<stack>`, without root in the container, capabilities or a user namespace. Their directory holds `.container`, `.volume` and `.network` files named `<stack>` or `<stack>-*`; other Quadlet types are refused. Each `.container` needs `[Install] WantedBy=default.target` and `Network=` set to one of the stack's own `.network` files or `none`. A domain on a Quadlet stack needs `upstream:` (`host:<port>` or `<ip>:<port>`); without a domain, no Caddy is involved.
-- Native stacks live in `config.yml` alone: `native:` names the release URL and its SHA-256. The binary runs as a `DynamicUser` service; it reaches localhost and its `native.allow` addresses only.
-- A root helper (`herald-helper`) holds the secret store and installs Quadlet and native stacks. Each Quadlet stack runs as its own user `herald-<stack>` behind an egress firewall that blocks private ranges except `allow_private`. `limits` caps a Quadlet or native stack (default 2G memory, no swap, 1024 tasks). `sudo herald helper pin <stack>` lets only root deploy it.
-- `server.proxy: docker` (default) runs Caddy as caddy-docker-proxy; `quadlet` runs it as a rootless Quadlet unit and refuses compose stacks. Nothing with a domain means no Caddy at all.
-- Stack names `caddy`, `helper`, `herald` and `herald-*` are reserved.
-- The source is either `repo:` (a GitHub repo, `owner/name`) or `path:` (a directory in the server repo that contains a `compose.yml`, or Quadlet files). Never both.
-- Repo stacks track `branch:` (default `main`) or a fixed `tag:`, never both. `tag_pattern:` auto-deploys matching tag pushes and needs `branch:`.
-- A server repo push deploys a stack only with `auto_deploy: true`, and only when it changed: its `config.yml` entry (a new `tag:` or `sha256`) or, for a path stack, its directory. The first deploy of a stack is manual, whatever pushes arrive: `herald deploy <stack>` on the server. `herald down <stack>` stops it and makes the next deploy manual again. A mistake in one entry blocks only its stack. `update:` runs a script after `compose up`.
-- The same repo can be deployed several times under different stack names, branches, tags, or domains.
-- Compose projects are named `herald-<stack>`. Use plain `docker compose` / `docker logs`, `systemctl status <stack>.service` and `sudo podman ps` for Quadlet stacks, `journalctl -u herald-<stack>` for native stacks; Herald does not wrap them.
+## Facts
 
-## What a push answers
+- Files are UTF-8 with LF line ends. Invisible and control characters are refused. The diff is limited to 192 KiB.
+- release is continuous, tagged, manual or approval. It needs repo. native stacks have no repo.
+- compose and quadlet stacks with repo need @IMAGE@. compose builds the Dockerfile. quadlet pulls ghcr.io/OWNER/REPO:COMMIT.
+- Bind apps to 127.0.0.1 on a port from 1024. domain and port publish the app over HTTPS.
+- quadlet and native apps reach the internet, but no private address. native apps also reach localhost and take no arguments.
+- Commands on the server, as sudo -u herald herald: status, sync, deploy NAME, down NAME.
+- Run down NAME before you delete a stack from the repository.
 
-`git push` to a bare server repo waits for the deploys and prints the result as `remote:` lines. The last one is `herald-receipt: ` and one line of JSON: `commit`, `outcome` (`success`, `failure`, `pending`), `message`, and per stack `stack`, `outcome`, `step`, `state`, `version`, `message`. A stack's `outcome` is `deployed` (running 10 seconds after its start), `blocked` (a check failed, the old version still runs: fix the message and push), `failed` (the app may be down: act now), `needs deploy` (nothing is wrong, a person runs the command in the message) or `deploying`. `git push` exits 0 even when a deploy failed: read `outcome`. On GitHub, read the commit status `herald/<server name>` on the server-repo commit, or `herald/<server name>/<stack>` on the app-repo commit.
+## Setup
 
-## Minimal config
-
-```yaml
-server:
-  name: srv1
-  deploy_domain: deploy.example.com   # only needed with GitHub webhooks
-  services_dir: /opt/deploy
-  acme_email: ops@example.com
-
-stacks:
-  myapp:
-    repo: myorg/myapp
-    branch: main
-    domain: myapp.example.com
-    secrets:
-      - key: myapp/db_password
-        target: DB_PASSWORD
-        type: env
-        generate: alphanumeric        # created on the server at first deploy
-
-  nextcloud:
-    path: stacks/nextcloud
-    domain: cloud.example.com
-    auto_deploy: true
-
-  mail:
-    path: stacks/mail                 # Quadlet files: mail.container, mail-data.volume
-    runtime: quadlet
-    secrets:
-      - key: mail/admin_password
-        target: admin_password        # podman secret "mail.admin_password"
-        generate: alphanumeric
-```
-
-## Secrets
-
-- Secrets live age-encrypted on the server, never in the repo. Config only names them by `key`.
-- `generate:` lets the server create a value on first deploy, so nobody has to see or type it.
-- Otherwise an operator sets it on the server, as root: `sudo herald secret set <key>`. A root helper holds the store; the daemon reads only its own `herald/*` secrets.
-- `type: env` puts the value in the stack's `.env`. `type: docker-secret` writes a Docker secret file. Quadlet stacks take no `type`: each secret becomes the Podman secret `<stack>.<target>` in root's Podman store, and the unit's `Secret=` line picks env or mount. Native stacks use `type: env` or `type: credential` (a systemd credential file).
-- A Quadlet or native stack's secret keys start with `<stack>/`.
-- `sudo herald helper seal-key` seals the master key with systemd-creds, bound to the machine (and its TPM when present). Back up `/var/lib/herald/age.key` offline first.
-
-## Commands
-
-```
-herald                      Where setup stands and the command to run next
-herald init [owner/repo]    Bootstrap from a server repo (no argument: bare repo on the box)
-herald deploy <stack>|--all Deploy stacks [--json]; exits 1 if one is blocked or failed
-herald down <stack>         Stop a stack or an orphan (compose: remove containers; Quadlet: uninstall units)
-herald sync                 Pull the server repo, deploy what changed, print the receipt; exits 1 on failure
-herald status [--json]      Problems first, each with its fix, then every stack; exits 1 if action is needed
-herald secret set|list      Manage secrets (set with sudo)
-herald helper seal-key      Seal the master key to this machine
-herald helper pin <stack>   Let only root deploy a stack
-```
+- The infrastructure script provides Linux, systemd, Git, SSH, native Caddy and the runtimes. Use a fresh host.
+- The operator runs in a private terminal: sudo ./herald install SERVER DOMAIN SSH_PUBLIC_KEY [--with-docker] [--webhook]
+- --with-docker grants root-equivalent access.
+- Do not run Herald 5 scripts on this server.
 
 ## Docs
 
-- [README](https://raw.githubusercontent.com/nogo/herald/main/README.md): install, setup, commands, comparison
-- [Config reference](https://raw.githubusercontent.com/nogo/herald/main/docs/config.md): every field, routing, secrets
-- [Example: move an app from Compose to Podman](https://raw.githubusercontent.com/nogo/herald/main/examples/compose-to-podman/README.md): the server repo before and after, with every command
-- [Security model](https://raw.githubusercontent.com/nogo/herald/main/SECURITY.md): what is encrypted, isolated, and exposed
-
-## Optional
-
-- [Project goals and non-goals](https://raw.githubusercontent.com/nogo/herald/main/docs/project.md)
-- [Architecture](https://raw.githubusercontent.com/nogo/herald/main/docs/architecture.md)
+- [Configuration](https://github.com/nogo/herald/blob/main/docs/config.md)
+- [Deploy flows and recovery](https://github.com/nogo/herald/blob/main/docs/deploy.md)
+- [Security](https://github.com/nogo/herald/blob/main/docs/security.md)

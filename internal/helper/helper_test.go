@@ -22,7 +22,7 @@ func discard() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, ni
 
 func newStore(t *testing.T) *secrets.Store {
 	t.Helper()
-	s := secrets.NewSystemStore(t.TempDir())
+	s := secrets.NewStore(t.TempDir())
 	if err := s.Init(); err != nil {
 		t.Fatal(err)
 	}
@@ -49,60 +49,40 @@ func post[Out any](t *testing.T, c *http.Client, op string, in any) (Out, error)
 	return sockhttp.Post[any, Out](context.Background(), c, op, in)
 }
 
-// The daemon reads and writes its own keys, never a stack's on a server
-// without Docker; with Docker it is root-equivalent and reads them.
-func TestPolicy_DaemonOverSocket(t *testing.T) {
+// The worker never touches the store. With Docker it is root-equivalent and
+// may resolve what a Compose stack needs, still without changing anything.
+func TestPolicy_WorkerOverSocket(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("running as root: the caller is root")
+	}
 	store := newStore(t)
-	for k, v := range map[string]string{"herald/github_token": "gh", "budget/session": "s3cret"} {
-		if err := store.Set(k, v); err != nil {
-			t.Fatal(err)
-		}
+	if err := store.Set("budget/session", "s3cret"); err != nil {
+		t.Fatal(err)
 	}
 	docker := false
-	srv := &Server{Store: store, DaemonUID: os.Getuid(), DaemonHasDocker: func() bool { return docker }, Logger: discard()}
-	c := serve(t, srv)
-	daemon := secrets.NewRemoteStoreClient(c)
+	c := serve(t, &Server{Store: store, WorkerUID: os.Getuid(), WorkerHasDocker: func() bool { return docker }, Logger: discard()})
+	resolve := secrets.Call{Refs: []config.SecretRef{{Key: "budget/session", Target: "S", Type: "env"}}}
 
-	if v, err := daemon.Get("herald/github_token"); err != nil || v != "gh" {
-		t.Fatalf("own key: %q, %v", v, err)
+	if _, err := post[secrets.Reply](t, c, secrets.OpResolve, resolve); !errors.Is(err, sockhttp.ErrRefused) {
+		t.Errorf("resolve without Docker: %v, want refused", err)
 	}
-	if err := daemon.Set("herald/caddy_acme_account", "acme"); err != nil {
-		t.Fatalf("own key write: %v", err)
+	docker = true
+	out, err := post[secrets.Reply](t, c, secrets.OpResolve, resolve)
+	if err != nil || out.Env["S"] != "s3cret" {
+		t.Errorf("resolve with Docker: %v, %v", out.Env, err)
 	}
-	for name, err := range map[string]error{
-		"get stack key":    func() error { _, err := daemon.Get("budget/session"); return err }(),
-		"set stack key":    daemon.Set("budget/session", "attacker"),
-		"delete stack key": daemon.Delete("budget/session"),
-		"resolve stack key": func() error {
-			_, _, err := daemon.Resolve([]config.SecretRef{{Key: "budget/session", Target: "S", Type: "env"}})
-			return err
-		}(),
-	} {
-		if !errors.Is(err, sockhttp.ErrRefused) {
-			t.Errorf("%s: err = %v, want refused", name, err)
+	for _, op := range []string{secrets.OpGet, secrets.OpSet, secrets.OpSetIfAbsent, secrets.OpDelete, secrets.OpList} {
+		if _, err := post[secrets.Reply](t, c, op, secrets.Call{Key: "budget/session", Value: "attacker"}); !errors.Is(err, sockhttp.ErrRefused) {
+			t.Errorf("%s: %v, want refused", op, err)
 		}
 	}
 	if v, _ := store.Get("budget/session"); v != "s3cret" {
-		t.Fatalf("stack secret changed to %q", v)
-	}
-	keys, err := daemon.List()
-	if err != nil || len(keys) != 3 {
-		t.Fatalf("names stay visible: %v, %v", keys, err)
-	}
-	missing, err := daemon.MissingRequired([]config.SecretRef{{Key: "budget/session"}, {Key: "budget/other"}})
-	if err != nil || len(missing) != 1 || missing[0] != "budget/other" {
-		t.Fatalf("missing = %v, %v", missing, err)
-	}
-
-	docker = true
-	env, _, err := daemon.Resolve([]config.SecretRef{{Key: "budget/session", Target: "S", Type: "env"}})
-	if err != nil || env["S"] != "s3cret" {
-		t.Fatalf("docker daemon resolve: %v, %v", env, err)
+		t.Errorf("stack secret changed to %q", v)
 	}
 }
 
 func TestPolicy_UnknownCallerRefused(t *testing.T) {
-	srv := &Server{Store: newStore(t), DaemonUID: os.Getuid() + 1, Logger: discard()}
+	srv := &Server{Store: newStore(t), WorkerUID: os.Getuid() + 1, Logger: discard()}
 	c := serve(t, srv)
 	if os.Getuid() == 0 {
 		t.Skip("running as root: the caller is root")
@@ -113,20 +93,8 @@ func TestPolicy_UnknownCallerRefused(t *testing.T) {
 	}
 }
 
-// Root may do everything; the policy decision is a pure function of caller
-// and key, so it is tested without a root process.
-func TestPolicy_Root(t *testing.T) {
-	srv := &Server{DaemonHasDocker: func() bool { return false }}
-	if err := srv.mayReadValue(callerRoot, "budget/session"); err != nil {
-		t.Errorf("root read: %v", err)
-	}
-	if err := mayWrite(callerRoot, "budget/session"); err != nil {
-		t.Errorf("root write: %v", err)
-	}
-	if err := mayWrite(callerDaemon, "budget/session"); !errors.Is(err, errRefused) {
-		t.Errorf("daemon write: %v", err)
-	}
-}
+// running makes a fake systemctl report that every service stays up.
+const running = "case \"$*\" in *ActiveState*) echo ActiveState=active; echo NRestarts=0;; esac\n"
 
 // fakeBin puts scripts on PATH that log their argv (and stdin for
 // systemd-run, nft and podman) to the returned file and succeed.
@@ -138,6 +106,9 @@ func fakeBin(t *testing.T, failing ...string) string {
 		script := "#!/bin/sh\necho \"" + name + " $*\" >> " + log + "\n"
 		if name == "systemd-run" || name == "nft" || name == "podman" {
 			script += "printf 'stdin=' >> " + log + "; cat >> " + log + "; echo >> " + log + "\n"
+		}
+		if name == "systemctl" {
+			script += running
 		}
 		for _, f := range failing {
 			if f == name {
@@ -263,7 +234,7 @@ func TestApplyQuadlet_Refusals(t *testing.T) {
 	fakeBin(t)
 	for name, in := range map[string]QuadletApply{
 		"another stack's secret": {Stack: "mail", Units: map[string]string{"mail.container": container}, Secrets: []config.SecretRef{{Key: "budget/session", Target: "s"}}},
-		"daemon key":             {Stack: "mail", Units: map[string]string{"mail.container": container}, Secrets: []config.SecretRef{{Key: "herald/github_token", Target: "s"}}},
+		"reserved key":           {Stack: "mail", Units: map[string]string{"mail.container": container}, Secrets: []config.SecretRef{{Key: "herald/github_token", Target: "s"}}},
 		"path in unit name":      {Stack: "mail", Units: map[string]string{"../mail.container": container}},
 		"foreign unit name":      {Stack: "mail", Units: map[string]string{"caddy.container": container}},
 		"kube":                   {Stack: "mail", Units: map[string]string{"mail.kube": ""}},
@@ -321,28 +292,28 @@ func TestPin_OnlyRootDeploysAPinnedStack(t *testing.T) {
 	if err := rt.setPin("anvil", true); err != nil {
 		t.Fatal(err)
 	}
-	if err := rt.guard(callerDaemon, "anvil", noop); !errors.Is(err, errRefused) {
-		t.Fatalf("daemon on pinned stack: %v", err)
+	if err := rt.guard(callerWorker, "anvil", noop); !errors.Is(err, errRefused) {
+		t.Fatalf("worker on pinned stack: %v", err)
 	}
 	if err := rt.guard(callerRoot, "anvil", noop); err != nil {
 		t.Fatalf("root on pinned stack: %v", err)
 	}
-	if err := rt.guard(callerDaemon, "budget", noop); err != nil {
-		t.Fatalf("daemon on unpinned stack: %v", err)
+	if err := rt.guard(callerWorker, "budget", noop); err != nil {
+		t.Fatalf("worker on unpinned stack: %v", err)
 	}
 	if err := rt.setPin("anvil", false); err != nil {
 		t.Fatal(err)
 	}
-	if err := rt.guard(callerDaemon, "anvil", noop); err != nil {
-		t.Fatalf("daemon after unpin: %v", err)
+	if err := rt.guard(callerWorker, "anvil", noop); err != nil {
+		t.Fatalf("worker after unpin: %v", err)
 	}
 }
 
-func TestPin_RefusedForDaemonOverSocket(t *testing.T) {
+func TestPin_RefusedForWorkerOverSocket(t *testing.T) {
 	if os.Getuid() == 0 {
 		t.Skip("running as root")
 	}
-	srv := &Server{Store: newStore(t), DaemonUID: os.Getuid(), Runtime: newRuntime(t, newStore(t)), Logger: discard()}
+	srv := &Server{Store: newStore(t), WorkerUID: os.Getuid(), Runtime: newRuntime(t, newStore(t)), Logger: discard()}
 	c := serve(t, srv)
 	_, err := post[Done](t, c, OpPin, PinCall{Stack: "anvil", Pinned: false})
 	if !errors.Is(err, sockhttp.ErrRefused) {
@@ -360,7 +331,7 @@ func noop() error { return nil }
 // it: herald-helper.service runs as root.
 func TestGuard_ReservedNames(t *testing.T) {
 	rt := newRuntime(t, newStore(t))
-	for _, name := range []string{"helper", "caddy", "herald", "herald-x"} {
+	for _, name := range []string{"helper", "caddy", "herald", "herald-x", "events"} {
 		ran := false
 		err := rt.guard(callerRoot, name, func() error { ran = true; return nil })
 		if !errors.Is(err, errRefused) || ran {
@@ -375,20 +346,20 @@ func TestApplyQuadlet_LimitsSliceBeforeStart(t *testing.T) {
 	log := fakeBin(t)
 	rt := newRuntime(t, newStore(t))
 	err := rt.applyQuadlet(context.Background(), QuadletApply{
-		Stack: "mail-x", Units: map[string]string{"mail-x.container": container}, Limits: &config.Limits{Memory: "1G"},
+		Stack: "mail-x", Units: map[string]string{"mail-x.container": container},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	calls := readLog(t, log)
-	limit := strings.Index(calls, `systemctl set-property herald-mail\x2dx.slice MemoryMax=1G MemorySwapMax=0 TasksMax=1024`)
+	limit := strings.Index(calls, `systemctl set-property herald-mail\x2dx.slice MemoryMax=2G MemorySwapMax=0 TasksMax=1024`)
 	restart := strings.Index(calls, "restart mail-x.service")
 	if limit < 0 || limit > restart {
 		t.Fatalf("want the slice limited before the restart:\n%s", calls)
 	}
 }
 
-// A deploy that cannot start must say why, and must not hand the daemon an
+// A deploy that cannot start must say why, and must not hand the worker an
 // app's output: it may hold the stack's secrets.
 func TestApplyQuadlet_FailedStartNamesPodmansError(t *testing.T) {
 	for _, tc := range []struct {
@@ -438,7 +409,7 @@ func TestPrepareQuadlet(t *testing.T) {
 		t.Fatal(err)
 	}
 	rt := newRuntime(t, newStore(t))
-	c := NewClient(serve(t, &Server{Store: rt.Store, DaemonUID: os.Getuid(), Runtime: rt, Logger: discard()}))
+	c := (&Client{http: serve(t, &Server{Store: rt.Store, WorkerUID: os.Getuid(), Runtime: rt, Logger: discard()})})
 	prepare := func(image string) error {
 		unit := strings.Replace(container, "Image=x", "Image="+image, 1)
 		return c.PrepareQuadlet(t.Context(), QuadletApply{Stack: "mail", Units: map[string]string{"mail.container": unit}})
@@ -464,16 +435,48 @@ func TestPrepareQuadlet(t *testing.T) {
 		t.Errorf("prepare installed units: %v", err)
 	}
 
-	if err := c.MayDeploy(t.Context(), "mail"); err != nil {
-		t.Errorf("unpinned: %v", err)
-	}
 	if err := rt.setPin("mail", true); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.MayDeploy(t.Context(), "mail"); !errors.Is(err, sockhttp.ErrRefused) {
-		t.Errorf("pinned: %v, want refused", err)
-	}
 	if err := prepare("here"); !errors.Is(err, sockhttp.ErrRefused) {
 		t.Errorf("prepare of a pinned stack: %v, want refused", err)
+	}
+}
+
+// systemctl restart succeeds as soon as the process exists. A deploy must not
+// report success for an app that then crashes or that systemd restarts.
+func TestApplyQuadlet_CrashAfterStartFails(t *testing.T) {
+	for name, state := range map[string]string{
+		"waiting for a restart":  "ActiveState=activating\nNRestarts=0",
+		"up between two crashes": "ActiveState=active\nNRestarts=2",
+		"gave up":                "ActiveState=failed\nNRestarts=5",
+	} {
+		t.Run(name, func(t *testing.T) {
+			log := fakeBin(t)
+			script := "#!/bin/sh\ncase \"$*\" in *ActiveState*) printf '" + state + "\n';; esac\n"
+			if err := os.WriteFile(filepath.Join(filepath.Dir(log), "systemctl"), []byte(script), 0755); err != nil {
+				t.Fatal(err)
+			}
+			err := newRuntime(t, newStore(t)).applyQuadlet(t.Context(), QuadletApply{Stack: "mail", Units: map[string]string{"mail.container": container}})
+			if err == nil || !strings.Contains(err.Error(), "stopped after its start") {
+				t.Fatalf("err = %v, want the crash reported", err)
+			}
+		})
+	}
+}
+
+// Every app release has its own image tag. The one that a release replaces goes.
+func TestApplyQuadlet_RemovesReplacedImage(t *testing.T) {
+	log := fakeBin(t)
+	rt := newRuntime(t, newStore(t))
+	for _, tag := range []string{"one", "two", "two"} {
+		unit := strings.Replace(container, "Image=x", "Image=x:"+tag, 1)
+		if err := rt.applyQuadlet(t.Context(), QuadletApply{Stack: "mail", Units: map[string]string{"mail.container": unit}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	calls := readLog(t, log)
+	if strings.Count(calls, "podman image rm x:one") != 1 || strings.Contains(calls, "image rm x:two") {
+		t.Fatalf("want only the replaced image removed:\n%s", calls)
 	}
 }

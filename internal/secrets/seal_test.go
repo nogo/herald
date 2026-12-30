@@ -72,8 +72,8 @@ func TestSeal_StoreKeepsWorkingFromSealedKey(t *testing.T) {
 	}
 
 	log, _ := os.ReadFile(argvLog)
-	if !strings.Contains(string(log), "decrypt --user --name=age.key") {
-		t.Errorf("no user-scoped decrypt in argv log:\n%s", log)
+	if !strings.Contains(string(log), "decrypt --name=age.key") {
+		t.Errorf("no decrypt in argv log:\n%s", log)
 	}
 	if strings.Contains(string(log), key) {
 		t.Errorf("the age key appeared in argv:\n%s", log)

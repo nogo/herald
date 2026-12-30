@@ -17,7 +17,7 @@ import (
 // checks the values that could reach the host or another stack, and renders
 // the unit anew with the keys that confine it: the stack user's uid and gid,
 // no capabilities, no user namespace, the stack's slice. What it installs is
-// what it checked; nothing the daemon wrote reaches systemd verbatim.
+// what it checked; nothing the worker wrote reaches systemd verbatim.
 
 // quadletKeys lists the keys a stack may set, per file type and section.
 // A key not listed is refused. Keys the helper sets itself (User, Group,
@@ -191,8 +191,8 @@ func ownName(stack, name string) bool {
 	return base == stack || strings.HasPrefix(base, stack+"-")
 }
 
-// CheckQuadlet runs the helper's unit checks without the host: the daemon
-// calls it to report a refused unit before it asks the helper.
+// CheckQuadlet runs the helper's unit checks without the host: the push
+// check calls it to refuse a unit before anyone reviews it.
 func CheckQuadlet(stack string, units map[string]string) error {
 	_, err := planQuadlet(stack, units, "0", "0")
 	return err

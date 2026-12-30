@@ -21,51 +21,47 @@ Tools run through `go run` at a pinned version, so nothing needs installing.
 ## Go
 
 ### Structure
-- A package belongs to one layer in docs/architecture.md: core, supporting or generic. Supporting packages (`compose`, `caddy`, `secrets`, `github`) never import each other, except `github` → `secrets`. Generic packages (`runner`, `git`, `ui`) import nothing from `internal/`.
-- The deploy pipeline lives once, in `deployer`. Webhook and maintenance call into it; they never repeat a step.
-- A deployment's paths, compose project name and record come from `deployer.Instance`. Nothing else joins `"repo"`, `".env"` or `"herald-"`.
-- The data dir's paths (server repo clone, its `config.yml`, bare repo, post-receive hook) come from `config.DataDir`. Nothing else joins `"repo"` or `"server.git"` onto the data dir.
+- Keep each package within the boundary in docs/architecture.md. The approval service can verify identities and submit decisions. Only the worker reconciles state.
+- Keep the deploy pipeline in internal/server. Git hooks, webhook deliveries and local commands share the same journal and policy checks.
+- Resolve repository paths in server.repo and the service settings in server.Run. Read stack files from the exact approved Git object.
 - `cmd/` parses flags, wires dependencies and prints output. Rules about stacks, routes or secrets go in `internal/`.
-- Concrete types by default. An interface is declared by its consumer, holds only the methods that consumer calls, and exists only once a second implementation exists. A test fake counts (`maintenance.stackDeployer`).
-- Dependencies arrive as exported struct fields or constructor arguments. A field that may be nil is documented on the field and falls back in one accessor (`Deployer.ui()` returns `ui.Nop()`).
-- Logic reads no environment variables. The config loader resolves env references; everything else gets its values from `config.Config`.
+- Prefer concrete types. Define interfaces in their consumer when a second implementation exists.
+- Pass dependencies explicitly. Resolve process settings at the command boundary. Keep manifest validation independent of shell expansion.
 
 ### Naming
 - Packages: one short lowercase word, named for what they provide (`secrets`, `status`), never `util` or `common`.
 - Name the domain, not the mechanism: a stack is a stack in every package. Herald dropped app/service once; don't bring back synonyms.
-- Test names: `TestThing` or `TestThing_Condition` for one behaviour (`TestRemove_ComposeDownFailurePreservesState`). The name says what must hold.
+- Test names: `TestThing` or `TestThing_Condition` for one behaviour (`TestDeploy_HeldStackStaysHeldUntilApproval`). The name says what must hold.
 
 ### Errors
 - Wrap with `%w` and a lowercase gerund for the step that failed: `fmt.Errorf("loading config: %w", err)`. Never `%v` on an error.
 - Errors the operator sees say what to do next (`"docker is not installed or not accessible; install Docker and …"`). Config validation errors name the key.
-- A failure that would leave state inconsistent is returned, not logged. A step that may fail without harm is logged at Warn, with a comment saying why it is best-effort (see `Runner.postCommitStatus`).
-- An async API reports "submitted", not "succeeded". A `DeployAsync` whose wait ended early is `deploying`; callers don't report it as success.
-- Sentinel errors (`ErrLimiterClosed`) and error types (`GitHubError`) only when a caller branches on them. Compare with `errors.Is` / `errors.As`.
+- A failure that would leave state inconsistent is returned, not logged. A step that may fail without harm is logged at Warn, with a comment saying why it is best-effort.
+- An async API reports "submitted", not "succeeded". Keep unobserved results pending.
+- Sentinel errors (`ErrNoHelper`) only when a caller branches on them. Compare with `errors.Is` / `errors.As`.
 - No `panic` except for programmer errors at init: a broken embedded template, a bad `regexp.MustCompile`.
 
 ### Concurrency and state
-- A long-running component takes its config as a `*config.Live` and calls `Load()` on every use. Never keep a `*config.Config` that outlives one request or deploy: a reload must reach every component without a restart.
-- Per-key serialisation uses one `sync.Map` of `*sync.Mutex` and `LoadOrStore` (`Deployer.DeployAsync`). A mutex field carries a comment saying what it guards.
-- State files are written to a temp file in the same directory, then `os.Rename`d. Never write the target in place.
-- Every external command gets a context: `exec.CommandContext`. Use `runner.RunCmd` / `RunCmdStream` when output goes to logs or the UI.
-- An `io.Writer` from `ui.UI` may be nil (`ui.Nop`). Code that writes to one checks for nil first.
+- Serialize worker operations with the journal lock. Keep authentication challenges bounded and short lived. A mutex field carries a comment saying what it guards.
+- Write state to a temporary file in the same directory and use os.Rename to publish it.
+- Pass a context to external commands. Bound captured output and keep app logs out of the worker.
 
 ### Tests
 - Tests check behaviour through the package's interface. `package x` internal tests are fine for unexported pure helpers; don't assert on struct internals a caller can't see.
 - Table-driven with `t.Run` once there are several input cases; one test function per behaviour otherwise.
 - Filesystem state uses `t.TempDir()`; env uses `t.Setenv`. No writes outside the temp dir, no network.
-- External binaries (`docker`, `git`) are faked by putting a script on `PATH` (`installFakeDocker`), not by putting a Go interface in front of `exec`.
-- Fixtures live in `testdata/` next to the test (`internal/config/testdata/`).
+- External binaries such as Docker are faked by putting a script on `PATH` or using local Git repositories, not by putting a Go interface in front of `exec`.
+- Fixtures live in `testdata/` next to the test when needed.
 - stdlib `testing` only: `t.Errorf` / `t.Fatalf` with got/want messages. No testify, no mock generators.
-- A bug fix starts with a test that fails for that bug's reason: the limiter and sync fixes each landed with one.
-- Never a fixed `time.Sleep` as the wait. Wait on a channel or `WaitGroup`, or poll a condition until a deadline and fail with a message (`waitForFile`).
+- A bug fix starts with a test that fails for that bug's reason.
+- Never a fixed `time.Sleep` as the wait. Wait on a channel or `WaitGroup`, or poll a condition until a deadline and fail with a message.
 
 ### Dependencies
-- The stdlib first. Current direct dependencies: cobra, age, x/term, yaml.v3. A new one needs a reason the stdlib can't meet, and `go mod tidy` must leave go.mod clean.
+- The stdlib first. Current direct dependencies: cobra, age, x/term and go-webauthn for passkey verification. A new one needs a reason the stdlib can't meet, and `go mod tidy` must leave go.mod clean.
 - Pure Go, no CGO: herald ships as one static binary.
-- Logging is `log/slog`. CLI progress goes through `ui.UI`, never `fmt.Println` from `internal/`.
+- Logging is `log/slog`. Use an explicit writer for worker progress.
 
 ## Overrides
 
-- **Comments carry the why, not just the what.** This repo comments more than Go usually does: exported fields and non-obvious branches explain the operational reason (daemon vs CLI, why best-effort). Keep that density, and update the comment in the same edit as its code. Herald runs unattended on real servers, and the next reader is usually debugging from a log line.
+- **Comments carry the why, not just the what.** This repo comments more than Go usually does: exported fields and non-obvious branches explain the operational reason (which account runs it, why best-effort). Keep that density, and update the comment in the same edit as its code. Herald runs unattended on real servers, and the next reader is usually debugging from a log line.
 - **Two-adapter test, applied to `exec`:** a fake binary on `PATH` counts as the second adapter for `docker`/`git`. Don't add a Go interface around command execution to make it testable.

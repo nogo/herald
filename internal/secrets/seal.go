@@ -12,9 +12,7 @@ import (
 
 // sealedKeyFile holds the master key encrypted with systemd-creds. It is bound
 // to this machine (TPM2 where present, else the host key), so a copy of the
-// data dir is useless elsewhere. The daemon's store is scoped to the herald
-// user, so it decrypts without root; the helper's store has system scope, so
-// only root decrypts it.
+// data dir is useless elsewhere, and only root decrypts it.
 const sealedKeyFile = "age.key.cred"
 
 // credName is embedded in the credential and checked on decrypt, so a
@@ -38,9 +36,6 @@ func (s *Store) sealed() bool {
 	_, err := os.Stat(s.sealedPath)
 	return err == nil
 }
-
-// IsRemote reports whether calls go to the herald helper.
-func (s *Store) IsRemote() bool { return s.remote != nil }
 
 // SealedKeyPath is where Seal writes the sealed master key.
 func (s *Store) SealedKeyPath() string { return s.sealedPath }
@@ -68,7 +63,7 @@ func (s *Store) Seal(ctx context.Context) error {
 
 	cctx, cancel := context.WithTimeout(ctx, credTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(cctx, "systemd-creds", s.credArgs("encrypt", "-", tmp)...)
+	cmd := exec.CommandContext(cctx, "systemd-creds", "encrypt", "--name="+credName, "-", tmp)
 	cmd.Stdin = bytes.NewReader(key)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
@@ -92,27 +87,17 @@ func (s *Store) Seal(ctx context.Context) error {
 	return nil
 }
 
-// credArgs builds a systemd-creds call in the store's scope: --user binds the
-// credential to the calling user as well as the machine.
-func (s *Store) credArgs(verb, in, out string) []string {
-	args := []string{verb}
-	if !s.systemScope {
-		args = append(args, "--user")
-	}
-	return append(args, "--name="+credName, in, out)
-}
-
 // unseal decrypts a sealed master key. The plaintext only travels over
 // stdout, never through argv or a file.
 func (s *Store) unseal(path string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), credTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "systemd-creds", s.credArgs("decrypt", path, "-")...)
+	cmd := exec.CommandContext(ctx, "systemd-creds", "decrypt", "--name="+credName, path, "-")
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
-		return nil, fmt.Errorf("decrypting sealed age key %s as this user (run herald as the user that sealed it): %w: %s", path, err, bytes.TrimSpace(stderr.Bytes()))
+		return nil, fmt.Errorf("decrypting sealed age key %s as root: %w: %s", path, err, bytes.TrimSpace(stderr.Bytes()))
 	}
 	return out, nil
 }

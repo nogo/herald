@@ -8,13 +8,13 @@ COMMIT  = "{{ exec(command='git rev-parse --short HEAD 2>/dev/null || echo unkno
 
 [tasks.build]
 description = "Build the binary"
-sources    = ["**/*.go", "go.mod", "go.sum", "mise.toml"]
+sources    = ["**/*.go", "install/**/*", "internal/approval/*", "go.mod", "go.sum", "mise.toml"]
 outputs    = ["bin/herald"]
 run = """
 DATE=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
 TAG=$(git describe --tags --exact-match 2>/dev/null || echo "")
 LDFLAGS="-s -w -X $MODULE/cmd.commit=$COMMIT -X $MODULE/cmd.tag=$TAG -X $MODULE/cmd.date=$DATE"
-go build -ldflags "$LDFLAGS" -o "$BINARY" .
+CGO_ENABLED=0 go build -trimpath -ldflags "$LDFLAGS" -o "$BINARY" .
 """
 
 [tasks.clean]
@@ -51,11 +51,7 @@ fi
 [tasks.tidy]
 description = "Check go.mod and go.sum are tidy"
 run = """
-go mod tidy
-if [ -n "$(git diff --name-only go.mod go.sum 2>/dev/null)" ]; then
-    echo "FAIL: go.mod/go.sum updated by tidy — commit the changes"
-    exit 1
-fi
+go mod tidy -diff
 """
 
 [tasks.lint]
@@ -71,22 +67,10 @@ fi
 """
 
 [tasks.boundaries]
-description = "Fail if supporting packages import each other (see docs/architecture.md)"
+description = "Keep the review service independent of deploys and secrets"
 run = """
-# Allowed exception: github -> secrets (OAuth token storage).
-VIOLATIONS=""
-for pkg in compose caddy secrets github; do
-    for other in compose caddy secrets github; do
-        [ "$pkg" = "$other" ] && continue
-        [ "$pkg" = "github" ] && [ "$other" = "secrets" ] && continue
-        if grep -rq "\"github.com/nogo/herald/internal/$other\"" "internal/$pkg/"; then
-            VIOLATIONS="$VIOLATIONS  internal/$pkg imports internal/$other\n"
-        fi
-    done
-done
-if [ -n "$VIOLATIONS" ]; then
-    echo "FAIL: supporting package boundary violations:"
-    printf "$VIOLATIONS"
+if go list -deps ./internal/approval | grep -E '^github.com/nogo/herald/(cmd|internal/(helper|server|secrets|config))$'; then
+    echo "The approval service must only handle reviews"
     exit 1
 fi
 """

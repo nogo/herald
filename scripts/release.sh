@@ -7,7 +7,7 @@ set -eu
 
 MODULE="github.com/nogo/herald"
 DIST="dist"
-TARGETS="linux/amd64 linux/arm64 darwin/amd64 darwin/arm64"
+TARGETS="linux/amd64 linux/arm64"
 
 TAG=$(git describe --tags --exact-match 2>/dev/null) || {
 	echo "ERROR: HEAD is not tagged" >&2

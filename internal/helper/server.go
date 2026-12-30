@@ -1,10 +1,10 @@
 // Package helper is the root half of herald. It holds the secret store and
 // performs the privileged steps of a deploy: creating a stack's Unix user,
-// installing its units, handing it its secrets. The herald daemon reaches it
+// installing its units, handing it its secrets. The herald worker reaches it
 // over a Unix socket and is trusted only as far as the policy here allows.
 //
-// Run it as `herald helper serve` under systemd socket activation
-// (herald-helper.socket); see scripts/install.sh.
+// systemd starts `herald helper serve` through herald-helper.socket, which
+// herald install sets up.
 package helper
 
 import (
@@ -26,14 +26,14 @@ type caller int
 const (
 	callerOther  caller = iota // anyone else: refused
 	callerRoot                 // the operator through `sudo herald ...`
-	callerDaemon               // the herald user: daemon and its CLI
+	callerWorker               // the herald user: the deploy worker
 )
 
 func (c caller) String() string {
 	switch c {
 	case callerRoot:
 		return "root"
-	case callerDaemon:
+	case callerWorker:
 		return "herald"
 	}
 	return "unknown user"
@@ -42,11 +42,11 @@ func (c caller) String() string {
 // Server answers the helper's operations.
 type Server struct {
 	Store     *secrets.Store // the root-owned store; must be local, not remote
-	DaemonUID int            // uid of the herald user
-	// DaemonHasDocker reports whether the herald user may talk to Docker.
+	WorkerUID int            // uid of the herald user
+	// WorkerHasDocker reports whether the herald user may talk to Docker.
 	// Such a user is root-equivalent, so withholding secret values from it
 	// protects nothing; on a server without Docker it must return false.
-	DaemonHasDocker func() bool
+	WorkerHasDocker func() bool
 	Runtime         *Runtime // privileged runtime steps; nil refuses runtime operations
 	Logger          *slog.Logger
 }
@@ -63,8 +63,8 @@ func (s *Server) identify(uid int) caller {
 	switch uid {
 	case 0:
 		return callerRoot
-	case s.DaemonUID:
-		return callerDaemon
+	case s.WorkerUID:
+		return callerWorker
 	}
 	return callerOther
 }
@@ -90,9 +90,7 @@ func (s *Server) Handler() http.Handler {
 		secrets.OpSetIfAbsent: s.secretSetIfAbsent,
 		secrets.OpDelete:      s.secretDelete,
 		secrets.OpList:        s.secretList,
-		secrets.OpMissing:     s.secretMissing,
 		secrets.OpResolve:     s.secretResolve,
-		secrets.OpHealth:      s.secretHealth,
 	} {
 		mux.HandleFunc("POST "+op, handle(s.Logger, op, fn))
 	}
@@ -102,7 +100,7 @@ func (s *Server) Handler() http.Handler {
 
 // handle decodes the call, refuses unknown callers, runs fn and writes the
 // reply. A policy refusal is 403 and logged with the caller, so a probing
-// daemon shows up in the journal.
+// worker shows up in the journal.
 func handle[In any, Out any](logger *slog.Logger, op string, fn func(caller, In) (Out, error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		c := callerOf(r)
@@ -129,36 +127,18 @@ func handle[In any, Out any](logger *slog.Logger, op string, fn func(caller, In)
 	}
 }
 
-// daemonKeyPrefix marks the secrets that belong to the daemon itself: GitHub
-// token, webhook secret, DNS token, ACME account backup. Every other key
-// belongs to a stack, named <stack>/<name>.
-const daemonKeyPrefix = "herald/"
-
-// mayReadValue reports whether c may see the value of key. The daemon reads
-// its own keys; a stack's values it reads only when it is root-equivalent
-// through Docker anyway.
-func (s *Server) mayReadValue(c caller, key string) error {
-	if c == callerRoot || strings.HasPrefix(key, daemonKeyPrefix) {
+// The secret store belongs to root. A worker that could change a stack secret
+// could swap it for a value it knows. It may only resolve the secrets of a
+// Compose stack, and only when it is root-equivalent through Docker anyway.
+func rootOnly(c caller) error {
+	if c == callerRoot {
 		return nil
 	}
-	if s.DaemonHasDocker != nil && s.DaemonHasDocker() {
-		return nil
-	}
-	return refuse("the herald user may not read %q; stack secrets go only to the stack", key)
-}
-
-// mayWrite reports whether c may change key. The daemon changes only its own
-// keys: a stack secret it could overwrite is one it could swap for a value it
-// knows.
-func mayWrite(c caller, key string) error {
-	if c == callerRoot || strings.HasPrefix(key, daemonKeyPrefix) {
-		return nil
-	}
-	return refuse("the herald user may not change %q; set it with: sudo herald secret set %s", key, key)
+	return refuse("only root may use the secret store; run sudo herald secret")
 }
 
 func (s *Server) secretGet(c caller, in secrets.Call) (secrets.Reply, error) {
-	if err := s.mayReadValue(c, in.Key); err != nil {
+	if err := rootOnly(c); err != nil {
 		return secrets.Reply{}, err
 	}
 	v, err := s.Store.Get(in.Key)
@@ -166,14 +146,14 @@ func (s *Server) secretGet(c caller, in secrets.Call) (secrets.Reply, error) {
 }
 
 func (s *Server) secretSet(c caller, in secrets.Call) (secrets.Reply, error) {
-	if err := mayWrite(c, in.Key); err != nil {
+	if err := rootOnly(c); err != nil {
 		return secrets.Reply{}, err
 	}
 	return secrets.Reply{}, s.Store.Set(in.Key, in.Value)
 }
 
 func (s *Server) secretSetIfAbsent(c caller, in secrets.Call) (secrets.Reply, error) {
-	if err := mayWrite(c, in.Key); err != nil {
+	if err := rootOnly(c); err != nil {
 		return secrets.Reply{}, err
 	}
 	written, err := s.Store.SetIfAbsent(in.Key, in.Value)
@@ -181,35 +161,27 @@ func (s *Server) secretSetIfAbsent(c caller, in secrets.Call) (secrets.Reply, er
 }
 
 func (s *Server) secretDelete(c caller, in secrets.Call) (secrets.Reply, error) {
-	if err := mayWrite(c, in.Key); err != nil {
+	if err := rootOnly(c); err != nil {
 		return secrets.Reply{}, err
 	}
 	return secrets.Reply{}, s.Store.Delete(in.Key)
 }
 
 func (s *Server) secretList(c caller, in secrets.Call) (secrets.Reply, error) {
+	if err := rootOnly(c); err != nil {
+		return secrets.Reply{}, err
+	}
 	keys, err := s.Store.List()
 	return secrets.Reply{Keys: keys}, err
 }
 
-func (s *Server) secretMissing(c caller, in secrets.Call) (secrets.Reply, error) {
-	missing, err := s.Store.MissingRequired(in.Refs)
-	return secrets.Reply{Missing: missing}, err
-}
-
 // secretResolve hands out values, and generates the missing ones that may
-// be generated. It serves compose deploys, which write the values into .env
-// files the daemon reads.
+// be generated. It serves Compose deploys, which pass the values to docker
+// compose as environment variables.
 func (s *Server) secretResolve(c caller, in secrets.Call) (secrets.Reply, error) {
-	for _, ref := range in.Refs {
-		if err := s.mayReadValue(c, ref.Key); err != nil {
-			return secrets.Reply{}, err
-		}
+	if c != callerRoot && (s.WorkerHasDocker == nil || !s.WorkerHasDocker()) {
+		return secrets.Reply{}, refuse("the herald user may not read stack secrets without Docker access")
 	}
 	env, docker, err := s.Store.Resolve(in.Refs)
 	return secrets.Reply{Env: env, Docker: docker}, err
-}
-
-func (s *Server) secretHealth(c caller, in secrets.Call) (secrets.Reply, error) {
-	return secrets.Reply{}, s.Store.HealthCheck()
 }

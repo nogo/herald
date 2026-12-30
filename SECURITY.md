@@ -12,20 +12,13 @@ if available. You can expect an initial response within a few days.
 
 ## Security Model
 
-The full trust model, credential handling, file permissions, and network security
-details live in [docs/security.md](docs/security.md). Key points:
+See [trust boundaries](docs/security.md) for credential handling and service isolation.
 
-- A **root helper** holds the secret store, encrypted with [age](https://age-encryption.org/);
-  its key can be sealed to the machine with `sudo herald helper seal-key`. The network-facing
-  daemon reads only its own `herald/*` secrets.
-- **Quadlet stacks run as their own Unix user** with an egress firewall; **native stacks**
-  run as a `DynamicUser` systemd sandbox. A compromised stack reaches only itself.
-- Docker socket access is root-equivalent. Compose stacks, and the daemon on a server with
-  Docker, are one trust domain with root.
-- The **server repo** decides what runs: root-equivalent with Docker, every unpinned stack
-  without. Pin high-value stacks with `sudo herald helper pin <stack>`.
-- Compose deploy directories under `services_dir` hold **cleartext** `.env` and
-  Docker secret files (mode 0600). Exclude them from backups or protect those backups.
+- An agent can push proposed infrastructure. The operator signs in with a passkey and verifies each decision.
+- Protect the worker, approval service and native Caddy. Anyone who controls the worker can change its journal.
+- The root helper holds the age-encrypted secret store. Use `sudo herald helper seal-key` to seal its key to the machine.
+- Each Quadlet stack has its own user. Native apps run in a systemd sandbox.
+- Docker grants root-equivalent access. It is off unless you install with `--with-docker`.
 
 ## Supported Versions
 

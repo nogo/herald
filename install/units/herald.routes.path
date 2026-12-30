@@ -1,0 +1,8 @@
+[Unit]
+Description=Watch approved Caddy routes
+
+[Path]
+PathChanged=/var/lib/herald-routes/sites.caddy
+
+[Install]
+WantedBy=multi-user.target

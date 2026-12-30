@@ -22,7 +22,7 @@ func fakeNativeBin(t *testing.T) string {
 	bin := t.TempDir()
 	log := filepath.Join(bin, "calls.log")
 	scripts := map[string]string{
-		"systemctl": "#!/bin/sh\necho \"systemctl $*\" >> " + log + "\n",
+		"systemctl": "#!/bin/sh\necho \"systemctl $*\" >> " + log + "\n" + running,
 		"systemd-creds": "#!/bin/sh\necho \"systemd-creds $*\" >> " + log + "\n" +
 			"for a; do out=$a; done\n{ printf 'CRED:'; cat; } > \"$out\"\n",
 	}
@@ -65,13 +65,12 @@ func TestApplyNative(t *testing.T) {
 	if err := rt.Store.Set("anvil/session", "s3cret"); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(rt.ResolvConf, []byte("nameserver 192.168.42.1\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
 	sum := upload(t, rt, "ELF binary")
 	err := rt.applyNative(context.Background(), NativeApply{
 		Stack: "anvil", Binary: sum,
-		Args:       []string{"--listen", "0.0.0.0:8640"},
-		Env:        map[string]string{"LOG": "info"},
-		Allow:      []string{"100.64.0.5", "10.0.0.0/8"},
-		Interfaces: []string{"wt0"},
 		Secrets: []config.SecretRef{
 			{Key: "anvil/session", Type: "env", Target: "ANVIL_SESSION_SECRET"},
 			{Key: "anvil/token", Type: "credential", Target: "ANVIL_TOKEN", Generate: "hex"},
@@ -83,17 +82,17 @@ func TestApplyNative(t *testing.T) {
 	unit := readLog(t, filepath.Join(rt.UnitDir, "herald-anvil.service"))
 	bin := filepath.Join(rt.NativeDir, "anvil", sum)
 	for _, want := range []string{
-		`ExecStart="/usr/local/bin/herald" "exec-creds" "--env" "ANVIL_SESSION_SECRET" "--" "` + bin + `" "--listen" "0.0.0.0:8640"`,
+		`ExecStart="/usr/local/bin/herald" "exec-creds" "--env" "ANVIL_SESSION_SECRET" "--" "` + bin + `"`,
 		"DynamicUser=yes",
 		"StateDirectory=herald-anvil",
-		`Environment="LOG=info"`,
 		"LoadCredentialEncrypted=ANVIL_SESSION_SECRET:" + filepath.Join(rt.CredDir, "anvil", "ANVIL_SESSION_SECRET.cred"),
 		"LoadCredentialEncrypted=ANVIL_TOKEN:" + filepath.Join(rt.CredDir, "anvil", "ANVIL_TOKEN.cred"),
-		"IPAddressDeny=any",
-		"IPAddressAllow=localhost",
-		"IPAddressAllow=100.64.0.5",
-		"IPAddressAllow=10.0.0.0/8",
-		"RestrictNetworkInterfaces=lo wt0",
+		"IPAddressDeny=10.0.0.0/8\n",
+		"IPAddressDeny=100.64.0.0/10\n",
+		"IPAddressDeny=169.254.0.0/16\n",
+		"IPAddressDeny=fc00::/7\n",
+		"IPAddressAllow=localhost\nIPAddressAllow=192.168.42.1\n",
+		"MemoryMax=2G\nMemorySwapMax=0\nTasksMax=1024\n",
 		"ProtectSystem=strict",
 		"CapabilityBoundingSet=\n",
 	} {
@@ -119,22 +118,11 @@ func TestApplyNative(t *testing.T) {
 	}
 }
 
-// Values can never add a directive: a newline is refused, and quoting keeps
-// %, $ and quotes inside the one value.
-func TestNativeUnit_ValuesStayValues(t *testing.T) {
-	unit := nativeUnit(NativeApply{
-		Stack: "anvil", Binary: strings.Repeat("a", 64),
-		Args: []string{`a"b`, "%h", "$HOME", `c\d`},
-		Env:  map[string]string{"X": `"; rm -rf /`, "Y": "a$b%c"},
-	}, "/bin/anvil", "/usr/local/bin/herald", nil)
-	for _, want := range []string{`"a\"b" "%%h" "$$HOME" "c\\d"`, `Environment="X=\"; rm -rf /"`, `Environment="Y=a$b%%c"`} {
-		if !strings.Contains(unit, want) {
-			t.Errorf("unit lacks %q:\n%s", want, unit)
-		}
-	}
-	for _, line := range strings.Split(unit, "\n") {
-		if strings.HasPrefix(line, "ExecStartPre") || strings.HasPrefix(line, "User=") {
-			t.Errorf("unexpected directive %q", line)
+// systemd expands nothing in a quoted argument, and quotes cannot end it.
+func TestQuoteUnit(t *testing.T) {
+	for in, want := range map[string]string{`a"b`: `"a\"b"`, "%h": `"%%h"`, "$HOME": `"$$HOME"`, `c\d`: `"c\\d"`} {
+		if got := quoteUnit(in); got != want {
+			t.Errorf("quoteUnit(%q) = %s, want %s", in, got, want)
 		}
 	}
 }
@@ -142,15 +130,8 @@ func TestNativeUnit_ValuesStayValues(t *testing.T) {
 func TestApplyNative_Refusals(t *testing.T) {
 	sum := strings.Repeat("a", 64)
 	for name, in := range map[string]NativeApply{
-		"newline in arg":      {Stack: "anvil", Binary: sum, Args: []string{"x\nExecStartPre=+/bin/sh"}},
-		"newline in env":      {Stack: "anvil", Binary: sum, Env: map[string]string{"A": "x\ny"}},
-		"bad env name":        {Stack: "anvil", Binary: sum, Env: map[string]string{"A=B": "x"}},
-		"hostname allow":      {Stack: "anvil", Binary: sum, Allow: []string{"any"}},
-		"unit line in a zone": {Stack: "anvil", Binary: sum, Allow: []string{"fe80::1%x\nExecStartPre=+/bin/sh"}},
-		"address with a zone": {Stack: "anvil", Binary: sum, Allow: []string{"fe80::1%eth0"}},
-		"bad interface":       {Stack: "anvil", Binary: sum, Interfaces: []string{"lo wt0"}},
 		"another stack's key": {Stack: "anvil", Binary: sum, Secrets: []config.SecretRef{{Key: "budget/x", Type: "env", Target: "X"}}},
-		"daemon key":          {Stack: "anvil", Binary: sum, Secrets: []config.SecretRef{{Key: "herald/github_token", Type: "env", Target: "X"}}},
+		"reserved key":        {Stack: "anvil", Binary: sum, Secrets: []config.SecretRef{{Key: "herald/github_token", Type: "env", Target: "X"}}},
 		"credential path":     {Stack: "anvil", Binary: sum, Secrets: []config.SecretRef{{Key: "anvil/x", Type: "credential", Target: "../age.key"}}},
 		"binary path":         {Stack: "anvil", Binary: "../../../bin/sh"},
 	} {
@@ -219,8 +200,8 @@ func TestUploadOverSocket_PinnedRefused(t *testing.T) {
 		t.Skip("running as root")
 	}
 	rt := nativeRuntime(t)
-	srv := &Server{Store: newStore(t), DaemonUID: os.Getuid(), Runtime: rt, Logger: discard()}
-	c := NewClient(serve(t, srv))
+	srv := &Server{Store: newStore(t), WorkerUID: os.Getuid(), Runtime: rt, Logger: discard()}
+	c := &Client{http: serve(t, srv)}
 	sum, err := c.UploadNative(context.Background(), "anvil", bytes.NewReader([]byte("ELF")))
 	if err != nil || len(sum) != 64 {
 		t.Fatalf("upload: %q, %v", sum, err)
@@ -234,19 +215,3 @@ func TestUploadOverSocket_PinnedRefused(t *testing.T) {
 }
 
 func timeAt(unix int64) time.Time { return time.Unix(unix, 0) }
-
-func TestNativeUnit_Limits(t *testing.T) {
-	sum := strings.Repeat("a", 64)
-	def := nativeUnit(NativeApply{Stack: "anvil", Binary: sum}, "/bin/x", "/h", nil)
-	if !strings.Contains(def, "MemoryMax=2G\nMemorySwapMax=0\n") || !strings.Contains(def, "TasksMax=1024\n") {
-		t.Errorf("default limits missing:\n%s", def)
-	}
-	set := nativeUnit(NativeApply{Stack: "anvil", Binary: sum, Limits: &config.Limits{Memory: "512M", Tasks: 64}}, "/bin/x", "/h", nil)
-	if !strings.Contains(set, "MemoryMax=512M\n") || !strings.Contains(set, "TasksMax=64\n") {
-		t.Errorf("stack limits missing:\n%s", set)
-	}
-	bad := NativeApply{Stack: "anvil", Binary: sum, Limits: &config.Limits{Memory: "2G\nExecStartPre=+/bin/sh"}}
-	if err := checkNative(bad); !errors.Is(err, errRefused) {
-		t.Errorf("injected memory limit: %v, want refused", err)
-	}
-}

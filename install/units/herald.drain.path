@@ -1,0 +1,9 @@
+[Unit]
+Description=Start Herald on an app push or a decision
+
+[Path]
+DirectoryNotEmpty=/run/herald-inbox
+DirectoryNotEmpty=/var/lib/herald-decisions
+
+[Install]
+WantedBy=multi-user.target

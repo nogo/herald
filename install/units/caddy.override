@@ -1,0 +1,5 @@
+[Service]
+ExecStart=
+ExecStart=/usr/bin/caddy run --config /etc/herald/Caddyfile --adapter caddyfile
+ExecReload=
+ExecReload=/usr/bin/caddy reload --config /etc/herald/Caddyfile --adapter caddyfile

@@ -1,0 +1,237 @@
+package server
+
+import (
+	"bytes"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/nogo/herald/internal/approval"
+)
+
+// fakeDocker logs each call and answers from the given case branches.
+func fakeDocker(t *testing.T, branches string) (log string) {
+	t.Helper()
+	dir := t.TempDir()
+	log = filepath.Join(dir, "calls")
+	put(t, log, "")
+	put(t, filepath.Join(dir, "docker"), "#!/bin/sh\necho \"$*\" >>'"+log+"'\ncase \"$*\" in\n"+branches+"\n *'config --quiet') cat >/dev/null;;\nesac\n")
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	return log
+}
+
+func contents(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+func TestCompose_CrashAfterStartFails(t *testing.T) {
+	for state, ok := range map[string]bool{
+		"web running 0":                   true,
+		"web running 0\nmigrate exited 0": true,
+		"web restarting 1":                false,
+		"web running 0\nworker exited 3":  false,
+		"web dead 0":                      false,
+	} {
+		t.Run(state, func(t *testing.T) {
+			fakeDocker(t, " *' ps '*) printf '"+strings.ReplaceAll(state, "\n", `\n`)+"\\n';;")
+			err := server{dir: t.TempDir()}.compose(t.Context(), "web", "services: {}", nil)
+			if (err == nil) != ok {
+				t.Fatalf("err = %v, want success %v", err, ok)
+			}
+		})
+	}
+}
+
+// Compose evaluates ${APP_TOKEN:?} in the file even to stop. The worker has no
+// secrets then, so stopping must not read the file.
+func TestStop_ComposeNeedsNoFileOrSecrets(t *testing.T) {
+	log := fakeDocker(t, " *' -f '*) exit 1;;")
+	if err := (server{dir: t.TempDir()}).stop(t.Context(), "web", "compose"); err != nil {
+		t.Fatal(err)
+	}
+	if got := contents(t, log); got != "compose -p herald-web down\n" {
+		t.Fatalf("calls: %s", got)
+	}
+}
+
+func TestPruneImages_KeepsCurrentAndPrevious(t *testing.T) {
+	sha := func(c string) string { return strings.Repeat(c, 40) }
+	log := fakeDocker(t, " 'image ls'*) printf '"+strings.Join([]string{sha("a"), sha("b"), sha("c"), "mine"}, `\n`)+"\\n';;")
+	server{}.pruneImages(t.Context(), "web", sha("c"), sha("b"))
+	calls := contents(t, log)
+	if strings.Count(calls, "image rm") != 1 || !strings.Contains(calls, "image rm localhost/herald-web:"+sha("a")) {
+		t.Fatalf("calls: %s", calls)
+	}
+}
+
+// The operator approves what the page shows. Text that a parser reads
+// differently from a browser never reaches the page.
+func TestReviewable(t *testing.T) {
+	for text, want := range map[string]bool{
+		"services:\n\tweb: {}\n":                    true,
+		"# Grüße · 日本\n":                            true,
+		"# harmless\r    privileged: true\n":        false,
+		"# harmless\u2028    privileged: true\n":    false,
+		"# harmless\u0085    privileged: true\n":    false,
+		"image: a # \u202eeurt :degelivirp\u202c\n": false,
+		"image: exam\u200bple\n":                    false,
+		"image: \x1b[31mred\n":                      false,
+		"image: \xff\n":                             false,
+		"nul: \x00\n":                               false,
+	} {
+		if got := reviewable(text); got != want {
+			t.Errorf("reviewable(%q) = %v, want %v", text, got, want)
+		}
+	}
+}
+
+// fixture is one server with a bare repository, one app repository and an
+// infrastructure checkout.
+type fixture struct {
+	server
+	t          *testing.T
+	app, infra string
+}
+
+func newFixture(t *testing.T) fixture {
+	t.Helper()
+	base := t.TempDir()
+	t.Setenv("HOME", base)
+	t.Setenv("CREDENTIALS_DIRECTORY", "")
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(base, ".gitconfig"))
+	put(t, filepath.Join(base, ".gitconfig"), fmt.Sprintf("[user]\n name = Operator\n email = operator@example.invalid\n[url \"file://%s/app\"]\n insteadOf = git@github.com:demo/app.git\n", base))
+	f := fixture{t: t, app: filepath.Join(base, "app"), infra: filepath.Join(base, "infra")}
+	f.server = server{
+		dir: filepath.Join(base, "data"), id: "test", origin: "https://review.example.com", out: new(bytes.Buffer),
+		routes: filepath.Join(base, "sites.caddy"), inbox: filepath.Join(base, "inbox"),
+		reviews: approval.Paths{Inbox: filepath.Join(base, "pending.json"), Decisions: filepath.Join(base, "decisions")},
+	}
+	for _, dir := range []string{f.inbox, f.reviews.Decisions} {
+		if err := os.Mkdir(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := f.init(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{f.app, f.infra} {
+		git(t, base, true, "init", "-b", "main", dir)
+	}
+	put(t, filepath.Join(f.app, "Dockerfile"), "FROM scratch\n")
+	f.commit(f.app)
+	return f
+}
+
+func (f fixture) commit(dir string) string {
+	f.t.Helper()
+	git(f.t, dir, true, "add", ".")
+	git(f.t, dir, true, "commit", "--allow-empty", "-m", "change")
+	return git(f.t, dir, true, "rev-parse", "HEAD")
+}
+
+func (f fixture) propose(manifest string) {
+	f.t.Helper()
+	put(f.t, filepath.Join(f.infra, "server.json"), manifest)
+	put(f.t, filepath.Join(f.infra, "stacks/web/compose.yml"), "services:\n  app:\n    image: '@IMAGE@'\n")
+	f.commit(f.infra)
+	git(f.t, f.infra, true, "push", f.repo(), "main")
+}
+
+func (f fixture) run(operation, stack string) {
+	f.t.Helper()
+	if err := f.locked(f.t.Context(), operation, stack); err != nil {
+		f.t.Fatalf("%s %s: %v", operation, stack, err)
+	}
+}
+
+func (f fixture) decide(action string) {
+	f.t.Helper()
+	items, err := f.reviews.List()
+	if err != nil || len(items) != 1 {
+		f.t.Fatalf("pending: %v %+v", err, items)
+	}
+	if err := f.reviews.Decide(items[0], action); err != nil {
+		f.t.Fatal(err)
+	}
+	f.run("drain", "")
+}
+
+const protected = `{"server":"test","stacks":{"web":{"runtime":"compose","repo":"demo/app","branch":"main","release":"approval","domain":"web.example.com","port":8080}}}`
+
+// Asking for a release of a stopped stack is not the release itself. Caddy
+// must not route to its port until the operator approves.
+func TestDeploy_HeldStackStaysHeldUntilApproval(t *testing.T) {
+	log := fakeDocker(t, "")
+	f := newFixture(t)
+	f.propose(protected)
+	f.decide("approve") // infrastructure
+	f.decide("approve") // first release
+	if !strings.Contains(contents(t, f.routes), "web.example.com") {
+		t.Fatal("deployed stack has no route")
+	}
+
+	f.run("down", "web")
+	f.run("deploy", "web")
+	put(t, log, "")
+	f.run("sync", "")
+	j, err := f.load()
+	if err != nil || !j.Records["web"].Held {
+		t.Fatalf("a request released the hold: %v %+v", err, j.Records)
+	}
+	// Caddy 2.6, as in Debian 13, fails to load an empty import.
+	if got := contents(t, f.routes); got == "" || strings.Contains(got, "reverse_proxy") {
+		t.Fatalf("route to a stopped stack: %s", got)
+	}
+	if got := contents(t, log); got != "" {
+		t.Fatalf("runtime calls without approval: %s", got)
+	}
+
+	f.decide("reject")
+	if j, err = f.load(); err != nil || !j.Records["web"].Held {
+		t.Fatalf("a rejection released the hold: %v %+v", err, j.Records)
+	}
+	f.run("deploy", "web")
+	f.decide("approve")
+	if j, err = f.load(); err != nil || j.Records["web"].Held || j.Records["web"].Outcome != "deployed" {
+		t.Fatalf("approval did not resume the stack: %v %+v", err, j.Records)
+	}
+	if !strings.Contains(contents(t, f.routes), "web.example.com") {
+		t.Fatal("resumed stack has no route")
+	}
+}
+
+// The path unit restarts the worker while a marker exists. A marker that stays
+// would block every later decision.
+func TestDrain_InvalidMarkerNeverApprovesOrBlocks(t *testing.T) {
+	fakeDocker(t, "")
+	f := newFixture(t)
+	f.propose(protected)
+	items, err := f.reviews.List()
+	if err != nil || len(items) != 1 {
+		t.Fatalf("pending: %v %+v", err, items)
+	}
+	for _, name := range []string{"noaction", items[0].ID + ".other", items[0].ID, ".approve"} {
+		if err := os.Mkdir(filepath.Join(f.reviews.Decisions, name), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.run("drain", "")
+	if j, err := f.load(); err != nil || j.Approved != "" || len(j.Pending) != 1 {
+		t.Fatalf("invalid marker changed the request: %v %+v", err, j)
+	}
+	if left, _ := os.ReadDir(f.reviews.Decisions); len(left) != 0 {
+		t.Fatalf("markers left: %v", left)
+	}
+	f.decide("approve")
+	if j, err := f.load(); err != nil || j.Approved == "" {
+		t.Fatalf("valid decision ignored: %v", err)
+	}
+}

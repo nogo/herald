@@ -15,8 +15,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-
-	"github.com/nogo/herald/internal/config"
 )
 
 // A Quadlet stack's containers reach the network only through the bridges
@@ -27,8 +25,8 @@ import (
 // private addresses, other stacks. The forward hook sees traffic leaving the
 // host, the input hook traffic to the host itself. The public internet stays
 // open, since pulling images needs it. Replies on connections others opened,
-// DNS to the bridge's own resolver, the host's DNS servers and the stack's
-// allow_private addresses stay allowed.
+// DNS to the bridge's own resolver and the host's DNS servers stay allowed.
+// Native stacks get the same ranges from systemd, see nativeUnit.
 
 const egressTable = "herald_egress"
 
@@ -38,28 +36,18 @@ var (
 	privateV6 = []string{"fc00::/7", "fe80::/10"}
 )
 
-// egressRule is one stack's bridges and exception list.
+// egressRule is one stack's bridges.
 type egressRule struct {
 	Interfaces []string `json:"interfaces,omitempty"`
-	Allow      []string `json:"allow,omitempty"`
-}
-
-func checkAllowPrivate(allow []string) error {
-	for _, a := range allow {
-		if !config.IsAddrOrRange(a) {
-			return refuse("allow_private %q is not an IP address or CIDR range", a)
-		}
-	}
-	return nil
 }
 
 // setEgress records a stack's rule and applies the whole table.
-func (rt *Runtime) setEgress(ctx context.Context, stack string, interfaces, allow []string) error {
+func (rt *Runtime) setEgress(ctx context.Context, stack string, interfaces []string) error {
 	rules, err := rt.loadEgress()
 	if err != nil {
 		return err
 	}
-	rules[stack] = egressRule{Interfaces: interfaces, Allow: allow}
+	rules[stack] = egressRule{Interfaces: interfaces}
 	data, err := json.MarshalIndent(rules, "", "  ")
 	if err != nil {
 		return fmt.Errorf("encoding egress rules: %w", err)
@@ -81,12 +69,6 @@ func (rt *Runtime) loadEgress() (map[string]egressRule, error) {
 	}
 	if err := json.Unmarshal(data, &rules); err != nil {
 		return nil, fmt.Errorf("decoding %s: %w", rt.EgressFile, err)
-	}
-	// Helpers before 6.0 recorded addresses with a zone unchecked. Dropping such
-	// an exception only closes the firewall further.
-	for stack, r := range rules {
-		r.Allow = slices.DeleteFunc(r.Allow, func(a string) bool { return !config.IsAddrOrRange(a) })
-		rules[stack] = r
 	}
 	return rules, nil
 }
@@ -141,7 +123,7 @@ func egressRuleset(rules map[string]egressRule, resolvers []string) string {
 	line := func(format string, a ...any) { fmt.Fprintf(&b, format+"\n", a...) }
 	var stacks []string
 	for _, s := range slices.Sorted(maps.Keys(rules)) {
-		if len(rules[s].Interfaces) > 0 { // rules of 5.0's rootless stacks carry none
+		if len(rules[s].Interfaces) > 0 { // a stack with Network=none has none
 			stacks = append(stacks, s)
 		}
 	}
@@ -175,7 +157,7 @@ func egressRuleset(rules map[string]egressRule, resolvers []string) string {
 	line("  }")
 	for _, s := range stacks {
 		var v4, v6 []string
-		for _, a := range append(slices.Clone(resolvers), rules[s].Allow...) {
+		for _, a := range resolvers {
 			if strings.Contains(a, ":") {
 				v6 = append(v6, a)
 			} else {

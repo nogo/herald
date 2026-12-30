@@ -1,0 +1,15 @@
+[Unit]
+Description=Reload Herald routes through the private Caddy admin socket
+After=caddy.service
+# Quick deploys must not disable the path unit.
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+User=caddy
+ExecStart=/usr/bin/caddy reload --config /etc/herald/Caddyfile --adapter caddyfile
+NoNewPrivileges=yes
+ProtectSystem=strict
+PrivateTmp=yes
+ProtectHome=yes
+RestrictAddressFamilies=AF_UNIX

@@ -1,0 +1,34 @@
+[Unit]
+Description=Herald helper - secrets and stack users (root)
+Documentation=https://github.com/nogo/herald
+Requires=herald-helper.socket
+After=herald-helper.socket
+
+[Service]
+Type=simple
+ExecStartPre=/usr/local/bin/herald helper restore-egress --helper-dir /var/lib/herald
+ExecStart=/usr/local/bin/herald helper serve --helper-dir /var/lib/herald --worker-user herald
+Restart=on-failure
+RestartSec=5
+
+# No ProtectKernelModules: nft may need to load nf_tables.
+# No RestrictSUIDSGID: podman unpacks images here, and most hold setuid files.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectKernelLogs=true
+ProtectClock=true
+ProtectHostname=true
+RestrictRealtime=true
+LockPersonality=true
+SystemCallArchitectures=native
+# AF_INET and AF_INET6: podman pulls a stack's images as a child of the helper.
+RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=herald-helper
+
+# Started at boot, not only on the first connection: it restores the egress
+# firewall of Quadlet stacks, whose containers wait for it.
+[Install]
+WantedBy=multi-user.target

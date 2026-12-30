@@ -1,5 +1,9 @@
 #!/bin/sh
 set -eu
+if [ -e /var/lib/herald-server ]; then
+    echo "This uninstaller only supports Herald 5." >&2
+    exit 1
+fi
 
 # Herald uninstall script
 # Usage:

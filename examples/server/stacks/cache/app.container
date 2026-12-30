@@ -1,0 +1,10 @@
+[Container]
+Image=docker.io/library/redis:7-alpine
+PublishPort=127.0.0.1:6379:6379
+Network=cache.network
+
+[Service]
+Restart=on-failure
+
+[Install]
+WantedBy=default.target

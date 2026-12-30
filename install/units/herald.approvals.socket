@@ -1,0 +1,10 @@
+[Unit]
+Description=Herald private approval socket for native Caddy
+
+[Socket]
+ListenStream=/run/herald-approvals.sock
+SocketUser=caddy
+SocketMode=0600
+
+[Install]
+WantedBy=sockets.target

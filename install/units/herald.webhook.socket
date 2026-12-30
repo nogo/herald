@@ -1,0 +1,14 @@
+[Unit]
+Description=Herald GitHub webhook behind Caddy
+
+[Socket]
+ListenStream=/run/herald-webhook.sock
+SocketUser=caddy
+SocketMode=0600
+Accept=yes
+MaxConnections=64
+# Anyone can connect through Caddy. A flood must not disable the socket.
+TriggerLimitIntervalSec=0
+
+[Install]
+WantedBy=sockets.target

@@ -19,9 +19,7 @@ const (
 	OpSetIfAbsent = "/v1/secrets/set-if-absent"
 	OpDelete      = "/v1/secrets/delete"
 	OpList        = "/v1/secrets/list"
-	OpMissing     = "/v1/secrets/missing"
 	OpResolve     = "/v1/secrets/resolve"
-	OpHealth      = "/v1/secrets/health"
 )
 
 // Call is the body of a secrets operation.
@@ -37,7 +35,6 @@ type Reply struct {
 	Value   string            `json:"value,omitempty"`
 	Written bool              `json:"written,omitempty"`
 	Keys    []string          `json:"keys,omitempty"`
-	Missing []string          `json:"missing,omitempty"`
 	Env     map[string]string `json:"env,omitempty"`
 	Docker  map[string]string `json:"docker,omitempty"`
 	Error   string            `json:"error,omitempty"`
@@ -48,12 +45,6 @@ type Reply struct {
 // key and decides which values this caller may see.
 func NewRemoteStore(socket string) *Store {
 	return &Store{remote: &remote{client: sockhttp.Client(socket, 30*time.Second)}}
-}
-
-// NewRemoteStoreClient is NewRemoteStore over a ready client, for tests and
-// callers that share one client.
-func NewRemoteStoreClient(client *http.Client) *Store {
-	return &Store{remote: &remote{client: client}}
 }
 
 type remote struct {

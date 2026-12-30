@@ -23,7 +23,8 @@ import (
 
 // A native stack is a binary run as the system service herald-<stack> with
 // DynamicUser=yes: a fresh uid per start, no writable file outside its state
-// directory, no network but localhost and the addresses its config allows.
+// directory, and the same network rule as a Quadlet stack: no private address
+// but localhost and the host's DNS servers.
 // The helper writes that unit itself from fixed fields; nothing from the
 // caller becomes a directive, only checked values inside directives.
 
@@ -38,16 +39,11 @@ const (
 const maxBinary = 512 << 20
 
 // NativeApply installs or updates a native stack. Binary is the SHA-256 the
-// helper returned for an upload; the rest mirrors config.NativeConfig.
+// helper returned for an upload; the rest are values of the unit.
 type NativeApply struct {
-	Stack      string             `json:"stack"`
-	Binary     string             `json:"binary"`
-	Args       []string           `json:"args,omitempty"`
-	Env        map[string]string  `json:"env,omitempty"`
-	Allow      []string           `json:"allow,omitempty"`
-	Interfaces []string           `json:"interfaces,omitempty"`
-	Secrets    []config.SecretRef `json:"secrets,omitempty"`
-	Limits     *config.Limits     `json:"limits,omitempty"`
+	Stack   string             `json:"stack"`
+	Binary  string             `json:"binary"`
+	Secrets []config.SecretRef `json:"secrets,omitempty"`
 }
 
 // Uploaded is the reply to a binary upload.
@@ -59,13 +55,9 @@ type Uploaded struct {
 func NativeService(stack string) string { return "herald-" + stack + ".service" }
 
 var (
-	envNameRe    = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
-	credNameRe   = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]*$`)
-	ifaceNameRe  = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,15}$`)
-	sha256HexRe  = regexp.MustCompile(`^[0-9a-f]{64}$`)
-	controlChars = func(s string) bool {
-		return strings.ContainsFunc(s, func(r rune) bool { return r < 0x20 || r == 0x7f })
-	}
+	envNameRe   = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	credNameRe  = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]*$`)
+	sha256HexRe = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
 
 func (s *Server) nativeRoutes(mux *http.ServeMux) {
@@ -136,37 +128,13 @@ func (rt *Runtime) storeBinary(stack string, body io.Reader) (string, error) {
 	return sum, nil
 }
 
-// checkNative validates every value that goes into the unit. config checks
-// the same rules for good messages; these protect the server.
+// checkNative validates every value that goes into the unit.
 func checkNative(in NativeApply) error {
 	if !sha256HexRe.MatchString(in.Binary) {
 		return refuse("binary %q is not a SHA-256 the helper returned", in.Binary)
 	}
-	for _, a := range in.Args {
-		if controlChars(a) {
-			return refuse("an argument holds a control character")
-		}
-	}
-	for k, v := range in.Env {
-		if !envNameRe.MatchString(k) || controlChars(v) {
-			return refuse("environment variable %q is not a plain one-line value", k)
-		}
-	}
-	for _, a := range in.Allow {
-		if !config.IsAddrOrRange(a) {
-			return refuse("allow %q is not an IP address or CIDR range", a)
-		}
-	}
-	for _, i := range in.Interfaces {
-		if !ifaceNameRe.MatchString(i) {
-			return refuse("interface %q is not an interface name", i)
-		}
-	}
 	if err := checkSecretKeys(in.Stack, in.Secrets); err != nil {
 		return err
-	}
-	if err := config.ValidateLimits(in.Limits); err != nil {
-		return refuse("%v", err)
 	}
 	for _, ref := range in.Secrets {
 		switch ref.Type {
@@ -197,7 +165,7 @@ func (rt *Runtime) applyNative(ctx context.Context, in NativeApply) error {
 	if err != nil {
 		return err
 	}
-	unit := nativeUnit(in, bin, rt.HeraldBin, creds)
+	unit := nativeUnit(in, bin, rt.HeraldBin, creds, nameservers(rt.ResolvConf))
 	if err := writeFileAtomic(filepath.Join(rt.UnitDir, NativeService(in.Stack)), []byte(unit), 0644); err != nil {
 		return err
 	}
@@ -207,7 +175,7 @@ func (rt *Runtime) applyNative(ctx context.Context, in NativeApply) error {
 	if err := run(ctx, "systemctl", "enable", NativeService(in.Stack)); err != nil {
 		return err
 	}
-	if err := restartServices(ctx, NativeService(in.Stack)); err != nil {
+	if err := rt.start(ctx, NativeService(in.Stack)); err != nil {
 		return err
 	}
 	rt.pruneBinaries(in.Stack, in.Binary)
@@ -302,24 +270,15 @@ func (rt *Runtime) downNative(ctx context.Context, stack string) error {
 	return run(ctx, "systemctl", "daemon-reload")
 }
 
-// quoteUnit quotes one argument of ExecStart=, where systemd also expands $NAME.
+// quoteUnit quotes one argument of ExecStart=: backslash and quote escaped, and
+// % and $ doubled, so systemd expands nothing.
 func quoteUnit(v string) string {
-	return quoteEnvironment(strings.ReplaceAll(v, "$", "$$"))
-}
-
-// quoteEnvironment quotes one value for a systemd unit line: inside double quotes,
-// with backslash and quote escaped, and % doubled so systemd expands no specifier.
-// Environment= takes a $ as it is.
-func quoteEnvironment(v string) string {
-	v = strings.ReplaceAll(v, `\`, `\\`)
-	v = strings.ReplaceAll(v, `"`, `\"`)
-	v = strings.ReplaceAll(v, "%", "%%")
-	return `"` + v + `"`
+	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`, "%", "%%", "$", "$$").Replace(v) + `"`
 }
 
 // nativeUnit renders the service. Its directives are fixed; in fills only
 // values, each checked by checkNative and quoted by quoteUnit.
-func nativeUnit(in NativeApply, bin, heraldBin string, creds map[string]string) string {
+func nativeUnit(in NativeApply, bin, heraldBin string, creds map[string]string, resolvers []string) string {
 	var b strings.Builder
 	line := func(format string, a ...any) { fmt.Fprintf(&b, format+"\n", a...) }
 	state := "herald-" + in.Stack
@@ -349,7 +308,6 @@ func nativeUnit(in NativeApply, bin, heraldBin string, creds map[string]string) 
 		}
 		exec = append(exec, "--", bin)
 	}
-	exec = append(exec, in.Args...)
 	quoted := make([]string, len(exec))
 	for i, a := range exec {
 		quoted[i] = quoteUnit(a)
@@ -365,17 +323,13 @@ func nativeUnit(in NativeApply, bin, heraldBin string, creds map[string]string) 
 	for _, k := range []string{"HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"} {
 		line("Environment=%s=%%S/%s", k, state)
 	}
-	for _, k := range slices.Sorted(maps.Keys(in.Env)) {
-		line("Environment=%s", quoteEnvironment(k+"="+in.Env[k]))
-	}
 	for _, t := range slices.Sorted(maps.Keys(creds)) {
 		line("LoadCredentialEncrypted=%s:%s", t, creds[t])
 	}
 	line("UMask=0077")
-	memory, tasks := limitsOf(in.Limits)
-	line("MemoryMax=%s", memory)
+	line("MemoryMax=%s", memoryLimit)
 	line("MemorySwapMax=0")
-	line("TasksMax=%d", tasks)
+	line("TasksMax=%d", tasksLimit)
 	line("")
 	line("NoNewPrivileges=yes")
 	line("CapabilityBoundingSet=")
@@ -403,14 +357,13 @@ func nativeUnit(in NativeApply, bin, heraldBin string, creds map[string]string) 
 	line("SystemCallErrorNumber=EPERM")
 	line("")
 	line("RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6")
-	line("IPAddressDeny=any")
-	line("IPAddressAllow=localhost")
-	for _, a := range in.Allow {
-		line("IPAddressAllow=%s", a)
+	// An allowed address wins over a denied one. Everything else is open.
+	for _, r := range slices.Concat(privateV4, privateV6) {
+		line("IPAddressDeny=%s", r)
 	}
-	if len(in.Interfaces) > 0 {
-		ifaces := append([]string{"lo"}, in.Interfaces...)
-		line("RestrictNetworkInterfaces=%s", strings.Join(ifaces, " "))
+	line("IPAddressAllow=localhost")
+	for _, a := range resolvers {
+		line("IPAddressAllow=%s", a)
 	}
 	line("")
 	line("[Install]")
@@ -420,13 +373,6 @@ func nativeUnit(in NativeApply, bin, heraldBin string, creds map[string]string) 
 
 func nativeUnitHeader(stack string) string {
 	return "# Written by the herald helper for native stack " + stack + ". Edits are overwritten on the next deploy."
-}
-
-// IsNativeUnit reports whether the helper wrote the unit file at path for stack.
-// Herald's own services and the operator's can start with herald- too.
-func IsNativeUnit(path, stack string) bool {
-	data, err := os.ReadFile(path)
-	return err == nil && strings.HasPrefix(string(data), nativeUnitHeader(stack)+"\n")
 }
 
 // checkSecretKeys keeps a stack to its own secrets: every key is

@@ -22,31 +22,20 @@ import (
 // Store manages an age-encrypted secrets file, or, made by NewRemoteStore,
 // forwards every call to the root helper that holds that file.
 type Store struct {
-	keyPath     string // path to age.key
-	sealedPath  string // path to age.key.cred, the key sealed with systemd-creds
-	secretsPath string // path to secrets.age
-	// systemScope seals the key for the whole machine (the root helper)
-	// instead of for the calling user (the herald daemon before 5.0).
-	systemScope bool
+	keyPath     string  // path to age.key
+	sealedPath  string  // path to age.key.cred, the key sealed with systemd-creds
+	secretsPath string  // path to secrets.age
 	remote      *remote // non-nil: calls go to the helper, the fields above are unused
 }
 
-// NewStore creates a Store rooted at dataDir whose key is sealed for the
-// calling user.
+// NewStore creates the root helper's Store rooted at dataDir. Its key can be
+// sealed for the machine, so only root can unseal it.
 func NewStore(dataDir string) *Store {
 	return &Store{
 		keyPath:     filepath.Join(dataDir, "age.key"),
 		sealedPath:  filepath.Join(dataDir, sealedKeyFile),
 		secretsPath: filepath.Join(dataDir, "secrets.age"),
 	}
-}
-
-// NewSystemStore creates the root helper's Store rooted at dir. Its key is
-// sealed for the machine, so only root can unseal it.
-func NewSystemStore(dir string) *Store {
-	s := NewStore(dir)
-	s.systemScope = true
-	return s
 }
 
 // Init generates the age key if it doesn't exist. If the key file has
@@ -242,41 +231,6 @@ func (s *Store) SetIfAbsent(key, value string) (bool, error) {
 	return written, err
 }
 
-// HealthCheck verifies the age key exists with secure (0600) permissions and that
-// the secrets store decrypts. It is read-only — unlike Init it does not fix
-// permissions — so it is safe for diagnosis. Returns nil when healthy.
-func (s *Store) HealthCheck() error {
-	if s.remote != nil {
-		_, err := s.remote.call(OpHealth, Call{})
-		return err
-	}
-	path := s.keyPath
-	if s.sealed() {
-		path = s.sealedPath
-	}
-	info, err := os.Stat(path)
-	if err != nil {
-		return fmt.Errorf("age key %s: %w", path, err)
-	}
-	if info.Mode().Perm() != 0600 {
-		return fmt.Errorf("age key %s has insecure permissions %#o (want 0600)", path, info.Mode().Perm())
-	}
-	if _, err := s.readSecrets(); err != nil {
-		return err
-	}
-	return nil
-}
-
-// Export returns every key and value of a local store. It exists for
-// `herald helper migrate`, which moves a pre-helper store into the helper's;
-// a remote store refuses, since the helper never hands out its whole store.
-func (s *Store) Export() (map[string]string, error) {
-	if s.remote != nil {
-		return nil, errors.New("export reads a local store only")
-	}
-	return s.readSecrets()
-}
-
 // Get retrieves a secret value by key.
 func (s *Store) Get(key string) (string, error) {
 	if s.remote != nil {
@@ -292,31 +246,6 @@ func (s *Store) Get(key string) (string, error) {
 		return "", fmt.Errorf("secret '%s' not found in store", key)
 	}
 	return val, nil
-}
-
-// MissingRequired returns the keys of refs that are absent from the store and
-// have no Generate value (i.e. they cannot be auto-created). Returns nil, nil
-// if nothing is missing.
-func (s *Store) MissingRequired(refs []config.SecretRef) ([]string, error) {
-	if s.remote != nil {
-		r, err := s.remote.call(OpMissing, Call{Refs: refs})
-		return r.Missing, err
-	}
-	secrets, err := s.readSecrets()
-	if err != nil {
-		return nil, err
-	}
-	var missing []string
-	for _, ref := range refs {
-		if ref.Generate != "" {
-			continue
-		}
-		if _, ok := secrets[ref.Key]; !ok {
-			missing = append(missing, ref.Key)
-		}
-	}
-	slices.Sort(missing)
-	return missing, nil
 }
 
 // List returns all secret keys sorted alphabetically.
