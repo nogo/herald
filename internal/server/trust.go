@@ -194,9 +194,30 @@ var errHidden = errors.New("use UTF-8 text with LF line ends and without control
 // approval page keeps the hidden line inside the comment. Bidirectional and
 // zero-width characters reorder or hide what the operator approves.
 func reviewable(text string) bool {
-	return utf8.ValidString(text) && !strings.ContainsFunc(text, func(r rune) bool {
-		return r != '\n' && r != '\t' && unicode.In(r, unicode.Cc, unicode.Cf, unicode.Zl, unicode.Zp)
-	})
+	return utf8.ValidString(text) && !strings.ContainsFunc(text, hidden)
+}
+
+func hidden(r rune) bool {
+	return r != '\n' && r != '\t' && unicode.In(r, unicode.Cc, unicode.Cf, unicode.Zl, unicode.Zp)
+}
+
+// visible spells out what reviewable refuses. A stack directory may hold a
+// README with CRLF or emoji, and the diff must still show and delete it.
+func visible(text string) string {
+	var b strings.Builder
+	for len(text) > 0 {
+		r, size := utf8.DecodeRuneInString(text)
+		switch {
+		case r == utf8.RuneError && size == 1:
+			fmt.Fprintf(&b, "<0x%02X>", text[0])
+		case hidden(r):
+			fmt.Fprintf(&b, "<%U>", r)
+		default:
+			b.WriteString(text[:size])
+		}
+		text = text[size:]
+	}
+	return b.String()
 }
 
 var envName = regexp.MustCompile(`^APP_[A-Z0-9_]+$`)

@@ -70,6 +70,8 @@ func (s server) propose(ctx context.Context, j *journal, tip string) error {
 	return s.request(j, "", infrastructure, tip, j.Approved, diff)
 }
 
+const maxDiff = 192 << 10
+
 func (s server) reviewDiff(ctx context.Context, base, tip string) (string, error) {
 	if base == "" {
 		baseTree, err := read(s.git(ctx, "hash-object", "-t", "tree", "--stdin"), 64)
@@ -78,9 +80,12 @@ func (s server) reviewDiff(ctx context.Context, base, tip string) (string, error
 		}
 		base = strings.TrimSpace(baseTree)
 	}
-	diff, err := read(s.git(ctx, "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--full-index", base, tip, "--", "server.json", "stacks"), 192<<10)
+	diff, err := read(s.git(ctx, "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--full-index", base, tip, "--", "server.json", "stacks"), maxDiff)
 	if err != nil {
 		return "", fmt.Errorf("cannot display complete infrastructure diff, split the push: %w", err)
+	}
+	if diff = visible(diff); len(diff) > maxDiff {
+		return "", errors.New("cannot display complete infrastructure diff with its hidden characters, split the push")
 	}
 	return diff, nil
 }

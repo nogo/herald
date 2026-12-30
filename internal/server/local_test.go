@@ -54,3 +54,38 @@ func TestTerminalApproval(t *testing.T) {
 		t.Fatal("web mode offered local approval")
 	}
 }
+
+// A README that Herald never reads must not make a pushed proposal impossible
+// to approve, nor impossible to delete later.
+func TestTerminalApproval_HiddenCharactersAreSpelledOut(t *testing.T) {
+	f := newFixture(t)
+	f.origin = "local"
+	out := f.out.(*bytes.Buffer)
+	put(t, filepath.Join(f.infra, "server.json"), `{"server":"test","stacks":{}}`)
+	readme := filepath.Join(f.infra, "stacks/web/README")
+	put(t, readme, "crlf\r\nteam \U0001F468\u200D\U0001F4BB\nlatin1 \xe9\n")
+	approve := func(want ...string) {
+		t.Helper()
+		rev := f.commit(f.infra)
+		git(t, f.infra, true, "push", f.repo(), "main")
+		f.run("sync", "")
+		out.Reset()
+		if err := f.confirm("", rev, strings.NewReader("yes\n")); err != nil {
+			t.Fatal(err)
+		}
+		for _, text := range want {
+			if !strings.Contains(out.String(), text) {
+				t.Errorf("diff lacks %q:\n%s", text, out)
+			}
+		}
+		f.run("drain", "")
+		if j, err := f.load(); err != nil || j.Approved != rev {
+			t.Fatalf("approved %q, want %q: %v", j.Approved, rev, err)
+		}
+	}
+	approve("+crlf<U+000D>\n", "\U0001F468<U+200D>\U0001F4BB", "latin1 <0xE9>\n")
+	if err := os.Remove(readme); err != nil {
+		t.Fatal(err)
+	}
+	approve("-crlf<U+000D>\n")
+}

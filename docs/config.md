@@ -34,7 +34,7 @@ Limits:
 - Herald reserves `herald`, `helper`, `caddy`, `events` and names that start with `herald-`.
 - A stack cannot change its runtime. Use a new name.
 - The review shows the complete diff, up to 192 KiB. Split a larger push.
-- Definitions are UTF-8 text with LF line ends. Herald refuses control and invisible characters, because the review page could show them differently from how a parser reads them.
+- Definitions are UTF-8 text with LF line ends. Herald refuses control and invisible characters, because the review page could show them differently from how a parser reads them. In other files under `stacks/`, the review spells them out, such as `<U+000D>`.
 
 ## Runtimes
 
