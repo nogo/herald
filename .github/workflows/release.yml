@@ -31,10 +31,19 @@ jobs:
 
       - uses: jdx/mise-action@1648a7812b9aeae629881980618f079932869151 # v4
 
-      - run: mise run release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - run: mise run package
+      - name: Check packaged CLI and release version
+        run: |
+          tar -xzf dist/herald_linux_amd64.tar.gz -C "$RUNNER_TEMP"
+          binary="$RUNNER_TEMP/herald_linux_amd64/herald"
+          "$binary" version | grep -F "herald $GITHUB_REF_NAME ("
+          "$binary" install --help
+          "$binary" upgrade --help
 
       - uses: actions/attest-build-provenance@a2bbfa25375fe432b6a289bc6b6cd05ecd0c4c32 # v4
         with:
-          subject-checksums: ./dist/checksums.txt
+          subject-path: dist/*.tar.gz
+
+      - run: mise exec -- scripts/release.sh publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -80,6 +80,10 @@ description = "Full local verification: vet, fmt, tidy, test, lint, boundaries"
 depends = ["vet", "fmt:check", "tidy", "test", "lint", "boundaries"]
 run = 'echo "All checks passed."'
 
+[tasks.package]
+description = "Build both Linux release archives and checksums locally"
+run = "scripts/release.sh package"
+
 [tasks.release]
 description = "Build and publish a GitHub release for the current tag"
 run = "scripts/release.sh"

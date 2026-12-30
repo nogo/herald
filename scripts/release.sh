@@ -1,57 +1,62 @@
 #!/bin/sh
+# "package" never publishes. CI attests those archives before "publish".
 set -eu
+export LC_ALL=C
+umask 022
+mode=${1:-release}
+case "$mode" in
+    package|publish|release) ;;
+    *) echo "usage: scripts/release.sh [package|publish|release]" >&2; exit 1 ;;
+esac
 
-# Build, archive, and publish a GitHub release for the current tag.
-# Usage: scripts/release.sh
-# Requires: go, tar, shasum/sha256sum, gh
-
-MODULE="github.com/nogo/herald"
-DIST="dist"
-TARGETS="linux/amd64 linux/arm64"
-
-TAG=$(git describe --tags --exact-match 2>/dev/null) || {
-	echo "ERROR: HEAD is not tagged" >&2
-	exit 1
-}
-COMMIT=$(git rev-parse --short HEAD)
-DATE=$(git log -1 --format=%cI)
-
-LDFLAGS="-s -w -X ${MODULE}/cmd.commit=${COMMIT} -X ${MODULE}/cmd.tag=${TAG} -X ${MODULE}/cmd.date=${DATE}"
-
-rm -rf "$DIST"
-
-# Cross-compile
-for target in $TARGETS; do
-	os="${target%/*}"
-	arch="${target#*/}"
-	name="herald_${os}_${arch}"
-	dir="${DIST}/${name}"
-
-	echo "Building ${os}/${arch}..."
-	mkdir -p "$dir"
-	CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" \
-		go build -trimpath -ldflags "$LDFLAGS" -o "${dir}/herald" .
-	cp LICENSE "$dir/"
-	GOOS="$os" GOARCH="$arch" scripts/licenses.sh >"${dir}/THIRD_PARTY_LICENSES"
-	tar -czf "${DIST}/${name}.tar.gz" -C "$DIST" "$name"
-	rm -rf "$dir"
-done
-
-# Checksums
-cd "$DIST"
-if command -v sha256sum >/dev/null 2>&1; then
-	sha256sum ./*.tar.gz >checksums.txt
-else
-	shasum -a 256 ./*.tar.gz >checksums.txt
+tag=$(git describe --tags --exact-match 2>/dev/null || :)
+commit=$(git rev-parse --short HEAD)
+date=$(git log -1 --format=%cI)
+epoch=$(git log -1 --format=%ct)
+dirty=$(git status --porcelain)
+if [ -n "$dirty" ]; then
+    tag=""
+    commit="$commit-dirty"
 fi
-cd ..
-
-# Publish. An annotated tag's message goes above the generated notes, so an
-# upgrade notice travels with the tag. --cleanup=verbatim keeps markdown
-# headings, which git would otherwise strip as comments:
-#   git tag -a --cleanup=verbatim v4.0.0 -F notes.md
-set -- "${DIST}"/*.tar.gz "${DIST}/checksums.txt" --generate-notes --verify-tag
-if [ "$(git cat-file -t "$TAG")" = "tag" ]; then
-	set -- "$@" --notes "$(git tag -l --format='%(contents)' "$TAG")"
+if [ "$mode" != package ]; then
+    [ -n "$tag" ] && [ "$tag" = "${GITHUB_REF_NAME:-$tag}" ] || {
+        echo "Publication requires a clean checkout at the release tag." >&2
+        exit 1
+    }
 fi
-gh release create "$TAG" "$@"
+
+module=github.com/nogo/herald
+flags="-s -w -X $module/cmd.commit=$commit -X $module/cmd.tag=$tag -X $module/cmd.date=$date"
+amd=herald_linux_amd64.tar.gz
+arm=herald_linux_arm64.tar.gz
+
+if [ "$mode" != publish ]; then
+    mkdir -p dist
+    stage=$(mktemp -d dist/.package.XXXXXXXX)
+    trap 'rm -rf "$stage"' EXIT
+    for arch in amd64 arm64; do
+        name=herald_linux_$arch
+        dir=$stage/$name
+        mkdir "$dir"
+        echo "Building linux/$arch..."
+        export CGO_ENABLED=0 GOOS=linux GOARCH=$arch
+        go build -trimpath -ldflags "$flags" -o "$dir/herald" .
+        cp LICENSE "$dir/"
+        scripts/licenses.sh > "$dir/THIRD_PARTY_LICENSES"
+        tar --sort=name --mtime="@$epoch" --owner=0 --group=0 --numeric-owner \
+            -czf "$stage/$name.tar.gz" -C "$stage" "$name"
+    done
+    (cd "$stage" && sha256sum "$amd" "$arm" > checksums.txt)
+    mv "$stage/$amd" "$stage/$arm" "$stage/checksums.txt" dist/
+fi
+
+(cd dist && sha256sum "$amd" "$arm" | cmp - checksums.txt)
+if [ "$mode" = package ]; then exit 0; fi
+
+# Publish exactly the files checked above. Keep the migration warning from
+# the annotated tag above GitHub's generated notes.
+set -- "dist/$amd" "dist/$arm" dist/checksums.txt --generate-notes --verify-tag
+if [ "$(git cat-file -t "$tag")" = tag ]; then
+    set -- "$@" --notes "$(git tag -l --format='%(contents)' "$tag")"
+fi
+gh release create "$tag" "$@"

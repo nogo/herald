@@ -16,6 +16,23 @@ Herald does not provision or harden Linux. Your infrastructure script does. It m
 - DNS for the approval domain, and open ports 80 and 443.
 - The runtimes you use: Podman and nftables for Quadlet, Docker with Compose for Compose. Native apps need only systemd.
 
+## Verify a release
+
+Use the [GitHub CLI](https://cli.github.com/manual/gh_attestation_verify) on your workstation. Choose a published v6 tag and the server architecture, `amd64` or `arm64`. In an empty directory, run the following commands. Stop if verification fails.
+
+```sh
+tag=v6.0.0
+arch=amd64
+archive="herald_linux_${arch}.tar.gz"
+gh release download "$tag" --repo nogo/herald --pattern "$archive"
+gh attestation verify "$archive" --repo nogo/herald \
+  --signer-workflow nogo/herald/.github/workflows/release.yml \
+  --source-ref "refs/tags/$tag" &&
+  tar -xzf "$archive"
+```
+
+Copy `herald_linux_ARCH/herald` to the server outside `/usr/local/bin`. For Herald 5, use the [migration guide](docs/migration.md).
+
 ## Upgrade Herald 6
 
 From a verified new release, run `sudo ./herald upgrade`. The command updates the binary and managed units together. Read [upgrade and recovery](docs/deploy.md#upgrades) before replacing any files.

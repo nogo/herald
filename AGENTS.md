@@ -19,4 +19,6 @@ Read [project](docs/project.md), [decisions](docs/next.md), [deploy flows](docs/
 
 Run `mise run check` and `mise run build` as an ordinary user. Use temporary Git repositories and fake runtime commands. Exercise approval with a software authenticator. If internal/helper changes, also test real systemd inside a disposable container. Test installer and unit changes on Debian 13, which ships Caddy 2.6 and systemd 257. Never install on the development machine.
 
+Use `mise run package` for a local rehearsal. Follow [release checks](docs/release.md) before publication.
+
 Commit, push and tag only with Danilo's permission. A push to main publishes the site. A tag publishes a release.

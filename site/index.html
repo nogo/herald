@@ -200,11 +200,12 @@ web compose <span class="hl">awaiting approval</span></pre>
 
   <section id="install" aria-labelledby="install-h">
     <h2 id="install-h">herald install</h2>
-    <p>You need a fresh host with systemd, Git, OpenSSH, native Caddy and the runtimes you use. Copy the binary and the agent's public key to it. Then run:</p>
+    <p>You need a fresh host with systemd, Git, OpenSSH, native Caddy and the runtimes you use. <a href="https://github.com/nogo/herald#verify-a-release">Verify the release</a> and copy the binary and the agent's public key to the host. Then run:</p>
     <pre class="command"><code>sudo ./herald install lab review.example.com agent.pub</code></pre>
     <p>The installer prints a code. Use it within ten minutes to create your passkey. Then the agent can push.</p>
     <ul class="links">
-      <li><a href="https://github.com/nogo/herald#readme">Installation guide</a></li>
+      <li><a href="https://github.com/nogo/herald#install">Installation guide</a></li>
+      <li><a href="https://github.com/nogo/herald/blob/main/docs/deploy.md#upgrades">Upgrade Herald 6</a></li>
       <li><a href="https://github.com/nogo/herald/blob/main/docs/config.md">Configuration</a></li>
       <li><a href="https://github.com/nogo/herald/blob/main/docs/security.md">Security</a></li>
       <li><a href="https://github.com/nogo/herald/tree/main/examples/server">Example</a></li>
