@@ -2,11 +2,13 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -82,10 +84,29 @@ func (s server) build(ctx context.Context, name, version string, spec stack) (st
 	image := "localhost/herald-" + name + ":" + version
 	c := s.docker(ctx, "build", "--tag", image, src)
 	c.Dir = src
+	started := time.Now()
 	if err := c.Run(); err != nil {
-		return "", fmt.Errorf("docker build failed for %s", version)
+		return "", s.buildError(ctx, "docker build failed for "+version, started)
 	}
 	return image, nil
+}
+
+// buildError names the command that shows the log of the failed build. Docker
+// keeps that log, so Herald does not read it. Best effort: a build that stopped
+// before it reached the builder has no log, and an old Buildx cannot list them.
+func (s server) buildError(ctx context.Context, cause string, started time.Time) error {
+	builds, _ := read(s.docker(ctx, "buildx", "history", "ls", "--filter", "status=error", "--format", "json"), 1<<20)
+	line, _, _ := strings.Cut(builds, "\n") // the newest one
+	var build struct {
+		Ref     string    // BUILDER/NODE/ID
+		Created time.Time `json:"created_at"`
+	}
+	// Buildx's own time filter compares whole seconds. An older log could be the
+	// one of another stack.
+	if json.Unmarshal([]byte(line), &build) != nil || build.Created.Before(started) {
+		return errors.New(cause)
+	}
+	return errors.New(cause + "; " + helper.OutputHint + "sudo docker buildx history logs " + path.Base(build.Ref))
 }
 
 // pruneImages removes the images of older releases. Each commit builds its own
@@ -145,8 +166,9 @@ func (s server) compose(ctx context.Context, name, definition string, spec stack
 	if fresh {
 		// up alone neither rebuilds an image that exists nor notices a changed file
 		// or file secret, and still reports success.
+		started := time.Now()
 		if err := project("build").Run(); err != nil {
-			return errors.New("building an image of compose.yml failed")
+			return s.buildError(ctx, "building an image of compose.yml failed", started)
 		}
 		up = append(up, "--force-recreate")
 	}

@@ -71,6 +71,7 @@ Where to look when something fails:
 
 - Worker: `journalctl -u herald.drain.service`
 - Caddy routes: `journalctl -u herald.routes.service`
+- Image build: the `docker buildx history logs ID` that `sudo herald` shows below the failed stack
 - App output: `journalctl -u NAME` for Quadlet, `journalctl -u herald-NAME` for native, `docker compose -p herald-NAME logs` for Compose
 
 Herald keeps app output out of its own log. It may contain secrets.

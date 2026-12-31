@@ -84,6 +84,46 @@ func TestDeploy_BuildsWithoutAWritableHome(t *testing.T) {
 	}
 }
 
+// Docker lists the newest build first. An older one belongs to another deploy.
+func TestDeploy_FailedBuildNamesItsLog(t *testing.T) {
+	const show = "→ sudo docker buildx history logs "
+	build := func(id, year string) string {
+		return `'{"ref":"default/default/` + id + `","created_at":"` + year + `-01-01T00:00:00.5Z"}' `
+	}
+	for name, tc := range map[string]struct {
+		fromApp             bool
+		builds, cause, want string
+	}{
+		"app repository": {true, build("new", "2999") + build("old", "2000"), "docker build failed for ", show + "new\n"},
+		"compose build":  {false, build("new", "2999") + build("old", "2000"), "building an image of compose.yml failed\n", show + "new\n"},
+		"only older":     {true, build("old", "2000"), "docker build failed for ", ""},
+		"no builds":      {false, "", "building an image of compose.yml failed\n", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fakeDocker(t, " 'build '*|*' build') exit 1;;\n 'buildx history ls '*) printf '%s\\n' "+tc.builds+";;")
+			f := newFixture(t)
+			f.proposeBuild(tc.fromApp)
+			items, err := f.reviews.List()
+			if err != nil || len(items) != 1 {
+				t.Fatalf("pending: %v %+v", err, items)
+			}
+			if err := f.reviews.Decide(items[0], "approve"); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.locked(t.Context(), "drain", ""); err == nil {
+				t.Fatal("failed build reported success")
+			}
+			out := f.out.(*bytes.Buffer).String()
+			if !strings.Contains(out, tc.cause) || !strings.Contains(out, tc.want) {
+				t.Errorf("want %q and %q in\n%s", tc.cause, tc.want, out)
+			}
+			if tc.want == "" && strings.Contains(out, show) {
+				t.Errorf("names the log of another build:\n%s", out)
+			}
+		})
+	}
+}
+
 // Compose evaluates ${APP_TOKEN:?} in the file even to stop. The worker has no
 // secrets then, so stopping must not read the file.
 func TestStop_ComposeNeedsNoFileOrSecrets(t *testing.T) {
