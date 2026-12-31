@@ -54,6 +54,36 @@ func TestCompose_CrashAfterStartFails(t *testing.T) {
 	}
 }
 
+// proposeBuild proposes the stack web, whose image Docker builds from the app
+// repository or from compose.yml.
+func (f fixture) proposeBuild(fromApp bool) {
+	f.t.Helper()
+	if fromApp {
+		f.propose("web", continuous)
+		return
+	}
+	f.stack("web", "runtime: compose\n")
+	put(f.t, filepath.Join(f.infra, "stacks/web/compose.yml"), "services:\n  app:\n    build: .\n")
+	f.push(true)
+}
+
+// To ask a registry about a base image, Docker writes a token to its config
+// directory. The worker's home belongs to root, so nothing may go there.
+func TestDeploy_BuildsWithoutAWritableHome(t *testing.T) {
+	for name, fromApp := range map[string]bool{"app repository": true, "compose build": false} {
+		t.Run(name, func(t *testing.T) {
+			fakeDocker(t, ` 'build '*|*' build') dir=${DOCKER_CONFIG:-$HOME/.docker}; mkdir -p "$dir" && : >"$dir/.token_seed" || exit 1;;`)
+			f := newFixture(t)
+			put(t, filepath.Join(os.Getenv("HOME"), ".docker"), "") // a file in the way stops root too
+			f.proposeBuild(fromApp)
+			f.decide("approve")
+			if got := f.web(); got.Outcome != "deployed" {
+				t.Fatalf("journal: %+v", got)
+			}
+		})
+	}
+}
+
 // Compose evaluates ${APP_TOKEN:?} in the file even to stop. The worker has no
 // secrets then, so stopping must not read the file.
 func TestStop_ComposeNeedsNoFileOrSecrets(t *testing.T) {

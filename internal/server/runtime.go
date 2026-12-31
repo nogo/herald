@@ -53,10 +53,11 @@ func (s server) apply(ctx context.Context, name string, spec stack, version, pre
 }
 
 // docker runs Docker's command line. The worker's home belongs to root, so
-// Buildx needs another place for its state.
+// Docker and Buildx need another place for their state. Without it, a build
+// fails as soon as Docker asks a registry about the base image.
 func (s server) docker(ctx context.Context, args ...string) *exec.Cmd {
 	c := command(ctx, "docker", args...)
-	c.Env = append(c.Env, "BUILDX_CONFIG="+filepath.Join(s.dir, "buildx"))
+	c.Env = append(c.Env, "DOCKER_CONFIG="+filepath.Join(s.dir, "docker"), "BUILDX_CONFIG="+filepath.Join(s.dir, "buildx"))
 	return c
 }
 
