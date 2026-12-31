@@ -74,7 +74,7 @@ Where to look when something fails:
 - Image build: the `docker buildx history logs ID` that `sudo herald` shows below the failed stack
 - App output: `journalctl -u NAME` for Quadlet, `journalctl -u herald-NAME` for native, `docker compose -p herald-NAME logs` for Compose
 
-Herald keeps app output out of its own log. It may contain secrets.
+Herald keeps app output out of its own log. It may contain secrets. When Docker fails, Herald quotes only the last line, which says why, and writes the name of a secret instead of its value.
 
 ## Recovery
 

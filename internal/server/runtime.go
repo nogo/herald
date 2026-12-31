@@ -63,6 +63,43 @@ func (s server) docker(ctx context.Context, args ...string) *exec.Cmd {
 	return c
 }
 
+// maxReply leaves room in a record for the cause and the next command.
+const maxReply = maxReason / 2
+
+// reply keeps the end of what Docker prints about a command.
+type reply []byte
+
+func (r *reply) Write(p []byte) (int, error) {
+	*r = append(*r, p...)
+	*r = slices.Delete(*r, 0, max(0, len(*r)-64<<10))
+	return len(p), nil
+}
+
+// reason is the last line, where Docker says why it failed. The lines above it
+// may be output of the app's build. The line can quote a value of compose.yml,
+// so the name of a secret replaces its value. The result starts a new line.
+func (r reply) reason(secrets map[string]string) string {
+	text := strings.TrimSpace(string(r))
+	text = strings.TrimSpace(text[strings.LastIndexByte(text, '\n')+1:])
+	// The longest value first, because another one can be a part of it.
+	names := slices.SortedFunc(maps.Keys(secrets), func(a, b string) int { return len(secrets[b]) - len(secrets[a]) })
+	for _, name := range names {
+		for line := range strings.Lines(secrets[name]) {
+			if line = strings.TrimSpace(line); line != "" {
+				text = strings.ReplaceAll(text, line, "${"+name+"}")
+			}
+		}
+	}
+	text = strings.TrimPrefix(text, "ERROR: ")
+	if text == "" {
+		return ""
+	}
+	if len(text) > maxReply { // the end says more than the start
+		text = "..." + strings.ToValidUTF8(text[len(text)-maxReply:], "")
+	}
+	return "\n" + text
+}
+
 // build turns one app commit into a local image. The app supplies the build
 // context only. The approved infrastructure supplies all run options, mounts
 // and credentials.
@@ -84,15 +121,17 @@ func (s server) build(ctx context.Context, name, version string, spec stack) (st
 	image := "localhost/herald-" + name + ":" + version
 	c := s.docker(ctx, "build", "--tag", image, src)
 	c.Dir = src
+	var said reply
+	c.Stderr = &said
 	started := time.Now()
 	if err := c.Run(); err != nil {
-		return "", s.buildError(ctx, "docker build failed for "+version, started)
+		return "", s.buildError(ctx, "docker build failed for "+version+said.reason(nil), started)
 	}
 	return image, nil
 }
 
 // buildError names the command that shows the log of the failed build. Docker
-// keeps that log, so Herald does not read it. Best effort: a build that stopped
+// keeps that log, so Herald stores no build output. Best effort: a build that stopped
 // before it reached the builder has no log, and an old Buildx cannot list them.
 func (s server) buildError(ctx context.Context, cause string, started time.Time) error {
 	builds, _ := read(s.docker(ctx, "buildx", "history", "ls", "--filter", "status=error", "--format", "json"), 1<<20)
@@ -134,30 +173,31 @@ func (s server) compose(ctx context.Context, name, definition string, spec stack
 	if err := save(path, []byte(definition), 0644); err != nil {
 		return err
 	}
-	var env []string
+	var secrets map[string]string
 	if len(spec.Secrets) > 0 {
 		client, err := helper.Dial(s.helperSocket)
 		if err != nil {
 			return err
 		}
-		vars, err := client.ResolveSecrets(ctx, name, spec.Secrets)
-		if err != nil {
+		if secrets, err = client.ResolveSecrets(ctx, name, spec.Secrets); err != nil {
 			return err
 		}
-		for k, v := range vars {
-			env = append(env, k+"="+v)
-		}
 	}
+	var said reply
 	project := func(args ...string) *exec.Cmd {
 		c := s.docker(ctx, append([]string{"compose", "-p", "herald-" + name, "-f", path}, args...)...)
-		c.Env = append(c.Env, env...)
+		for k, v := range secrets {
+			c.Env = append(c.Env, k+"="+v)
+		}
 		c.Dir = dir
+		said = nil
+		c.Stderr = &said
 		return c
 	}
 	// The answer holds the values of the secrets, so it never goes into an error.
 	model, err := read(project("config", "--format", "json"), 16<<20)
 	if err != nil {
-		return errors.New("checking approved compose.yml failed")
+		return errors.New("checking approved compose.yml failed" + said.reason(secrets))
 	}
 	if err := s.checkModel(model, dir, spec.files); err != nil {
 		return err
@@ -168,12 +208,12 @@ func (s server) compose(ctx context.Context, name, definition string, spec stack
 		// or file secret, and still reports success.
 		started := time.Now()
 		if err := project("build").Run(); err != nil {
-			return s.buildError(ctx, "building an image of compose.yml failed", started)
+			return s.buildError(ctx, "building an image of compose.yml failed"+said.reason(secrets), started)
 		}
 		up = append(up, "--force-recreate")
 	}
 	if err := project(up...).Run(); err != nil {
-		return composeError("compose up failed", name)
+		return composeError("compose up failed"+said.reason(secrets), name)
 	}
 	if err := s.settled(ctx, name); err != nil {
 		return err
@@ -266,8 +306,11 @@ func (s server) stop(ctx context.Context, name, runtime string) error {
 	case "": // only a route, and writeRoutes drops it
 		return nil
 	case "compose":
-		if err := s.project(ctx, name, "down").Run(); err != nil {
-			return composeError("compose down failed", name)
+		c := s.project(ctx, name, "down")
+		var said reply
+		c.Stderr = &said
+		if err := c.Run(); err != nil {
+			return composeError("compose down failed"+said.reason(nil), name)
 		}
 		return nil
 	}

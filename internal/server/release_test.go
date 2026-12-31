@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/nogo/herald/internal/approval"
+	"github.com/nogo/herald/internal/config"
 	"github.com/nogo/herald/internal/helper"
 )
 
@@ -94,13 +96,13 @@ func TestDeploy_FailedBuildNamesItsLog(t *testing.T) {
 		fromApp             bool
 		builds, cause, want string
 	}{
-		"app repository": {true, build("new", "2999") + build("old", "2000"), "docker build failed for ", show + "new\n"},
-		"compose build":  {false, build("new", "2999") + build("old", "2000"), "building an image of compose.yml failed\n", show + "new\n"},
+		"app repository": {true, build("new", "2999") + build("old", "2000"), "docker build failed for ", "        failed to solve: denied\n        " + show + "new\n"},
+		"compose build":  {false, build("new", "2999") + build("old", "2000"), "building an image of compose.yml failed\n", "        failed to solve: denied\n        " + show + "new\n"},
 		"only older":     {true, build("old", "2000"), "docker build failed for ", ""},
 		"no builds":      {false, "", "building an image of compose.yml failed\n", ""},
 	} {
 		t.Run(name, func(t *testing.T) {
-			fakeDocker(t, " 'build '*|*' build') exit 1;;\n 'buildx history ls '*) printf '%s\\n' "+tc.builds+";;")
+			fakeDocker(t, " 'build '*|*' build') echo 'ERROR: failed to solve: denied' >&2; exit 1;;\n 'buildx history ls '*) printf '%s\\n' "+tc.builds+";;")
 			f := newFixture(t)
 			f.proposeBuild(tc.fromApp)
 			items, err := f.reviews.List()
@@ -124,6 +126,49 @@ func TestDeploy_FailedBuildNamesItsLog(t *testing.T) {
 	}
 }
 
+// Docker's last line says what went wrong. It may quote a build argument, and
+// the lines above it may be output of the app.
+func TestCompose_FailureQuotesDockerWithoutSecrets(t *testing.T) {
+	socket := filepath.Join(t.TempDir(), "helper.sock")
+	ln, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(helper.SecretValues{Env: map[string]string{"APP_KEY": "hush", "APP_TOKEN": "hush-more\nsecond line\n", "APP_EMPTY": ""}})
+	})}
+	go srv.Serve(ln)
+	t.Cleanup(func() { srv.Close() })
+
+	for step, cause := range map[string]string{
+		"*' config '*": "checking approved compose.yml failed",
+		"*' build'":    "building an image of compose.yml failed",
+		"*' up '*":     "compose up failed",
+	} {
+		for said, want := range map[string]string{
+			`app output\n\nERROR: "/hush-more": not found\n\n`: "\n\"/${APP_TOKEN}\": not found",
+			`app output\nhush and second line`:                 "\n${APP_KEY} and ${APP_TOKEN}",
+			`app output\n` + strings.Repeat("ü", 2000) + `end`: "üend",
+			"": "",
+		} {
+			t.Run(cause+" "+said[:min(len(said), 30)], func(t *testing.T) {
+				fakeDocker(t, " "+step+") printf '%b' '"+said+"' >&2; exit 1;;")
+				err := server{dir: t.TempDir(), helperSocket: socket}.compose(t.Context(), "web", "services: {}", stack{tree: "v1", Secrets: config.Secrets{"APP_KEY": "manual"}}, true)
+				if err == nil {
+					t.Fatal("a failed step reported success")
+				}
+				got, _, _ := strings.Cut(err.Error(), "; "+helper.OutputHint)
+				if !strings.HasPrefix(got, cause) || !strings.HasSuffix(got, want) || want == "" && got != cause {
+					t.Errorf("got %q, want %q and %q", got, cause, want)
+				}
+				if strings.Contains(got, "hush") || strings.Contains(got, "app output") || len(got) > maxReason-200 {
+					t.Errorf("too much in %d bytes: %q", len(got), got)
+				}
+			})
+		}
+	}
+}
+
 // Compose evaluates ${APP_TOKEN:?} in the file even to stop. The worker has no
 // secrets then, so stopping must not read the file.
 func TestStop_ComposeNeedsNoFileOrSecrets(t *testing.T) {
@@ -133,6 +178,14 @@ func TestStop_ComposeNeedsNoFileOrSecrets(t *testing.T) {
 	}
 	if got := contents(t, log); got != "compose -p herald-web down\n" {
 		t.Fatalf("calls: %s", got)
+	}
+}
+
+func TestStop_FailureQuotesDocker(t *testing.T) {
+	fakeDocker(t, " *' down') printf 'Container web Stopping\\ncannot connect to Docker\\n' >&2; exit 1;;")
+	err := (server{dir: t.TempDir()}).stop(t.Context(), "web", "compose")
+	if err == nil || !strings.HasPrefix(err.Error(), "compose down failed\ncannot connect to Docker; ") {
+		t.Fatalf("got %v", err)
 	}
 }
 
