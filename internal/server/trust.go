@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -95,6 +97,11 @@ func (s server) checkPush(ctx context.Context, r io.Reader) error {
 	}
 	if len(stacks) == 0 && j.Approved == "" {
 		return errors.New("this push has no stack, add stacks/NAME/stack.yml")
+	}
+	for _, name := range slices.Sorted(maps.Keys(stacks)) {
+		if err := j.Records[name].keepsRuntime(stacks[name]); err != nil {
+			return fmt.Errorf("stacks/%s: %w", name, err)
+		}
 	}
 	if err = s.checkFiles(ctx, stacks); err != nil {
 		return err

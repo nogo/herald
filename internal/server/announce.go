@@ -228,21 +228,28 @@ func (s server) status(ctx context.Context, art bool) error {
 	if j.Owed.any() && !active {
 		add(news{name: s.id, text: "the worker stopped before it reached every stack", next: []string{"sudo herald sync"}, needsYou: true, failed: true})
 	}
+	// Best effort: without the manifest, stacks is empty and the journal is still
+	// right about everything else.
+	stacks, _ := s.verify(ctx, j.Approved)
 	for _, name := range slices.Sorted(maps.Keys(j.Records)) {
+		r := j.Records[name]
 		// The open request says it better.
-		if _, open := j.Pending[name]; !open || j.Records[name].Outcome != "awaiting approval" {
-			n := recordNews(name, j.Records[name], active)
-			n.more = append(n.more, j.Records[name].serves()...)
-			add(n)
+		if _, open := j.Pending[name]; open && r.Outcome == "awaiting approval" {
+			continue
 		}
+		n := recordNews(name, r, active)
+		n.more = append(n.more, r.serves()...)
+		// The worker leaves a manual stack alone, so only this line tells.
+		if spec := stacks[name]; spec.Release == "manual" && r.Outcome == "deployed" && r.Inputs != spec.tree {
+			n.text += ", an approved change waits"
+			n.next, n.needsYou = []string{"sudo herald deploy " + name}, !active
+		}
+		add(n)
 	}
-	// A manual stack has no record until its first deploy. Best effort: without
-	// the manifest, the journal is still right about everything else.
-	if stacks, err := s.verify(ctx, j.Approved); err == nil {
-		for _, name := range slices.Sorted(maps.Keys(stacks)) {
-			if _, ok := j.Records[name]; !ok {
-				add(news{name: name, text: "approved, but never deployed", next: []string{"sudo herald deploy " + name}, needsYou: !active})
-			}
+	// A manual stack has no record until its first deploy.
+	for _, name := range slices.Sorted(maps.Keys(stacks)) {
+		if _, ok := j.Records[name]; !ok {
+			add(news{name: name, text: "approved, but never deployed", next: []string{"sudo herald deploy " + name}, needsYou: !active})
 		}
 	}
 	if j.Rejected != "" {

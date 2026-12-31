@@ -12,7 +12,7 @@ Read the full revision and diff. Type `yes` to submit or press Enter to cancel. 
 
 On web hosts, follow these steps.
 
-1. The agent pushes to `main`. Git refuses a push that is not a fast-forward, does not parse, or breaks a rule for units, mounts or routes.
+1. The agent pushes to `main`. Git refuses a push that is not a fast-forward, does not parse, changes the runtime of a stack, or breaks a rule for units, mounts or routes.
 2. The push prints a link. Nothing runs yet.
 3. You sign in with your passkey and read the diff against the last approved commit.
 4. You approve or reject. Each decision needs your passkey again.
@@ -56,6 +56,7 @@ To remove a stack, run `down NAME` first. Then delete it from the repository. He
 | `sudo herald` says | Meaning |
 | --- | --- |
 | `approved, but never deployed` | A `manual` stack waits for its first `deploy NAME` |
+| `an approved change waits` | You approved a change of a `manual` stack. The old version runs until `deploy NAME` |
 | `deploying` | A worker is busy with it now |
 | `deploy was interrupted` | The worker stopped before it had a result. Run `deploy NAME` |
 | `the worker stopped before it reached every stack` | Approvals and pushes are kept. Run `sync` |

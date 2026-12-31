@@ -55,6 +55,15 @@ func (r *record) result(outcome string, err error) {
 	}
 }
 
+// keepsRuntime refuses another runtime for a stack that has one. Nothing would
+// stop what the old one started.
+func (r record) keepsRuntime(spec stack) error {
+	if r.Runtime != "" && r.Runtime != spec.Runtime {
+		return fmt.Errorf("it was deployed with %s, use a new name to change the runtime", r.Runtime)
+	}
+	return nil
+}
+
 func (s server) load() (journal, error) {
 	j := journal{Pending: map[string]approval.Request{}, Records: map[string]record{}}
 	f, err := os.Open(filepath.Join(s.dir, "journal.json"))
@@ -239,8 +248,12 @@ func (s server) release(ctx context.Context, j *journal, name string, spec stack
 		s.say(name, "waits for sudo herald deploy "+name)
 		return nil
 	}
-	if r.Runtime != "" && r.Runtime != spec.Runtime {
-		return errors.New("use a new name to change runtime")
+	if err := r.keepsRuntime(spec); err != nil {
+		// The push check refuses this, but the first deploy may end after it. The
+		// record keeps the old runtime, because down has to stop that one.
+		r.result("failed", err)
+		j.Records[name] = r
+		return errors.Join(err, s.write(*j))
 	}
 	// A fresh deploy starts every container of the stack anew, because Compose and
 	// systemd do not notice a changed file or secret. An app release is not fresh:

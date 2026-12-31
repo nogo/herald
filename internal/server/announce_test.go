@@ -222,6 +222,70 @@ func TestStatus_ManualStackAsksForItsFirstDeploy(t *testing.T) {
 	}
 }
 
+// Nothing else would tell the operator that an approved change is not live.
+func TestStatus_ManualStackAsksToDeployAnApprovedChange(t *testing.T) {
+	fakeDocker(t, "")
+	f := newFixture(t)
+	manual := strings.Replace(protected, "release: approval", "release: manual", 1)
+	f.propose("web", manual)
+	f.decide("approve")
+	f.run("deploy", "web")
+	f.propose("web", manual+"# changed\n")
+	f.decide("approve")
+	out := f.out.(*bytes.Buffer)
+	out.Reset()
+	if err := f.status(t.Context(), false); err != nil || !strings.Contains(out.String(), "1 needs you") || !strings.Contains(out.String(), "just now, an approved change waits\n") || !strings.Contains(out.String(), "→ sudo herald deploy web\n") {
+		t.Fatalf("before: %v\n%s", err, out)
+	}
+	f.run("deploy", "web")
+	out.Reset()
+	if err := f.status(t.Context(), false); err != nil || !strings.Contains(out.String(), "all quiet") {
+		t.Fatalf("after: %v\n%s", err, out)
+	}
+}
+
+// Nothing would stop what the old runtime started.
+func TestCheckPush_RefusesAnotherRuntime(t *testing.T) {
+	fakeDocker(t, "")
+	f := newFixture(t)
+	f.propose("web", continuous)
+	f.decide("approve")
+	put(t, filepath.Join(f.infra, "stacks/web/app"), "x")
+	f.stack("web", "runtime: native\n")
+	if got := f.push(false); !strings.Contains(got, "stacks/web: it was deployed with compose, use a new name to change the runtime") {
+		t.Fatalf("answer: %s", got)
+	}
+}
+
+// The first deploy may end after the push that changes the runtime was checked.
+func TestDeploy_AnotherRuntimeShowsAsFailed(t *testing.T) {
+	fakeDocker(t, "")
+	f := newFixture(t)
+	f.propose("web", continuous)
+	f.decide("approve")
+	j, err := f.load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := j.Records["web"]
+	r.Runtime = "quadlet"
+	j.Records["web"] = r
+	if err := f.write(j); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.locked(t.Context(), "deploy", "web"); err == nil {
+		t.Fatal("deployed over another runtime")
+	}
+	if got := f.web(); got.Outcome != "failed" || got.Runtime != "quadlet" || got.Version != r.Version {
+		t.Fatalf("record %+v, want a failure that still knows what runs", got)
+	}
+	out := f.out.(*bytes.Buffer)
+	out.Reset()
+	if err := f.status(t.Context(), false); err == nil || !strings.Contains(out.String(), "failed just now: it was deployed with quadlet, use a new name") {
+		t.Fatalf("status: %v\n%s", err, out)
+	}
+}
+
 func TestSync_KeepsTheTimeOfARejection(t *testing.T) {
 	fakeDocker(t, "")
 	f := newFixture(t)
