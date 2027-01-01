@@ -176,6 +176,9 @@ func TestDeploy_RoutesThatCaddyCannotLoadNeverGoLive(t *testing.T) {
 	if err := f.locked(t.Context(), "down", "web"); err == nil || !strings.Contains(err.Error(), "kept the old routes") {
 		t.Errorf("down with a broken Caddyfile: %v", err)
 	}
+	if got := f.web(); got.Outcome != "stop failed" || !got.Held {
+		t.Errorf("failed route removal reported success: %+v", got)
+	}
 	if got := contents(t, f.routes); got != live {
 		t.Errorf("live routes changed:\n%s", got)
 	}
@@ -258,5 +261,77 @@ func TestUnits(t *testing.T) {
 				t.Error(err)
 			}
 		})
+	}
+}
+
+func TestDeploy_PortStillInUseByManualStack(t *testing.T) {
+	fakeDocker(t, "")
+	f := newFixture(t)
+	const web = continuous + "release: manual\nroutes:\n  web.example.com: "
+	f.propose("web", web+"8080\n")
+	f.decide("approve")
+	f.run("deploy", "web")
+	f.stack("web", web+"8081\n")
+	f.propose("api", "routes:\n  api.example.com: 8080\n")
+	f.approveInfrastructure()
+	err := f.locked(t.Context(), "drain", "")
+	if err == nil || !strings.Contains(err.Error(), "8080") || strings.Contains(contents(t, f.routes), "api.example.com") {
+		t.Fatalf("shared a live port: %v\n%s", err, contents(t, f.routes))
+	}
+	f.run("deploy", "web")
+	f.run("sync", "")
+	if got := contents(t, f.routes); !strings.Contains(got, "api.example.com") || !strings.Contains(got, ":8081") {
+		t.Fatal(got)
+	}
+}
+
+func (f fixture) approveInfrastructure() {
+	f.t.Helper()
+	items, err := f.reviews.List()
+	if err != nil || len(items) != 1 || items[0].Kind != infrastructure || f.reviews.Decide(items[0], "approve") != nil {
+		f.t.Fatalf("pending: %v %+v", err, items)
+	}
+}
+
+func TestDeploy_FailedResumeKeepsRouteDown(t *testing.T) {
+	fakeDocker(t, " *' up '*) test -z \"$FAIL_UP\" || exit 1;;")
+	f := newFixture(t)
+	f.propose("web", continuous+"routes:\n  web.example.com: 8080\n")
+	f.decide("approve")
+	f.run("down", "web")
+	t.Setenv("FAIL_UP", "1")
+	if err := f.locked(t.Context(), "deploy", "web"); err == nil {
+		t.Fatal("resume succeeded")
+	}
+	t.Setenv("FAIL_UP", "")
+	f.run("sync", "")
+	if !f.web().Held || strings.Contains(contents(t, f.routes), "web.example.com") {
+		t.Fatal("failed resume published a route")
+	}
+	f.run("deploy", "web")
+	if f.web().Held || !strings.Contains(contents(t, f.routes), "web.example.com") {
+		t.Fatal("successful resume lost its route")
+	}
+}
+
+func TestDeploy_FailedRouteWriteKeepsPreviousRevision(t *testing.T) {
+	f := newFixture(t)
+	f.propose("web", "routes:\n  web.example.com: 8080\n")
+	f.decide("approve")
+	previous := f.web().Version
+	f.propose("web", "routes:\n  web.example.com: 8081\n")
+	f.approveInfrastructure()
+	path := f.routes
+	f.routes = filepath.Dir(path)
+	if err := f.locked(t.Context(), "drain", ""); err == nil {
+		t.Fatal("wrote routes over a directory")
+	}
+	if r := f.web(); r.Outcome != "failed" || r.Version != previous || f.status(t.Context(), false) == nil {
+		t.Fatalf("reported success: %+v", r)
+	}
+	f.routes = path
+	f.run("sync", "")
+	if !strings.Contains(contents(t, path), ":8081") {
+		t.Fatal("retry lost the new route")
 	}
 }

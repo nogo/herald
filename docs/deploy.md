@@ -47,7 +47,7 @@ One stack may take 15 minutes. If a build hangs, that stack fails and the next o
 
 In a pipe or a log, the output has no drawing and no colors. `NO_COLOR=1` turns off the colors in a terminal.
 
-A held stack with the `approval` policy stays stopped until you approve its release.
+A held stack with the `approval` policy stays stopped until you approve its release. If a resume fails, the hold stays in place. Retry with `deploy NAME`.
 
 To remove a stack, run `down NAME` first. Then delete it from the repository. Herald never stops a stack because its definition is gone.
 
@@ -83,6 +83,7 @@ Herald keeps app output out of its own log. It may contain secrets. When Docker 
 - **Rejected by mistake.** For infrastructure, push a new commit. For an app, run `deploy NAME`.
 - **Reboot.** Stacks start again by themselves. A Quadlet unit needs `WantedBy=default.target`, a Compose service needs `restart`. The helper restores the firewall before Quadlet stacks start.
 - **Lost passkey.** On the server, as root: remove `/var/lib/herald-review/operator.json`, restart `herald.approvals.service`, then run `sudo herald enroll`. Root access is the only way back in, so keep it separate from the passkey.
+- **Herald cannot write the routes.** The new process can still be running. Herald records a failure and keeps the previous successful revision. Fix the write error and retry the deployment. If `down` could not remove a route, retry `down NAME`.
 - **Caddy refuses the routes.** The stack shows `failed`, or the worker says `kept the old routes`. The live routes did not change. Fix the `.caddy` file or `/etc/herald/Caddyfile`, then run `sync`.
 - **Lost journal.** Without `/var/lib/herald-server/journal.json`, nothing is approved. Running apps continue. Run `sync` and approve again.
 

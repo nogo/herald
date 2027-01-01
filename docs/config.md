@@ -48,7 +48,7 @@ Limits:
 | `192.0.2.7:7300` | another machine. Write its address, not a name |
 | `route.caddy` | this file of the stack, in Caddy's language |
 
-Each domain and each local port belongs to one stack. A route goes live after the deploy succeeded, and `down` removes it. `sudo herald` lists all live routes.
+Each domain and each local port belongs to one stack. Before you reuse a port, deploy the change that releases it or stop the previous stack. Herald checks the routes that stacks still serve, including manual stacks. A route goes live after the deploy succeeded, and `down` removes it. `sudo herald` lists all live routes.
 
 A stack without `runtime` has routes and nothing else. Use it for a service that Herald does not run.
 

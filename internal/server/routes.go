@@ -17,7 +17,10 @@ import (
 
 // route is where Caddy sends one domain of a stack that runs. Target is the
 // value in stack.yml, Site is what Herald writes between the brackets.
-type route struct{ Target, Site string }
+type route struct {
+	Target, Site string
+	Ports        []string // local upstreams of a .caddy file
+}
 
 var (
 	digits       = regexp.MustCompile(`^[1-9][0-9]*$`)
@@ -49,20 +52,25 @@ func address(target string) (string, error) {
 // routesOf reads what each domain of a stack serves.
 func (s server) routesOf(ctx context.Context, spec stack) (map[string]route, error) {
 	routes := map[string]route{}
-	for domain, target := range spec.Routes {
+	for _, domain := range slices.Sorted(maps.Keys(spec.Routes)) {
+		target := spec.Routes[domain]
 		if isCaddyFile(target) {
 			text, err := s.text(ctx, spec, target)
 			if err != nil {
 				return nil, err
 			}
-			routes[domain] = route{target, strings.TrimSuffix(text, "\n")}
+			ports, err := checkSite(ctx, domain, text)
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", target, err)
+			}
+			routes[domain] = route{Target: target, Site: strings.TrimSuffix(text, "\n"), Ports: append([]string{}, ports...)}
 			continue
 		}
 		to, err := address(target)
 		if err != nil {
 			return nil, err
 		}
-		routes[domain] = route{target, "\treverse_proxy " + to}
+		routes[domain] = route{Target: target, Site: "\treverse_proxy " + to}
 	}
 	return routes, nil
 }
@@ -107,39 +115,98 @@ func reroute(records map[string]record, name string, routes map[string]route) ma
 	return records
 }
 
-// addRoutes returns the records as they are once the stack runs. It fails when
-// Caddy could not load the routes then.
-func (s server) addRoutes(ctx context.Context, j journal, name string, spec stack) (map[string]record, error) {
+// claimPorts uses the same ownership rule for proposals and live routes.
+func claimPorts(ctx context.Context, owners map[string]string, name string, routes map[string]route) error {
+	for domain, to := range routes {
+		ports := to.Ports
+		if digits.MatchString(to.Target) {
+			ports = []string{to.Target}
+		} else if isCaddyFile(to.Target) && ports == nil {
+			// Older journals only have the site text.
+			var err error
+			ports, err = checkSite(ctx, domain, to.Site)
+			if err != nil {
+				return err
+			}
+		}
+		for _, port := range ports {
+			if digits.MatchString(port) {
+				if err := claim(owners, "port "+port, name); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// A manual or failed stack can still serve a port that the new proposal
+// assigns elsewhere. Check surviving routes after moving domains.
+func (s server) addRoutes(ctx context.Context, j journal, name string, spec stack) (map[string]record, string, error) {
 	routes, err := s.routesOf(ctx, spec)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	records := reroute(j.Records, name, routes)
-	if len(routes) == 0 {
-		return records, nil
+	if len(routes) == 0 && len(j.Records[name].Routes) == 0 {
+		return records, "", nil
+	}
+	if len(routes) > 0 {
+		owners := map[string]string{}
+		for other, r := range records {
+			if other != name && !r.Held {
+				if err := claimPorts(ctx, owners, other, r.Routes); err != nil {
+					return nil, "", err
+				}
+			}
+		}
+		if err := claimPorts(ctx, owners, name, routes); err != nil {
+			return nil, "", fmt.Errorf("%w, move or stop the other stack first", err)
+		}
+	}
+	text, err := s.prepareRoutes(ctx, records, len(routes) > 0)
+	return records, text, err
+}
+
+// prepareRoutes checks the complete file before the runtime changes.
+// An empty result means there is nothing to publish.
+func (s server) prepareRoutes(ctx context.Context, records map[string]record, recheck bool) (string, error) {
+	if s.routes == "" {
+		return "", nil
 	}
 	text, err := sites(records)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
-	return records, s.checkSites(ctx, text)
+	if old, err := os.ReadFile(s.routes); err == nil && string(old) == text {
+		// The operator's Caddyfile may have changed since the last deploy.
+		if recheck {
+			return "", s.checkSites(ctx, text)
+		}
+		return "", nil
+	}
+	if err := s.checkSites(ctx, text); err != nil {
+		return "", fmt.Errorf("kept the old routes: %w", err)
+	}
+	return text, nil
+}
+
+func (s server) publishRoutes(text string) error {
+	if text == "" {
+		return nil
+	}
+	if err := save(s.routes, []byte(text), 0640); err != nil {
+		return fmt.Errorf("publishing Caddy routes: %w", err)
+	}
+	return nil
 }
 
 func (s server) writeRoutes(ctx context.Context, j journal) error {
-	if s.routes == "" {
-		return nil
-	}
-	text, err := sites(j.Records)
+	text, err := s.prepareRoutes(ctx, j.Records, false)
 	if err != nil {
 		return err
 	}
-	if old, err := os.ReadFile(s.routes); err == nil && string(old) == text {
-		return nil
-	}
-	if err := s.checkSites(ctx, text); err != nil {
-		return fmt.Errorf("kept the old routes: %w", err)
-	}
-	return save(s.routes, []byte(text), 0640)
+	return s.publishRoutes(text)
 }
 
 // checkSites asks Caddy whether it can load the complete routes file. A running
@@ -194,28 +261,16 @@ func (s server) checkRoutes(ctx context.Context, stacks map[string]stack) error 
 	owners := map[string]string{}
 	for _, name := range slices.Sorted(maps.Keys(stacks)) {
 		spec := stacks[name]
+		routes, err := s.routesOf(ctx, spec)
+		if err != nil {
+			return fmt.Errorf("stacks/%s/%w", name, err)
+		}
+		if err := claimPorts(ctx, owners, name, routes); err != nil {
+			return err
+		}
 		used := map[string]bool{}
-		for _, domain := range slices.Sorted(maps.Keys(spec.Routes)) {
-			target := spec.Routes[domain]
-			ports := []string{target}
-			if isCaddyFile(target) {
-				used[target] = true
-				text, err := s.text(ctx, spec, target)
-				if err == nil {
-					ports, err = checkSite(ctx, domain, text)
-				}
-				if err != nil {
-					return fmt.Errorf("stacks/%s/%s: %w", name, target, err)
-				}
-			}
-			for _, port := range ports {
-				if !digits.MatchString(port) {
-					continue // another machine
-				}
-				if err := claim(owners, "port "+port, name); err != nil {
-					return err
-				}
-			}
+		for _, to := range routes {
+			used[to.Target] = true
 		}
 		for path := range spec.files {
 			// Without this, a forgotten line in stack.yml drops a password.

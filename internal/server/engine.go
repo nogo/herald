@@ -124,7 +124,8 @@ func (s server) down(ctx context.Context, name string) error {
 	s.say(name, "stopping")
 	work, cancel := context.WithTimeout(ctx, s.limit)
 	defer cancel()
-	if err = s.late(work, s.stop(work, name, r.Runtime)); err != nil {
+	stopErr := s.late(work, s.stop(work, name, r.Runtime))
+	if err = errors.Join(stopErr, s.writeRoutes(ctx, j)); err != nil {
 		r.result("stop failed", err)
 		err = Shown{err}
 	} else {
@@ -132,7 +133,7 @@ func (s server) down(ctx context.Context, name string) error {
 	}
 	j.Records[name] = r
 	s.tell(recordNews(name, r, true))
-	return withShown(err, s.write(j), s.publish(j), s.writeRoutes(ctx, j))
+	return withShown(err, s.write(j), s.publish(j))
 }
 
 // late says so when a step failed only because the stack ran out of time.
@@ -298,7 +299,6 @@ func (s server) release(ctx context.Context, j *journal, name string, spec stack
 		return s.requestRelease(ctx, j, name, spec, r, version, manual)
 	}
 
-	r.Held = false
 	if fresh {
 		r.Inputs = "" // a failure leaves a mix, and the next deploy starts fresh again
 	}
@@ -314,9 +314,12 @@ func (s server) release(ctx context.Context, j *journal, name string, spec stack
 		s.report(ctx, spec.Repo, name, version, "pending")
 	}
 	// Bad routes must show before the app restarts, and as a failure of this stack.
-	records, err := s.addRoutes(work, *j, name, spec)
+	records, text, err := s.addRoutes(work, *j, name, spec)
 	if err == nil {
 		err = s.apply(work, name, spec, version, lastSuccess, fresh)
+	}
+	if err == nil {
+		err = s.publishRoutes(text)
 	}
 	err = s.late(work, err)
 	state := "success"
@@ -325,6 +328,7 @@ func (s server) release(ctx context.Context, j *journal, name string, spec stack
 		r.result("failed", err)
 	} else {
 		j.Records = records
+		r.Held = false
 		r.result("deployed", nil)
 		r.Inputs = spec.tree
 		r.Version = version
