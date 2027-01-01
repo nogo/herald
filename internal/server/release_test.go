@@ -18,13 +18,20 @@ import (
 	"github.com/nogo/herald/internal/helper"
 )
 
+const composeReplies = `
+ *'config --format json')
+   image=$(grep -o 'localhost/herald-[a-z0-9-]*:[0-9a-f]*' "$5" | head -1)
+   printf '{"services":{"app":{"image":"%s"}}}' "$image";;
+ *' ps '*) echo 'app running 0';;
+`
+
 // fakeDocker logs each call and answers from the given case branches.
 func fakeDocker(t *testing.T, branches string) (log string) {
 	t.Helper()
 	dir := t.TempDir()
 	log = filepath.Join(dir, "calls")
 	put(t, log, "")
-	put(t, filepath.Join(dir, "docker"), "#!/bin/sh\necho \"$*\" >>'"+log+"'\ncase \"$*\" in\n"+branches+"\n *'config --format json') echo '{}';;\nesac\n")
+	put(t, filepath.Join(dir, "docker"), "#!/bin/sh\necho \"$*\" >>'"+log+"'\ncase \"$*\" in\n"+branches+composeReplies+"esac\n")
 	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
 	return log
 }
@@ -45,10 +52,12 @@ func TestCompose_CrashAfterStartFails(t *testing.T) {
 		"web restarting 1":                false,
 		"web running 0\nworker exited 3":  false,
 		"web dead 0":                      false,
+		"":                                false,
+		"web exited 0":                    false,
 	} {
 		t.Run(state, func(t *testing.T) {
-			fakeDocker(t, " *' ps '*) printf '"+strings.ReplaceAll(state, "\n", `\n`)+"\\n';;")
-			err := server{dir: t.TempDir()}.compose(t.Context(), "web", "services: {}", stack{tree: "v1"}, false)
+			fakeDocker(t, " *' ps '*) printf '"+strings.ReplaceAll(state, "\n", `\n`)+"';;")
+			err := server{dir: t.TempDir()}.compose(t.Context(), "web", "services: {}", "", stack{tree: "v1"}, false)
 			if (err == nil) != ok {
 				t.Fatalf("err = %v, want success %v", err, ok)
 			}
@@ -154,7 +163,7 @@ func TestCompose_FailureQuotesDockerWithoutSecrets(t *testing.T) {
 		} {
 			t.Run(cause+" "+said[:min(len(said), 30)], func(t *testing.T) {
 				fakeDocker(t, " "+step+") printf '%b' '"+said+"' >&2; exit 1;;")
-				err := server{dir: t.TempDir(), helperSocket: socket}.compose(t.Context(), "web", "services: {}", stack{tree: "v1", Secrets: config.Secrets{"APP_KEY": "manual"}}, true)
+				err := server{dir: t.TempDir(), helperSocket: socket}.compose(t.Context(), "web", "services: {}", "", stack{tree: "v1", Secrets: config.Secrets{"APP_KEY": "manual"}}, true)
 				if err == nil {
 					t.Fatal("a failed step reported success")
 				}
@@ -574,6 +583,25 @@ func TestCommit_NewestTagNamesItsCommit(t *testing.T) {
 		if got, err := spec.commit(t.Context()); err != nil || got != want {
 			t.Fatalf("%v: got %s, %v, want %s", tag, got, err, want)
 		}
+	}
+}
+
+func TestDeploy_CommentDoesNotSelectAnImage(t *testing.T) {
+	f := newFixture(t)
+	f.stack("web", continuous)
+	put(t, filepath.Join(f.infra, "stacks/web/compose.yml"), "services:\n  app:\n    image: example:fixed # @IMAGE@\n")
+	if got := f.push(false); !strings.Contains(got, "@IMAGE@") {
+		t.Fatal(got)
+	}
+}
+
+func TestDeploy_ResolvedProjectMustUseBuiltImage(t *testing.T) {
+	log := resolving(t, `{"services":{"db":{"image":"example:fixed"}}}`)
+	f := newFixture(t)
+	f.propose("web", continuous+"release: manual\n")
+	f.decide("approve")
+	if err := f.locked(t.Context(), "deploy", "web"); err == nil || !strings.Contains(err.Error(), "@IMAGE@") || strings.Contains(contents(t, log), " up ") {
+		t.Fatalf("wrong image: %v", err)
 	}
 }
 

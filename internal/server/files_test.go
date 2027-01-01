@@ -125,7 +125,7 @@ func TestCheckCompose_Mounts(t *testing.T) {
 		if !strings.HasPrefix(mount, "{") {
 			mount = `"` + mount + `"`
 		}
-		err := checkCompose(fmt.Sprintf("services:\n  app:\n    volumes:\n      - %s\n", mount), files)
+		err := checkCompose(fmt.Sprintf("services:\n  app:\n    volumes:\n      - %s\n", mount), files, false)
 		if want == "" && err != nil || want != "" && (err == nil || !strings.Contains(err.Error(), want)) {
 			t.Errorf("%s: %v, want %q", mount, err, want)
 		}
@@ -145,7 +145,7 @@ func TestDeploy_RefusesAMountThatOnlyComposeSees(t *testing.T) {
 			log := resolving(t, tc.model)
 			f := newFixture(t)
 			put(t, filepath.Join(f.infra, "stacks/web/conf/a"), "a\n")
-			f.propose("web", continuous+"release: manual\n")
+			f.propose("web", "runtime: compose\nrelease: manual\n")
 			f.decide("approve")
 			err := f.locked(t.Context(), "deploy", "web")
 			if got := f.web(); (err == nil) != (tc.want == "") || !strings.Contains(got.Reason, tc.want) {

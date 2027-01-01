@@ -73,7 +73,7 @@ func TestInfrastructureAndAppRefresh(t *testing.T) {
 		put(t, filepath.Join(base, "bin", bin), `#!/bin/sh
 echo "$0 $*" >>"$CALLS"
 case "$*" in
- *'config --format json') echo '{}';;
+`+composeReplies+`
  *'build '*) test -f "$4/Dockerfile" && test ! -e "$4/.git" && test ! -f "$HOME/fail" || exit 1;;
 esac
 `)
@@ -151,7 +151,7 @@ esac
 	if !strings.Contains(push(false), "@IMAGE@") {
 		t.Fatal("missing image placeholder accepted")
 	}
-	put(t, filepath.Join(infra, "stacks/web/compose.yml"), "# @IMAGE@ "+strings.Repeat("x", 193<<10))
+	put(t, filepath.Join(infra, "stacks/web/compose.yml"), "services:\n  app:\n    image: '@IMAGE@'\n# "+strings.Repeat("x", 193<<10))
 	commit(infra, "too large for review")
 	if !strings.Contains(push(false), "split the push") {
 		t.Fatal("unreviewable push succeeded")

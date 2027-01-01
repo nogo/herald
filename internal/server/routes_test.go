@@ -221,6 +221,7 @@ func TestUnits(t *testing.T) {
 		"both names of the app":     {repo, map[string]string{"app.container": app, "blog.container": app}, "", "keep one of them"},
 		"no container":              {"runtime: quadlet\n", map[string]string{"blog.network": "[Network]\n"}, "", "add app.container"},
 		"no placeholder":            {repo, map[string]string{"app.container": db, "blog-data.volume": "[Volume]\n"}, "", "needs @IMAGE@"},
+		"comment only":              {repo, map[string]string{"app.container": db + "# @IMAGE@\n", "blog-data.volume": "[Volume]\n"}, "", "needs @IMAGE@"},
 		"unit of another stack":     {"runtime: quadlet\n", map[string]string{"app.container": "[Container]\nImage=x\nNetwork=none\n", "db.container": "[Container]\nImage=x\nNetwork=none\n"}, "", "name it blog"},
 		"kind without support":      {"runtime: quadlet\n", map[string]string{"app.container": "[Container]\nImage=x\nNetwork=none\n", "blog.pod": "[Pod]\n"}, "", "blog.pod"},
 		"key that breaks the rules": {"runtime: quadlet\n", map[string]string{"app.container": "[Container]\nImage=x\nNetwork=none\n", "blog-db.container": "[Container]\nImage=x\nNetwork=none\nUser=0\n"}, "", "blog-db.container line 4: User="},

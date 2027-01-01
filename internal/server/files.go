@@ -101,11 +101,12 @@ func checkMount(source string, readOnly bool, files map[string]file) error {
 	return nil
 }
 
-// checkModel checks the mounts of what Compose made of compose.yml, with its
+// checkModel checks the image and mounts after Compose resolves
 // variables and includes. dir is the unpacked stack.
-func (s server) checkModel(model, dir string, files map[string]file) error {
+func (s server) checkModel(model, dir, image string, files map[string]file) error {
 	var project struct {
 		Services map[string]struct {
+			Image   string
 			Volumes []struct {
 				Type, Source string
 				ReadOnly     bool `json:"read_only"`
@@ -129,7 +130,9 @@ func (s server) checkModel(model, dir string, files map[string]file) error {
 		}
 		return checkMount(relative, readOnly, files)
 	}
+	usesImage := image == ""
 	for _, name := range slices.Sorted(maps.Keys(project.Services)) {
+		usesImage = usesImage || project.Services[name].Image == image
 		for _, v := range project.Services[name].Volumes {
 			if v.Type == "bind" {
 				if err := check(v.Source, v.ReadOnly); err != nil {
@@ -145,19 +148,27 @@ func (s server) checkModel(model, dir string, files map[string]file) error {
 			}
 		}
 	}
+	if !usesImage {
+		return errors.New("no active Compose service uses @IMAGE@, check the service profiles")
+	}
 	return nil
 }
 
-// checkCompose finds a wrong mount on the push already, where compose.yml itself
-// names it. checkModel sees the rest before the deploy.
-func checkCompose(text string, files map[string]file) error {
+// checkCompose checks the image and mounts visible in the proposed file.
+// checkModel sees the active services before the deploy.
+func checkCompose(text string, files map[string]file, fromRepo bool) error {
 	var project struct {
-		Services map[string]struct{ Volumes []yaml.Node }
+		Services map[string]struct {
+			Image   string
+			Volumes []yaml.Node
+		}
 	}
 	if err := yaml.Unmarshal([]byte(text), &project); err != nil {
 		return fmt.Errorf("compose.yml: %w", err)
 	}
+	usesImage := false
 	for _, name := range slices.Sorted(maps.Keys(project.Services)) {
+		usesImage = usesImage || project.Services[name].Image == "@IMAGE@"
 		for _, n := range project.Services[name].Volumes {
 			var long struct {
 				Type, Source string
@@ -177,6 +188,9 @@ func checkCompose(text string, files map[string]file) error {
 				return err
 			}
 		}
+	}
+	if fromRepo && !usesImage {
+		return errors.New("compose.yml needs @IMAGE@ as the image of a service")
 	}
 	return nil
 }

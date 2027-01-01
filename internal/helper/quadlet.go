@@ -191,6 +191,16 @@ func ownName(stack, name string) bool {
 	return base == stack || strings.HasPrefix(base, stack+"-")
 }
 
+// UsesAppImage checks the effective Image setting with the helper's parser.
+func UsesAppImage(name, text string) bool {
+	f, err := parseQuadlet(name, text)
+	if err != nil {
+		return false
+	}
+	images := f.values("Container", "Image")
+	return len(images) == 1 && images[0] == "@IMAGE@"
+}
+
 // CheckQuadlet runs the helper's unit checks without the host: the push
 // check calls it to refuse a unit before anyone reviews it.
 func CheckQuadlet(stack string, units map[string]string) error {

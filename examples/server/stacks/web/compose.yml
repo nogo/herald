@@ -1,5 +1,6 @@
 services:
   web:
+    # Keep the release image on a service that stays running.
     image: '@IMAGE@'
     pull_policy: never
     restart: unless-stopped

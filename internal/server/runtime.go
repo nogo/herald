@@ -60,15 +60,16 @@ func (s server) apply(ctx context.Context, name string, spec stack, version, pre
 	if err != nil {
 		return err
 	}
+	var image string
 	if spec.Repo != "" {
 		s.say(name, "building the image")
-		image, err := s.build(ctx, name, version, spec)
+		image, err = s.build(ctx, name, version, spec)
 		if err != nil {
 			return err
 		}
 		definition = strings.ReplaceAll(definition, "@IMAGE@", image)
 	}
-	if err := s.compose(ctx, name, definition, spec, fresh); err != nil {
+	if err := s.compose(ctx, name, definition, image, spec, fresh); err != nil {
 		return err
 	}
 	s.pruneImages(ctx, name, version, previous)
@@ -187,7 +188,7 @@ func (s server) pruneImages(ctx context.Context, name string, keep ...string) {
 	}
 }
 
-func (s server) compose(ctx context.Context, name, definition string, spec stack, fresh bool) error {
+func (s server) compose(ctx context.Context, name, definition, image string, spec stack, fresh bool) error {
 	dir, err := s.unpack(ctx, name, spec)
 	if err != nil {
 		return err
@@ -222,7 +223,7 @@ func (s server) compose(ctx context.Context, name, definition string, spec stack
 	if err != nil {
 		return errors.New("checking approved compose.yml failed" + said.reason(secrets))
 	}
-	if err := s.checkModel(model, dir, spec.files); err != nil {
+	if err := s.checkModel(model, dir, image, spec.files); err != nil {
 		return err
 	}
 	up := []string{"up", "--detach", "--remove-orphans", "--wait", "--wait-timeout", "120"}
@@ -257,11 +258,16 @@ func (s server) settled(ctx context.Context, name string) error {
 	if err != nil {
 		return composeError("cannot read the state after the start", name)
 	}
+	running := false
 	for line := range strings.Lines(out) {
 		f := strings.Fields(line)
 		if len(f) != 3 || f[1] != "running" && (f[1] != "exited" || f[2] != "0") {
 			return composeError("a service stopped after the start", name)
 		}
+		running = running || f[1] == "running"
+	}
+	if !running {
+		return composeError("no service is running after the start", name)
 	}
 	return nil
 }
@@ -378,7 +384,9 @@ func (s server) units(ctx context.Context, name, version string, spec stack) (ma
 			return nil, err
 		}
 		if spec.Repo != "" {
-			placeholders += strings.Count(text, "@IMAGE@")
+			if filepath.Ext(file) == ".container" && helper.UsesAppImage(file, text) {
+				placeholders++
+			}
 			text = strings.ReplaceAll(text, "@IMAGE@", "ghcr.io/"+strings.ToLower(spec.Repo)+":"+version)
 		}
 		switch filepath.Ext(file) {
@@ -445,7 +453,7 @@ func (s server) checkStack(ctx context.Context, name string, spec stack) error {
 	if err != nil {
 		return err
 	}
-	return checkCompose(text, spec.files)
+	return checkCompose(text, spec.files, spec.Repo != "")
 }
 
 func (s server) image(ctx context.Context, spec stack) (string, error) {

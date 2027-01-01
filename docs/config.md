@@ -73,11 +73,11 @@ reverse_proxy 127.0.0.1:8080
 | `native` | `app`, one executable | a systemd dynamic user in a sandbox | not possible |
 | `compose` | `compose.yml` and every file it needs | Docker | builds the `Dockerfile` in the repository root |
 
-With `repo`, write `@IMAGE@` where the image belongs. Herald replaces it with the image of the released commit.
+With `repo`, write `@IMAGE@` where the image belongs. Herald replaces it with the image of the released commit. Use `image: '@IMAGE@'` on an active Compose service or `Image=@IMAGE@` in the Quadlet container. Herald also checks the image after Compose resolves the project.
 
 An app release restarts only what it changes, so a database in the same stack runs on. After a change below `stacks/NAME/`, and with `deploy NAME`, all containers of the stack start anew.
 
-Each stack gets 5 seconds after its start. If it stops or restarts in that time, the deploy fails.
+Each stack gets 5 seconds after its start. Compose must report at least one running service. A migration can exit successfully alongside it. If it stops or restarts in that time, the deploy fails.
 
 **quadlet.** Herald reads every `.container`, `.network` and `.volume` file. Name them `NAME.EXT` or `NAME-PART.EXT`. `app.container` is short for `NAME.container`. Without a `.network` file, Herald creates `NAME.network`. Each container needs `Network=` with a network of the stack, or `Network=none`. To keep data, add a `NAME.volume` file and mount it, such as `Volume=NAME.volume:/data`. The volume belongs to the stack's own user. To mount a host directory instead, create it before the first deploy. That deploy creates the user `herald-NAME`. Then give the directory to this user and run `deploy NAME`. Every directory above it must belong to root. For a private registry, log in root's Podman. Publish the image before the release.
 
