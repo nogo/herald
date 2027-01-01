@@ -558,3 +558,37 @@ func TestApplyQuadlet_RemovesReplacedImage(t *testing.T) {
 		t.Fatalf("want only the replaced image removed:\n%s", calls)
 	}
 }
+
+func TestApplyQuadlet_RetriesAfterFailedReload(t *testing.T) {
+	log := fakeBin(t)
+	rt := newRuntime(t, newStore(t))
+	apply := func(tag string) error {
+		units := map[string]string{"mail.container": strings.Replace(container, "Image=x", "Image=x:"+tag, 1), "mail-db.container": container}
+		return rt.applyQuadlet(t.Context(), QuadletApply{Stack: "mail", Units: units})
+	}
+	if err := apply("one"); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(filepath.Dir(log), "systemctl")
+	script, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, append(script, []byte("if [ \"$1\" = daemon-reload ] && [ -n \"$FAIL_RELOAD\" ]; then exit 1; fi\n")...), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FAIL_RELOAD", "1")
+	if err := apply("two"); err == nil {
+		t.Fatal("reload succeeded")
+	}
+	t.Setenv("FAIL_RELOAD", "")
+	if err := os.WriteFile(log, nil, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := apply("two"); err != nil {
+		t.Fatal(err)
+	}
+	if calls := readLog(t, log); !strings.Contains(calls, "systemctl restart mail.service\n") || strings.Contains(calls, "restart mail-db") {
+		t.Errorf("retry must restart only the app:\n%s", calls)
+	}
+}

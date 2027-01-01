@@ -313,7 +313,12 @@ func (rt *Runtime) applyQuadlet(ctx context.Context, in QuadletApply) error {
 			gone = append(gone, svc)
 		}
 	}
+	// Publish restart markers with the units. After an interrupted reload,
+	// systemd can still report the old process as healthy.
 	restart := slices.DeleteFunc(services, func(svc string) bool {
+		if _, err := os.Stat(filepath.Join(dir, svc+".pending")); !errors.Is(err, os.ErrNotExist) {
+			return false
+		}
 		file := strings.TrimSuffix(svc, ".service") + ".container"
 		installed, err := os.ReadFile(filepath.Join(dir, file))
 		return !in.Fresh && err == nil && string(installed) == plan.units[file] && steady(ctx, svc)
@@ -323,6 +328,9 @@ func (rt *Runtime) applyQuadlet(ctx context.Context, in QuadletApply) error {
 			return err
 		}
 	}
+	for _, svc := range restart {
+		plan.units[svc+".pending"] = ""
+	}
 	if err := replaceDir(dir, plan.units); err != nil {
 		return err
 	}
@@ -331,6 +339,11 @@ func (rt *Runtime) applyQuadlet(ctx context.Context, in QuadletApply) error {
 	}
 	if err := rt.start(ctx, restart...); err != nil {
 		return err
+	}
+	for _, svc := range restart {
+		if err := os.Remove(filepath.Join(dir, svc+".pending")); err != nil {
+			return fmt.Errorf("recording the start of %s: %w", svc, err)
+		}
 	}
 	// Each app release has its own image tag, so the disk would fill with
 	// releases. Best effort: Podman keeps an image that a container uses.
