@@ -188,6 +188,7 @@ func (s server) decisions(ctx context.Context, j *journal, tip string) error {
 					s.say(r.Stack, "approval of "+short(r.Revision)+" not applied: "+visible(err.Error()))
 					break
 				}
+				s.supersedeReleases(ctx, *j)
 				j.Approved = tip
 				j.Rejected = ""
 				// A manual or held stack can skip the next release entirely.

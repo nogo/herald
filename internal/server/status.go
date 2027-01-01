@@ -55,3 +55,32 @@ func (s server) post(ctx context.Context, token, repo, name, sha, state string) 
 	}
 	return nil
 }
+
+func (j journal) releaseRequest(name string) string {
+	if req, open := j.Pending[name]; open {
+		return req.Revision
+	}
+	if j.Records[name].Outcome == "awaiting approval" {
+		return j.Owed.Allowed[name]
+	}
+	return ""
+}
+
+// Infrastructure can change the repository or remove a stack. Resolve
+// displaced requests against the old approved tree while it is still known.
+func (s server) supersedeReleases(ctx context.Context, j journal) {
+	if os.Getenv("CREDENTIALS_DIRECTORY") == "" || j.Approved == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	stacks, err := s.verify(ctx, j.Approved)
+	if err != nil {
+		return
+	}
+	for name, spec := range stacks {
+		if sha := j.releaseRequest(name); sha != "" && spec.Repo != "" {
+			s.report(ctx, spec.Repo, name, sha, "failure")
+		}
+	}
+}

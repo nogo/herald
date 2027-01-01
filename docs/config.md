@@ -167,7 +167,7 @@ The installer writes the agent's key to `/home/herald/.ssh/authorized_keys` with
 
 The receiver checks the signature, stores a marker and exits. It accepts up to 1 MiB. A marker only wakes the worker, which fetches the current branch or tag itself. Markers live in `/run`, so a reboot loses them. After a missed event, run `deploy NAME`. If the worker cannot reach GitHub, the stack shows `failed` and `sync` retries it.
 
-For commit statuses, add a drop-in to `herald.drain.service` with `LoadCredentialEncrypted=github:PATH`. The token needs permission to write commit statuses.
+For commit statuses, add a drop-in to `herald.drain.service` with `LoadCredentialEncrypted=github:PATH`. The token needs permission to write commit statuses. If a newer request replaces a release, Herald reports `failure` for the previous commit in its original repository. GitHub errors do not block deployment.
 
 ## Host-managed Podman
 

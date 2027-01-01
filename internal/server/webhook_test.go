@@ -89,3 +89,59 @@ func TestPublicStatusContainsOnlyOutcomeAndContext(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestRelease_SupersededStatusNamesOriginalCommit(t *testing.T) {
+	fakeDocker(t, "")
+	f := newFixture(t)
+	f.github = "https://example.invalid"
+	old := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = old })
+	var states []string
+	http.DefaultTransport = transport(func(req *http.Request) (*http.Response, error) {
+		var payload map[string]string
+		if err := json.NewDecoder(req.Body).Decode(&payload); err != nil {
+			t.Fatal(err)
+		}
+		if payload["context"] != "herald/test/web" {
+			t.Fatal(payload)
+		}
+		states = append(states, req.URL.Path+" "+payload["state"])
+		return &http.Response{StatusCode: 201, Body: io.NopCloser(strings.NewReader(""))}, nil
+	})
+	dir := t.TempDir()
+	put(t, dir+"/github", "")
+	t.Setenv("CREDENTIALS_DIRECTORY", dir)
+	f.propose("web", protected)
+	f.decide("approve")
+	first := git(t, f.app, true, "rev-parse", "HEAD")
+	f.run("sync", "")
+	second := f.commit(f.app)
+	f.event("main")
+	f.run("drain", "")
+	f.approveWeb()
+	third := f.commit(f.app)
+	f.run("drain", "")
+	f.decide("approve")
+	fourth := f.commit(f.app)
+	f.event("main")
+	f.run("drain", "")
+	f.propose("web", "runtime: compose\nrepo: demo/new\nbranch: main\nrelease: manual\n")
+	j, err := f.load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.reviews.Decide(j.Pending[""], "approve"); err != nil {
+		t.Fatal(err)
+	}
+	f.run("drain", "")
+	const prefix = "/repos/demo/app/statuses/"
+	want := []string{
+		first + " pending", first + " failure",
+		second + " pending", second + " failure",
+		third + " pending", third + " pending", third + " success",
+		fourth + " pending", fourth + " failure",
+	}
+	if got := strings.Join(states, "\n"); got != prefix+strings.Join(want, "\n"+prefix) {
+		t.Fatalf("unexpected status updates:\n%s", got)
+	}
+}

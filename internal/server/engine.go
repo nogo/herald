@@ -285,6 +285,13 @@ func (s server) release(ctx context.Context, j *journal, name string, spec stack
 		j.Records[name] = r
 		return errors.Join(err, s.write(*j))
 	}
+	// A decision may already have moved the request into owed work
+	// when a newer commit displaces it.
+	if spec.Release == "approval" {
+		if previous := j.releaseRequest(name); previous != "" && previous != version {
+			s.report(work, spec.Repo, name, previous, "failure")
+		}
+	}
 	if settled && version == r.Version {
 		s.say(name, "unchanged")
 		delete(j.Pending, name)
