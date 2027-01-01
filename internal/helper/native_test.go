@@ -209,3 +209,38 @@ func TestUploadOverSocket_PinnedRefused(t *testing.T) {
 }
 
 func timeAt(unix int64) time.Time { return time.Unix(unix, 0) }
+
+func TestUploadNative_FailedUpdatesKeepInstalledBinary(t *testing.T) {
+	fakeNativeBin(t)
+	rt := nativeRuntime(t)
+	c := &Client{http: serve(t, &Server{WorkerUID: os.Getuid(), Runtime: rt, Logger: discard()})}
+	dir := filepath.Join(rt.NativeDir, "anvil")
+	var installed string
+	for i, body := range []string{"installed", "second", "third"} {
+		sum, err := c.UploadNative(t.Context(), "anvil", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		in := NativeApply{Stack: "anvil", Binary: sum}
+		if i == 0 {
+			installed = filepath.Join(dir, sum)
+			if err := c.ApplyNative(t.Context(), in); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chtimes(installed, timeAt(1), timeAt(1)); err != nil {
+				t.Fatal(err)
+			}
+			continue
+		}
+		in.Secrets = config.Secrets{"MISSING": "manual"}
+		if err := c.ApplyNative(t.Context(), in); err == nil || !strings.Contains(err.Error(), "MISSING") {
+			t.Fatalf("expected a missing credential, got %v", err)
+		}
+	}
+	if got := readLog(t, installed); got != "installed" {
+		t.Fatalf("installed executable contains %q", got)
+	}
+	if files, err := os.ReadDir(dir); err != nil || len(files) != 2 {
+		t.Fatalf("want installed binary and latest upload, got %v, %v", files, err)
+	}
+}

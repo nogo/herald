@@ -13,8 +13,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"sort"
 	"strings"
+	"time"
 
 	"github.com/nogo/herald/internal/config"
 	"github.com/nogo/herald/internal/sockhttp"
@@ -178,30 +178,39 @@ func (rt *Runtime) credentials(ctx context.Context, stack string, wanted config.
 	return files, nil
 }
 
-// pruneBinaries keeps the current binary and the one before it, for a
-// rollback by redeploying the previous version.
+// Keep the upload and the binary systemd still needs. Without a distinct
+// installed binary, keep the newest other upload for a possible redeploy.
 func (rt *Runtime) pruneBinaries(stack, current string) {
+	unit, err := os.ReadFile(filepath.Join(rt.UnitDir, NativeService(stack)))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		// If we cannot identify the installed executable, leave it alone.
+		rt.Logger.Warn("skipping native cleanup", "stack", stack, "error", err)
+		return
+	}
 	dir := filepath.Join(rt.NativeDir, stack)
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return
 	}
-	type bin struct {
-		name string
-		mod  int64
-	}
-	var bins []bin
+	var keep string
+	var newest time.Time
 	for _, e := range entries {
-		if !sha256HexRe.MatchString(e.Name()) || e.Name() == current {
+		if e.Name() == current || !sha256HexRe.MatchString(e.Name()) {
 			continue
 		}
-		if info, err := e.Info(); err == nil {
-			bins = append(bins, bin{e.Name(), info.ModTime().UnixNano()})
+		// The executable is a quoted argument even with exec-creds.
+		if strings.Contains(string(unit), quoteUnit(filepath.Join(dir, e.Name()))) {
+			keep = e.Name()
+			break
+		}
+		if info, err := e.Info(); err == nil && info.ModTime().After(newest) {
+			keep, newest = e.Name(), info.ModTime()
 		}
 	}
-	sort.Slice(bins, func(i, j int) bool { return bins[i].mod > bins[j].mod })
-	for _, b := range bins[min(1, len(bins)):] {
-		os.Remove(filepath.Join(dir, b.name))
+	for _, e := range entries {
+		if e.Name() != current && e.Name() != keep && sha256HexRe.MatchString(e.Name()) {
+			os.Remove(filepath.Join(dir, e.Name()))
+		}
 	}
 }
 
