@@ -168,6 +168,8 @@ func recordNews(name string, r record, active bool) news {
 	case "stop pending":
 		n.text = "stopping"
 		interrupted("stop was interrupted"+ago(r.At), down)
+	case "approval expired", "approval superseded":
+		n.next, n.needsYou = []string{deploy}, true
 	case "awaiting approval":
 		interrupted("has no open request any more", deploy)
 	}
@@ -236,6 +238,13 @@ func (s server) status(ctx context.Context, art bool) error {
 			continue
 		}
 		n := recordNews(name, r, active)
+		if r.Outcome == "approval superseded" {
+			if spec, ok := stacks[name]; !ok {
+				n.text, n.next, n.needsYou = "no longer in the infrastructure", nil, false
+			} else if spec.Release == "manual" {
+				n.text = "an approved change waits"
+			}
+		}
 		n.more = append(n.more, r.serves()...)
 		// The worker leaves a manual stack alone, so only this line tells.
 		if spec := stacks[name]; spec.Release == "manual" && r.Outcome == "deployed" && r.Inputs != spec.tree {

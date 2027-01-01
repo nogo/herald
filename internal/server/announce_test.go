@@ -298,3 +298,53 @@ func TestSync_KeepsTheTimeOfARejection(t *testing.T) {
 		t.Fatalf("after sync %+v, want the decision of %v", got, rejected.At)
 	}
 }
+
+func TestStatus_ClosedReleaseRequest(t *testing.T) {
+	for _, reason := range []string{"manual", "expired"} {
+		t.Run(reason, func(t *testing.T) {
+			fakeDocker(t, "")
+			f := newFixture(t)
+			f.propose("web", protected)
+			f.decide("approve")
+			f.decide("approve")
+			good := f.web().Version
+			f.commit(f.app)
+			f.event("main")
+			f.run("drain", "")
+			want := "an approved change waits"
+			if reason == "manual" {
+				f.propose("web", strings.Replace(protected, "release: approval", "release: manual", 1))
+			} else {
+				f.approveWeb()
+				want = "expired"
+			}
+			j, err := f.load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if reason == "manual" {
+				if err := f.reviews.Decide(j.Pending[""], "approve"); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				req := j.Pending["web"]
+				req.Expires = time.Now().Add(-time.Minute)
+				j.Pending["web"] = req
+				if err := f.write(j); err != nil {
+					t.Fatal(err)
+				}
+			}
+			f.run("drain", "")
+			out := f.out.(*bytes.Buffer)
+			out.Reset()
+			if err := f.status(t.Context(), false); err != nil || !strings.Contains(out.String(), want) || !strings.Contains(out.String(), "sudo herald deploy web") || f.web().Version != good {
+				t.Fatalf("status: %v\n%s", err, out)
+			}
+			f.run("sync", "")
+			items, err := f.reviews.List()
+			if err != nil || (len(items) == 1) != (reason == "expired") {
+				t.Fatalf("after sync: %v, %v", items, err)
+			}
+		})
+	}
+}

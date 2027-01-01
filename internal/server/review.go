@@ -120,6 +120,11 @@ func (s server) decisions(ctx context.Context, j *journal, tip string) error {
 			delete(j.Pending, key)
 			switch {
 			case !time.Now().Before(r.Expires) || r.Base != j.Approved || key == "" && r.Revision != tip:
+				if key != "" {
+					rec := j.Records[key]
+					rec.result("approval expired", nil)
+					j.Records[key] = rec
+				}
 				s.say(r.Stack, "decision for "+short(r.Revision)+" ignored, the request expired or a newer one replaced it")
 			case action == "reject":
 				s.say(r.Stack, "rejected "+short(r.Revision))
@@ -141,6 +146,13 @@ func (s server) decisions(ctx context.Context, j *journal, tip string) error {
 				}
 				j.Approved = tip
 				j.Rejected = ""
+				// A manual or held stack can skip the next release entirely.
+				for name, rec := range j.Records {
+					if rec.Outcome == "awaiting approval" {
+						rec.result("approval superseded", nil)
+						j.Records[name] = rec
+					}
+				}
 				clear(j.Pending)
 				j.Owed.All, j.Owed.Allowed = true, nil
 			default:
