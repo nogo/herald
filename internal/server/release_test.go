@@ -626,3 +626,21 @@ func TestStatus_HelperLogCommand(t *testing.T) {
 		t.Fatal("stale log command after recovery")
 	}
 }
+
+func TestCompose_ReleaseImageMustStayRunning(t *testing.T) {
+	for state, ok := range map[string]bool{
+		"api exited 0\ndb running 0":      false,
+		"db running 0":                    false,
+		"api running 0\nmigrate exited 0": true,
+		"api exited 0\nworker running 0":  true,
+	} {
+		t.Run(state, func(t *testing.T) {
+			fakeDocker(t, ` *'config --format json') echo '{"services":{"api":{"image":"release"},"worker":{"image":"release"},"db":{"image":"db"}}}';;
+ *' ps '*) printf '`+strings.ReplaceAll(state, "\n", `\n`)+`';;`)
+			err := server{dir: t.TempDir()}.compose(t.Context(), "web", "services: {}", "release", stack{tree: "v1"}, false)
+			if (err == nil) != ok {
+				t.Fatalf("err = %v, want success %v", err, ok)
+			}
+		})
+	}
+}

@@ -8,7 +8,7 @@ The [upgrade command](deploy.md#upgrades) accepts existing Herald 6 installation
 4. Copy the app data.
 5. Push, approve, and test each route before you move DNS.
 
-For a Compose stack with an app repository, put `image: '@IMAGE@'` on a service that stays up. If the stack only runs a migration and exits, Herald reports a failed start.
+For a Compose stack with an app repository, put `image: '@IMAGE@'` on a service that stays up. If only the database stays up and every service using the release image exits, Herald reports a failed start.
 
 | Herald 5 | Now |
 | --- | --- |

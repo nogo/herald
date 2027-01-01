@@ -102,8 +102,8 @@ func checkMount(source string, readOnly bool, files map[string]file) error {
 }
 
 // checkModel checks the image and mounts after Compose resolves
-// variables and includes. dir is the unpacked stack.
-func (s server) checkModel(model, dir, image string, files map[string]file) error {
+// variables and includes. It returns the services that use the release image.
+func (s server) checkModel(model, dir, image string, files map[string]file) (map[string]bool, error) {
 	var project struct {
 		Services map[string]struct {
 			Image   string
@@ -117,7 +117,7 @@ func (s server) checkModel(model, dir, image string, files map[string]file) erro
 		}
 	}
 	if err := json.Unmarshal([]byte(model), &project); err != nil {
-		return fmt.Errorf("reading the answer of docker compose config: %w", err)
+		return nil, fmt.Errorf("reading the answer of docker compose config: %w", err)
 	}
 	check := func(source string, readOnly bool) error {
 		// Absolute paths elsewhere are the operator's own choice.
@@ -130,13 +130,15 @@ func (s server) checkModel(model, dir, image string, files map[string]file) erro
 		}
 		return checkMount(relative, readOnly, files)
 	}
-	usesImage := image == ""
+	release := make(map[string]bool)
 	for _, name := range slices.Sorted(maps.Keys(project.Services)) {
-		usesImage = usesImage || project.Services[name].Image == image
+		if image != "" && project.Services[name].Image == image {
+			release[name] = true
+		}
 		for _, v := range project.Services[name].Volumes {
 			if v.Type == "bind" {
 				if err := check(v.Source, v.ReadOnly); err != nil {
-					return err
+					return nil, err
 				}
 			}
 		}
@@ -144,14 +146,14 @@ func (s server) checkModel(model, dir, image string, files map[string]file) erro
 	for _, v := range project.Volumes {
 		if device := v.Options["device"]; filepath.IsAbs(device) {
 			if err := check(device, false); err != nil {
-				return err
+				return nil, err
 			}
 		}
 	}
-	if !usesImage {
-		return errors.New("no active Compose service uses @IMAGE@, check the service profiles")
+	if image != "" && len(release) == 0 {
+		return nil, errors.New("no active Compose service uses @IMAGE@, check the service profiles")
 	}
-	return nil
+	return release, nil
 }
 
 // checkCompose checks the image and mounts visible in the proposed file.

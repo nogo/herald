@@ -1,6 +1,6 @@
 services:
   web:
-    # Keep the release image on a service that stays running.
+    # Keep a service using @IMAGE@ running even if a migration exits successfully.
     image: '@IMAGE@'
     pull_policy: never
     restart: unless-stopped

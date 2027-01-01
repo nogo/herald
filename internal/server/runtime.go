@@ -223,7 +223,8 @@ func (s server) compose(ctx context.Context, name, definition, image string, spe
 	if err != nil {
 		return errors.New("checking approved compose.yml failed" + said.reason(secrets))
 	}
-	if err := s.checkModel(model, dir, image, spec.files); err != nil {
+	release, err := s.checkModel(model, dir, image, spec.files)
+	if err != nil {
 		return err
 	}
 	up := []string{"up", "--detach", "--remove-orphans", "--wait", "--wait-timeout", "120"}
@@ -239,7 +240,7 @@ func (s server) compose(ctx context.Context, name, definition, image string, spe
 	if err := project(up...).Run(); err != nil {
 		return composeError("compose up failed"+said.reason(secrets), name)
 	}
-	if err := s.settled(ctx, name); err != nil {
+	if err := s.settled(ctx, name, release); err != nil {
 		return err
 	}
 	s.pruneFiles(name, spec.tree)
@@ -248,7 +249,7 @@ func (s server) compose(ctx context.Context, name, definition, image string, spe
 
 // settled looks again after the start. Compose calls a container without a
 // health check ready as soon as it runs, even if it then crashes in a loop.
-func (s server) settled(ctx context.Context, name string) error {
+func (s server) settled(ctx context.Context, name string, release map[string]bool) error {
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
@@ -264,7 +265,12 @@ func (s server) settled(ctx context.Context, name string) error {
 		if len(f) != 3 || f[1] != "running" && (f[1] != "exited" || f[2] != "0") {
 			return composeError("a service stopped after the start", name)
 		}
-		running = running || f[1] == "running"
+		if f[1] == "running" && (len(release) == 0 || release[f[0]]) {
+			running = true
+		}
+	}
+	if !running && len(release) > 0 {
+		return composeError("no service using @IMAGE@ is running after the start", name)
 	}
 	if !running {
 		return composeError("no service is running after the start", name)
