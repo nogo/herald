@@ -183,7 +183,7 @@ func (s server) follow(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		open, err := os.ReadDir(s.reviews.Decisions)
+		open, err := s.decisionMarkers(1)
 		if err != nil {
 			return err
 		}

@@ -122,8 +122,8 @@ func (s server) enqueue(key string) int {
 	if _, err := os.Stat(path); err == nil {
 		return http.StatusAccepted
 	}
-	names, err := f.Readdirnames(maxEvents)
-	if err != nil && !errors.Is(err, io.EOF) || len(names) >= maxEvents {
+	names, err := markers(f, maxEvents)
+	if err != nil || len(names) >= maxEvents {
 		return http.StatusServiceUnavailable
 	}
 	if err := os.Mkdir(path, 0700); err != nil {
@@ -143,8 +143,8 @@ func (s server) takeEvents(j *journal) error {
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
 		return err
 	}
-	names, err := f.Readdirnames(maxEvents)
-	if err != nil && !errors.Is(err, io.EOF) {
+	names, err := markers(f, maxEvents)
+	if err != nil {
 		return err
 	}
 	if len(names) == 0 {
@@ -153,9 +153,11 @@ func (s server) takeEvents(j *journal) error {
 	if j.Owed.Events == nil {
 		j.Owed.Events = map[string]bool{}
 	}
-	for _, name := range names {
-		if _, err := hex.DecodeString(name); err != nil || len(name) != 64 {
-			return errors.New("unexpected inbox entry")
+	for _, entry := range names {
+		name := entry.Name()
+		if _, err := hex.DecodeString(name); !entry.IsDir() || err != nil || len(name) != 64 {
+			fmt.Fprintln(s.out, "ignored an invalid push marker")
+			continue
 		}
 		j.Owed.Events[name] = true
 	}
@@ -163,7 +165,7 @@ func (s server) takeEvents(j *journal) error {
 		return err
 	}
 	for _, name := range names {
-		if err := os.Remove(filepath.Join(s.inbox, name)); err != nil {
+		if err := s.removeMarker(s.inbox, name); err != nil {
 			return err
 		}
 	}

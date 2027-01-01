@@ -377,6 +377,7 @@ func TestDrain_InvalidMarkerNeverApprovesOrBlocks(t *testing.T) {
 	if err != nil || len(items) != 1 {
 		t.Fatalf("pending: %v %+v", err, items)
 	}
+	put(t, filepath.Join(f.reviews.Decisions, items[0].ID+".approve"), "damaged")
 	for _, name := range []string{"noaction", items[0].ID + ".other", items[0].ID, ".approve"} {
 		if err := os.Mkdir(filepath.Join(f.reviews.Decisions, name), 0700); err != nil {
 			t.Fatal(err)
@@ -386,7 +387,7 @@ func TestDrain_InvalidMarkerNeverApprovesOrBlocks(t *testing.T) {
 	if j, err := f.load(); err != nil || j.Approved != "" || len(j.Pending) != 1 {
 		t.Fatalf("invalid marker changed the request: %v %+v", err, j)
 	}
-	if left, _ := os.ReadDir(f.reviews.Decisions); len(left) != 0 {
+	if left, _ := os.ReadDir(f.reviews.Decisions); len(left) != 1 || !strings.HasPrefix(left[0].Name(), invalidMarker) {
 		t.Fatalf("markers left: %v", left)
 	}
 	f.decide("approve")
@@ -642,5 +643,38 @@ func TestCompose_ReleaseImageMustStayRunning(t *testing.T) {
 				t.Fatalf("err = %v, want success %v", err, ok)
 			}
 		})
+	}
+}
+
+func TestDrain_DamagedMarkersDoNotBlockValidWork(t *testing.T) {
+	fakeDocker(t, "")
+	f := newFixture(t)
+	f.propose("web", continuous)
+	for _, dir := range []string{f.inbox, f.reviews.Decisions} {
+		put(t, filepath.Join(dir, "leftover", "data"), "preserve")
+	}
+	f.decide("approve")
+	first := f.web().Version
+	if first == "" {
+		t.Fatal("lost approval")
+	}
+	next := f.commit(f.app)
+	f.event("main")
+	f.run("drain", "")
+	if f.web().Version != next {
+		t.Fatal("lost push")
+	}
+	f.run("drain", "")
+	if err := f.follow(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{f.inbox, f.reviews.Decisions} {
+		entries, err := os.ReadDir(dir)
+		if err != nil || len(entries) != 1 || !strings.HasPrefix(entries[0].Name(), ".invalid-") {
+			t.Fatalf("markers in %s: %v, %v", dir, entries, err)
+		}
+		if contents(t, filepath.Join(dir, entries[0].Name(), "data")) != "preserve" {
+			t.Fatal("damaged marker contents changed")
+		}
 	}
 }

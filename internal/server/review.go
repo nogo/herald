@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/nogo/herald/internal/approval"
@@ -95,21 +97,63 @@ func (s server) reviewDiff(ctx context.Context, base, tip string) (string, error
 	return diff, nil
 }
 
-func (s server) decisions(ctx context.Context, j *journal, tip string) error {
-	dir, err := os.Open(s.reviews.Decisions)
-	if err != nil {
+// DirectoryNotEmpty ignores dot files. Keep damaged entries on the same
+// filesystem, outside the active queue, without traversing their contents.
+const invalidMarker = ".invalid-"
+
+func markers(dir *os.File, limit int) ([]os.DirEntry, error) {
+	var entries []os.DirEntry
+	for len(entries) < limit {
+		batch, err := dir.ReadDir(limit - len(entries))
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
+		for _, entry := range batch {
+			if !strings.HasPrefix(entry.Name(), invalidMarker) {
+				entries = append(entries, entry)
+			}
+		}
+	}
+	return entries, nil
+}
+
+func (s server) removeMarker(dir string, entry os.DirEntry) error {
+	path := filepath.Join(dir, entry.Name())
+	if entry.IsDir() {
+		if err := os.Remove(path); !errors.Is(err, syscall.ENOTEMPTY) {
+			return err
+		}
+	}
+	aside := filepath.Join(dir, invalidMarker+rand.Text())
+	if err := os.Rename(path, aside); err != nil {
 		return err
 	}
+	fmt.Fprintln(s.out, "moved an invalid marker to", aside)
+	return nil
+}
+
+func (s server) decisionMarkers(limit int) ([]os.DirEntry, error) {
+	dir, err := os.Open(s.reviews.Decisions)
+	if err != nil {
+		return nil, err
+	}
 	defer dir.Close()
-	files, err := dir.Readdirnames(514)
-	if err != nil && !errors.Is(err, io.EOF) {
+	return markers(dir, limit)
+}
+
+func (s server) decisions(ctx context.Context, j *journal, tip string) error {
+	files, err := s.decisionMarkers(514)
+	if err != nil {
 		return err
 	}
 	for _, file := range files {
 		// The path unit starts the worker while a marker exists. Every marker is
 		// consumed, even an invalid one, or it would block all later decisions.
-		id, action, _ := strings.Cut(file, ".")
-		if action != "approve" && action != "reject" {
+		id, action, _ := strings.Cut(file.Name(), ".")
+		if !file.IsDir() || action != "approve" && action != "reject" {
 			fmt.Fprintln(s.out, "ignored an invalid decision marker")
 			id = ""
 		}
@@ -169,7 +213,7 @@ func (s server) decisions(ctx context.Context, j *journal, tip string) error {
 		if err := s.publish(*j); err != nil {
 			return err
 		}
-		if err := os.Remove(filepath.Join(s.reviews.Decisions, file)); err != nil {
+		if err := s.removeMarker(s.reviews.Decisions, file); err != nil {
 			return err
 		}
 	}

@@ -29,7 +29,7 @@ you -----> caddy --> approvals --> decision
 - The parts exchange files, not calls. The worker publishes open requests. The approval service creates a directory `ID.approve` or `ID.reject`. Both use atomic operations.
 - The journal is the only authority. The worker writes it before runtime work and again with the result. A file lock serializes all worker processes.
 - A push or decision enters the journal before its marker goes, and leaves it when a pass over all stacks ends. A worker that dies in between loses nothing.
-- The worker consumes every marker, valid or not. The path unit starts it again while one exists.
+- The worker consumes every marker, valid or not. The worker moves unexpected files and nonempty directories to hidden `.invalid-*` names in the same directory. The path unit ignores those names and starts the worker while active markers remain.
 - Each stack has 15 minutes, a pass has no limit. When the time is over, the worker stops its command and hangs up on the helper, and the helper drops that work. Otherwise the next stack would wait for its lock.
 - `herald.drain.service` waits 2 seconds to collect a burst. It has no start limit, because systemd would then disable the path unit and with it all approvals.
 - Caddy routes come from successful deploys in the journal, not from `stack.yml`. When a domain moves, it follows the stack that was deployed last. Caddy checks the complete file before it replaces the live one. A running Caddy survives a bad file, but after a reboot the approval page would be gone.
