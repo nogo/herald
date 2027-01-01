@@ -64,7 +64,7 @@ Generation preserves existing keys unless you pass --force.`,
 	}
 
 	secretSetCmd.Flags().String("generate", "", "Generate a random value: base64, hex, or alphanumeric")
-	secretSetCmd.Flags().Int("length", 32, "Length for --generate (16–512)")
+	secretSetCmd.Flags().Int("length", 32, "Generate 16–512 bytes for hex and base64, or characters for alphanumeric")
 	secretSetCmd.Flags().Bool("force", false, "Overwrite the key if it already exists (with --generate)")
 	secretCmd.AddCommand(secretSetCmd, secretGetCmd, secretListCmd, secretImportCmd, secretDeleteCmd)
 	rootCmd.AddCommand(secretCmd)
@@ -102,7 +102,7 @@ func (cli *application) runSecretSet(cmd *cobra.Command, args []string) error {
 				return fmt.Errorf("secret %q already exists; pass --force to overwrite", key)
 			}
 		}
-		changed(cmd, key, fmt.Sprintf("generated, %d characters of %s", length, generate))
+		changed(cmd, key, fmt.Sprintf("generated, %d characters of %s", len(value), generate))
 		return nil
 	}
 

@@ -131,7 +131,7 @@ secrets:
 
 **When you move data to a new server, set its old key or password first.** Otherwise Herald creates a new value that does not fit the data.
 
-`sudo herald secret` lists the commands to generate, import, list and delete values. After you change a value, run `deploy NAME`. A native app reads its secrets at each start, so do not delete one that it still uses.
+`sudo herald secret` lists the commands to generate, import, list and delete values. For hex and base64, `--length` counts random bytes before encoding. For alphanumeric, it counts characters. Herald reports the final character count. After you change a value, run `deploy NAME`. A native app reads its secrets at each start, so do not delete one that it still uses.
 
 ## App releases
 
