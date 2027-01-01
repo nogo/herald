@@ -221,3 +221,36 @@ func TestLocked_StopsWaitingForAnotherOperation(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestDrain_ApprovedRedeploySurvivesInterruption(t *testing.T) {
+	log := fakeDocker(t, "")
+	f := newFixture(t)
+	f.propose("web", protected)
+	f.decide("approve")
+	f.decide("approve")
+	put(t, log, "")
+	f.run("deploy", "web")
+	f.run("sync", "")
+	f.approveWeb()
+	// Stop after the worker journals the decision and consumes its marker.
+	j, err := f.load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.decisions(t.Context(), &j, j.Approved); err != nil {
+		t.Fatal(err)
+	}
+	f.run("sync", "")
+	if !strings.Contains(contents(t, log), "--force-recreate") {
+		t.Fatalf("lost explicit deploy:\n%s", contents(t, log))
+	}
+	put(t, log, "")
+	f.run("deploy", "web")
+	f.commit(f.app)
+	f.event("main")
+	f.run("drain", "")
+	f.decide("approve")
+	if strings.Contains(contents(t, log), "--force-recreate") {
+		t.Fatal("a newer push inherited the previous request's redeploy")
+	}
+}

@@ -37,6 +37,7 @@ type record struct {
 	Runtime, Version, Outcome string
 	Inputs                    string // the stack directory that all containers run with, empty when some may not
 	Held                      bool
+	Redeploy                  bool `json:",omitempty"` // the pending release came from an explicit deploy
 	Rejected                  string
 	Routes                    map[string]route `json:",omitempty"` // what the last good version serves, by domain
 	At                        time.Time        `json:",omitzero"`  // when the outcome came, zero in older journals
@@ -48,6 +49,7 @@ const maxReason = 1 << 10
 
 // result notes how an operation ended, when and why.
 func (r *record) result(outcome string, err error) {
+	r.Redeploy = false
 	r.Outcome, r.At, r.Reason, r.LogCommand = outcome, time.Now().UTC(), "", ""
 	if err != nil {
 		// A terminal will print this. It may quote the output of other programs.
@@ -300,6 +302,9 @@ func (s server) release(ctx context.Context, j *journal, name string, spec stack
 		return s.requestRelease(ctx, j, name, spec, r, version, manual)
 	}
 
+	if allowed == version && r.Redeploy {
+		fresh = true
+	}
 	if fresh {
 		r.Inputs = "" // a failure leaves a mix, and the next deploy starts fresh again
 	}
@@ -354,7 +359,11 @@ func (s server) requestRelease(ctx context.Context, j *journal, name string, spe
 	if manual {
 		r.Rejected = ""
 	}
+	pending := j.Pending[name]
+	// Sync can revisit the same request before the operator decides.
+	redeploy := manual || r.Redeploy && pending.Revision == version && pending.Base == j.Approved && time.Now().Before(pending.Expires)
 	r.result("awaiting approval", nil)
+	r.Redeploy = redeploy
 	j.Records[name] = r
 	detail := fmt.Sprintf("%s · %s\nPrevious release %s\nhttps://github.com/%s/commit/%s", spec.Repo, spec.Branch, r.Version, spec.Repo, version)
 	if r.Version != "" {
