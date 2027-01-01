@@ -203,3 +203,29 @@ func TestCompose_RecreatesOnlyWhenTheStackChanged(t *testing.T) {
 	step("release after a failure", true, release)
 	step("app release after that", false, release)
 }
+
+func TestCompose_DiscardOnlyUnusedCandidates(t *testing.T) {
+	fakeDocker(t, ` *'config --format json') test -z "$FAIL_CONFIG" || exit 1; echo '{}';;
+ *' up '*) test -z "$FAIL_UP" || exit 1;;`)
+	s := server{dir: t.TempDir()}
+	apply := func(tree string) error {
+		return s.compose(t.Context(), "web", "services: {}", "", stack{tree: tree}, false)
+	}
+	if err := apply("good"); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FAIL_UP", "1")
+	if err := apply("partial"); err == nil {
+		t.Fatal("expected up to fail")
+	}
+	t.Setenv("FAIL_CONFIG", "1")
+	for _, tree := range []string{"good", "partial", "invalid1", "invalid2"} {
+		if err := apply(tree); err == nil {
+			t.Fatal("expected config to fail")
+		}
+	}
+	got := versions(t, s, "web")
+	if len(got) != 2 || filepath.Base(got[0]) != "good" || filepath.Base(got[1]) != "partial" {
+		t.Fatalf("want good and partial, got %v", got)
+	}
+}

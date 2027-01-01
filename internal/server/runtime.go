@@ -188,11 +188,21 @@ func (s server) pruneImages(ctx context.Context, name string, keep ...string) {
 	}
 }
 
-func (s server) compose(ctx context.Context, name, definition, image string, spec stack, fresh bool) error {
-	dir, err := s.unpack(ctx, name, spec)
+func (s server) compose(ctx context.Context, name, definition, image string, spec stack, fresh bool) (err error) {
+	dir, created, err := s.unpack(ctx, name, spec)
 	if err != nil {
 		return err
 	}
+	// Even a failed up can leave containers with live mounts. Only a
+	// new directory that never reached up is safe to remove here.
+	startedUp := false
+	defer func() {
+		if created && !startedUp {
+			if cleanup := os.RemoveAll(dir); cleanup != nil {
+				err = errors.Join(err, fmt.Errorf("removing unused Compose files: %w", cleanup))
+			}
+		}
+	}()
 	path := filepath.Join(dir, "compose.yml")
 	if err := save(path, []byte(definition), 0644); err != nil {
 		return err
@@ -237,6 +247,7 @@ func (s server) compose(ctx context.Context, name, definition, image string, spe
 		}
 		up = append(up, "--force-recreate")
 	}
+	startedUp = true
 	if err := project(up...).Run(); err != nil {
 		return composeError("compose up failed"+said.reason(secrets), name)
 	}

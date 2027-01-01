@@ -18,23 +18,23 @@ import (
 // unpack writes the stack's directory from the approved commit to a place where
 // Docker can mount it and build from it. Each version gets a directory of its
 // own, so a container that runs on keeps the files it started with.
-func (s server) unpack(ctx context.Context, name string, spec stack) (string, error) {
+func (s server) unpack(ctx context.Context, name string, spec stack) (string, bool, error) {
 	parent := filepath.Join(s.dir, "compose", name)
 	dir := filepath.Join(parent, spec.tree)
 	if _, err := os.Stat(dir); err == nil {
-		return dir, nil
+		return dir, false, nil
 	}
 	if err := os.MkdirAll(parent, 0700); err != nil {
-		return "", err
+		return "", false, err
 	}
 	next, err := os.MkdirTemp(parent, ".next-")
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	defer os.RemoveAll(next)
 	for _, name := range slices.Sorted(maps.Keys(spec.files)) {
 		if err := s.unpackFile(ctx, filepath.Join(next, name), spec.files[name]); err != nil {
-			return "", fmt.Errorf("unpacking %s: %w", name, err)
+			return "", false, fmt.Errorf("unpacking %s: %w", name, err)
 		}
 	}
 	// A container may run as any user, and the worker's umask hides new files.
@@ -45,9 +45,9 @@ func (s server) unpack(ctx context.Context, name string, spec stack) (string, er
 		return err
 	})
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
-	return dir, os.Rename(next, dir)
+	return dir, true, os.Rename(next, dir)
 }
 
 func (s server) unpackFile(ctx context.Context, path string, f file) error {
