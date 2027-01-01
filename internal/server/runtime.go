@@ -18,6 +18,27 @@ import (
 	"github.com/nogo/herald/internal/helper"
 )
 
+// Keep operator commands separate from diagnostics, including Docker stderr.
+type runtimeFailure struct {
+	cause, command string
+}
+
+func (e *runtimeFailure) Error() string { return e.cause }
+
+var journalCommand = regexp.MustCompile(`^sudo journalctl -u [a-zA-Z0-9_.-]+[.]service( -u [a-zA-Z0-9_.-]+[.]service)*$`)
+
+// Only the helper uses the log hint in its wire format.
+func helperError(err error) error {
+	if err == nil {
+		return nil
+	}
+	cause, command, found := strings.Cut(err.Error(), helper.OutputHint)
+	if found && journalCommand.MatchString(command) {
+		return &runtimeFailure{strings.TrimRight(cause, "\n; "), command}
+	}
+	return err
+}
+
 // apply starts one resolved version. The files come from the approved commit.
 // previous is the last version that ran. fresh starts every container anew.
 func (s server) apply(ctx context.Context, name string, spec stack, version, previous string, fresh bool) error {
@@ -130,6 +151,8 @@ func (s server) build(ctx context.Context, name, version string, spec stack) (st
 	return image, nil
 }
 
+var buildID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$`)
+
 // buildError names the command that shows the log of the failed build. Docker
 // keeps that log, so Herald stores no build output. Best effort: a build that stopped
 // before it reached the builder has no log, and an old Buildx cannot list them.
@@ -142,10 +165,10 @@ func (s server) buildError(ctx context.Context, cause string, started time.Time)
 	}
 	// Buildx's own time filter compares whole seconds. An older log could be the
 	// one of another stack.
-	if json.Unmarshal([]byte(line), &build) != nil || build.Created.Before(started) {
+	if json.Unmarshal([]byte(line), &build) != nil || build.Created.Before(started) || !buildID.MatchString(path.Base(build.Ref)) {
 		return errors.New(cause)
 	}
-	return errors.New(cause + "; " + helper.OutputHint + "sudo docker buildx history logs " + path.Base(build.Ref))
+	return &runtimeFailure{cause, "sudo docker buildx history logs " + path.Base(build.Ref)}
 }
 
 // pruneImages removes the images of older releases. Each commit builds its own
@@ -246,7 +269,7 @@ func (s server) settled(ctx context.Context, name string) error {
 // composeError names the command that shows what the app printed. Herald does
 // not read that output, because it may hold secrets.
 func composeError(cause, name string) error {
-	return errors.New(cause + "; " + helper.OutputHint + "sudo docker compose -p herald-" + name + " logs")
+	return &runtimeFailure{cause, "sudo docker compose -p herald-" + name + " logs"}
 }
 
 // project addresses running containers by label. It needs neither the compose
@@ -265,7 +288,7 @@ func (s server) quadlet(ctx context.Context, in helper.QuadletApply) error {
 	if err := client.PrepareQuadlet(ctx, in); err != nil {
 		return err
 	}
-	return client.ApplyQuadlet(ctx, in)
+	return helperError(client.ApplyQuadlet(ctx, in))
 }
 
 func (s server) podman(ctx context.Context, name, image string) error {
@@ -273,7 +296,7 @@ func (s server) podman(ctx context.Context, name, image string) error {
 	if err != nil {
 		return err
 	}
-	return client.ApplyImage(ctx, helper.ImageApply{Stack: name, Image: image})
+	return helperError(client.ApplyImage(ctx, helper.ImageApply{Stack: name, Image: image}))
 }
 
 func (s server) native(ctx context.Context, name string, spec stack) error {
@@ -298,7 +321,7 @@ func (s server) native(ctx context.Context, name string, spec stack) error {
 	if waitErr != nil {
 		return errors.New("reading native binary failed")
 	}
-	return client.ApplyNative(ctx, helper.NativeApply{Stack: name, Binary: hash, Secrets: spec.Secrets})
+	return helperError(client.ApplyNative(ctx, helper.NativeApply{Stack: name, Binary: hash, Secrets: spec.Secrets}))
 }
 
 func (s server) stop(ctx context.Context, name, runtime string) error {

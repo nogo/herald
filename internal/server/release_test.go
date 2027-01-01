@@ -98,6 +98,7 @@ func TestDeploy_FailedBuildNamesItsLog(t *testing.T) {
 	}{
 		"app repository": {true, build("new", "2999") + build("old", "2000"), "docker build failed for ", "        failed to solve: denied\n        " + show + "new\n"},
 		"compose build":  {false, build("new", "2999") + build("old", "2000"), "building an image of compose.yml failed\n", "        failed to solve: denied\n        " + show + "new\n"},
+		"invalid ID":     {true, build("not an ID", "2999"), "docker build failed for ", ""},
 		"only older":     {true, build("old", "2000"), "docker build failed for ", ""},
 		"no builds":      {false, "", "building an image of compose.yml failed\n", ""},
 	} {
@@ -157,7 +158,7 @@ func TestCompose_FailureQuotesDockerWithoutSecrets(t *testing.T) {
 				if err == nil {
 					t.Fatal("a failed step reported success")
 				}
-				got, _, _ := strings.Cut(err.Error(), "; "+helper.OutputHint)
+				got := err.Error()
 				if !strings.HasPrefix(got, cause) || !strings.HasSuffix(got, want) || want == "" && got != cause {
 					t.Errorf("got %q, want %q and %q", got, cause, want)
 				}
@@ -184,7 +185,7 @@ func TestStop_ComposeNeedsNoFileOrSecrets(t *testing.T) {
 func TestStop_FailureQuotesDocker(t *testing.T) {
 	fakeDocker(t, " *' down') printf 'Container web Stopping\\ncannot connect to Docker\\n' >&2; exit 1;;")
 	err := (server{dir: t.TempDir()}).stop(t.Context(), "web", "compose")
-	if err == nil || !strings.HasPrefix(err.Error(), "compose down failed\ncannot connect to Docker; ") {
+	if err == nil || !strings.HasPrefix(err.Error(), "compose down failed\ncannot connect to Docker") {
 		t.Fatalf("got %v", err)
 	}
 }
@@ -573,5 +574,27 @@ func TestCommit_NewestTagNamesItsCommit(t *testing.T) {
 		if got, err := spec.commit(t.Context()); err != nil || got != want {
 			t.Fatalf("%v: got %s, %v, want %s", tag, got, err, want)
 		}
+	}
+}
+
+func TestStatus_DockerCannotSupplyCommands(t *testing.T) {
+	r := record{Runtime: "compose"}
+	r.result("failed", composeError("compose up failed"+reply(helper.OutputHint+"example").reason(nil), "web"))
+	got := recordNews("web", r, false)
+	if len(got.next) != 2 || got.next[0] != "sudo docker compose -p herald-web logs" || !strings.Contains(strings.Join(got.more, " "), "example") {
+		t.Fatalf("news: %+v", got)
+	}
+}
+
+func TestStatus_HelperLogCommand(t *testing.T) {
+	const command = "sudo journalctl -u web.service -u web-db.service"
+	r := record{}
+	r.result("failed", helperError(fmt.Errorf("restart failed\n%s%s", helper.OutputHint, command)))
+	if got := recordNews("web", r, false); len(got.next) != 2 || got.next[0] != command {
+		t.Fatalf("missing journal command: %+v", got)
+	}
+	r.result("deployed", nil)
+	if r.LogCommand != "" {
+		t.Fatal("stale log command after recovery")
 	}
 }

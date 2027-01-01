@@ -40,6 +40,7 @@ type record struct {
 	Rejected                  string
 	Routes                    map[string]route `json:",omitempty"` // what the last good version serves, by domain
 	At                        time.Time        `json:",omitzero"`  // when the outcome came, zero in older journals
+	LogCommand                string           `json:",omitempty"`
 	Reason                    string           `json:",omitempty"` // why it failed
 }
 
@@ -47,9 +48,12 @@ const maxReason = 1 << 10
 
 // result notes how an operation ended, when and why.
 func (r *record) result(outcome string, err error) {
-	r.Outcome, r.At, r.Reason = outcome, time.Now().UTC(), ""
+	r.Outcome, r.At, r.Reason, r.LogCommand = outcome, time.Now().UTC(), "", ""
 	if err != nil {
 		// A terminal will print this. It may quote the output of other programs.
+		if failure, ok := errors.AsType[*runtimeFailure](err); ok {
+			r.LogCommand = failure.command
+		}
 		text := visible(err.Error())
 		r.Reason = strings.ToValidUTF8(text[:min(len(text), maxReason)], "")
 	}

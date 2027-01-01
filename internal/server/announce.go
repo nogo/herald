@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/nogo/herald/internal/approval"
-	"github.com/nogo/herald/internal/helper"
 )
 
 // The herald's trumpet with its banner. The site shows the same drawing, change
@@ -141,15 +140,14 @@ func recordNews(name string, r record, active bool) news {
 		}
 	}
 	broken := func(text, command string) {
-		cause, output, _ := strings.Cut(r.Reason, helper.OutputHint)
-		lines := strings.Split(strings.TrimRight(cause, "\n; "), "\n")
+		lines := strings.Split(r.Reason, "\n")
 		n.text = text + ago(r.At)
 		if lines[0] != "" {
 			n.text += ": " + lines[0]
 		}
 		n.more = append(lines[1:], n.more...)
-		if output != "" {
-			n.next = append(n.next, output)
+		if r.LogCommand != "" {
+			n.next = append(n.next, r.LogCommand)
 		}
 		n.next, n.needsYou, n.failed = append(n.next, command), true, true
 	}
