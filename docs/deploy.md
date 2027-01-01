@@ -99,6 +99,26 @@ Back up these paths, encrypted:
 
 **Without the key, nobody can read the secrets.** Keep it apart from the other paths, or a thief of one backup has both. On a new machine, restore the key before you use a secret. It replaces the key of that machine, so encrypt its other credentials again, such as the webhook secret.
 
+### Worker recovery
+
+If a decision stays queued or the terminal reports that the worker did not start, check both units.
+
+```sh
+sudo systemctl status herald.drain.path herald.drain.service
+sudo journalctl -b -u herald.drain.path -u herald.drain.service
+```
+
+If the path shows `trigger-limit-hit`, find the first service error. For example, systemd can fail to start the worker as `herald` before the retry delay. Fix the cause first. If you changed a unit, run `sudo systemctl daemon-reload`. Keep the trigger limit in place.
+
+```sh
+sudo systemctl reset-failed herald.drain.service herald.drain.path
+sudo systemctl start herald.drain.path
+sudo systemctl status herald.drain.path
+sudo herald status
+```
+
+The path starts the worker for queued decisions and pushes. Let it finish before you retry. Check the revision and result with `sudo herald status`. If a request expired, follow the renewal instructions above. Leave the queue files in place.
+
 ## Upgrades
 
 On a Herald 6 host, verify the new release and unpack it outside `/usr/local/bin`. Run the new binary from that directory.

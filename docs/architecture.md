@@ -31,7 +31,7 @@ you -----> caddy --> approvals --> decision
 - A push or decision enters the journal before its marker goes, and leaves it when a pass over all stacks ends. A worker that dies in between loses nothing.
 - The worker consumes every marker, valid or not. The worker moves unexpected files and nonempty directories to hidden `.invalid-*` names in the same directory. The path unit ignores those names and starts the worker while active markers remain.
 - Each stack has 15 minutes, a pass has no limit. When the time is over, the worker stops its command and hangs up on the helper, and the helper drops that work. Otherwise the next stack would wait for its lock.
-- `herald.drain.service` waits 2 seconds to collect a burst. It has no start limit, because systemd would then disable the path unit and with it all approvals.
+- `herald.drain.service` waits 2 seconds to collect a burst. The service disables its start limit so bursts can drain. The path unit has a separate trigger limit. If setup repeatedly fails before the delay, systemd can disable the path. See [worker recovery](deploy.md#worker-recovery).
 - Caddy routes come from successful deploys in the journal, not from `stack.yml`. When a domain moves, it follows the stack that was deployed last. Caddy checks the complete file before it replaces the live one. A running Caddy survives a bad file, but after a reboot the approval page would be gone.
 - Compose gets the stack directory below `compose/NAME/TREE` in the worker's data. Each version has a directory of its own, named by its Git tree, so a running container keeps the files it started with.
 - The helper identifies callers by their kernel user ID. It parses each Quadlet unit and installs its own version of it.
