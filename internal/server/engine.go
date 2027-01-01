@@ -129,6 +129,7 @@ func (s server) down(ctx context.Context, name string) error {
 		r.result("stop failed", err)
 		err = Shown{err}
 	} else {
+		r.Routes = nil
 		r.result("stopped", nil)
 	}
 	j.Records[name] = r

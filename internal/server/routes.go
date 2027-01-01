@@ -105,6 +105,11 @@ func sites(records map[string]record) (string, error) {
 func reroute(records map[string]record, name string, routes map[string]route) map[string]record {
 	records = maps.Clone(records)
 	for other, r := range records {
+		// Held routes stay hidden. Until down succeeds, moving a domain
+		// must not discard the old listener's port reservation.
+		if r.Held {
+			continue
+		}
 		r.Routes = maps.Clone(r.Routes)
 		maps.DeleteFunc(r.Routes, func(domain string, _ route) bool { _, taken := routes[domain]; return taken })
 		records[other] = r
@@ -154,7 +159,8 @@ func (s server) addRoutes(ctx context.Context, j journal, name string, spec stac
 	if len(routes) > 0 {
 		owners := map[string]string{}
 		for other, r := range records {
-			if other != name && !r.Held {
+			// Older journals kept the routes even after a successful stop.
+			if other != name && r.Outcome != "stopped" {
 				if err := claimPorts(ctx, owners, other, r.Routes); err != nil {
 					return nil, "", err
 				}

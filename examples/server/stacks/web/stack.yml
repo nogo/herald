@@ -3,6 +3,7 @@ repo: example/web
 branch: main
 release: approval
 routes:
+  # Confirm that the old stack released this port before moving it here.
   web.example.com: 8080
 secrets:
   APP_SESSION: hex

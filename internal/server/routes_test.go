@@ -335,3 +335,49 @@ func TestDeploy_FailedRouteWriteKeepsPreviousRevision(t *testing.T) {
 		t.Fatal("retry lost the new route")
 	}
 }
+
+func TestDeploy_PortReservedUntilStopCompletes(t *testing.T) {
+	for _, tc := range []struct{ outcome, domain string }{
+		{"stop failed", "api.example.com"},
+		{"stop failed", "web.example.com"},
+		{"stop pending", "api.example.com"},
+	} {
+		t.Run(tc.outcome+"/"+tc.domain, func(t *testing.T) {
+			fakeDocker(t, " *' down') test -z \"$FAIL_DOWN\" || exit 1;;")
+			f := newFixture(t)
+			f.propose("web", continuous+"routes:\n  web.example.com: 8080\n")
+			f.decide("approve")
+			if tc.outcome == "stop failed" {
+				t.Setenv("FAIL_DOWN", "1")
+				if err := f.locked(t.Context(), "down", "web"); err == nil {
+					t.Fatal("stop succeeded")
+				}
+				t.Setenv("FAIL_DOWN", "")
+			} else {
+				// The worker died after saving the hold, before stopping the app.
+				j, err := f.load()
+				if err != nil {
+					t.Fatal(err)
+				}
+				r := j.Records["web"]
+				r.Held, r.Outcome = true, "stop pending"
+				j.Records["web"] = r
+				if err := f.write(j); err != nil {
+					t.Fatal(err)
+				}
+			}
+			f.stack("web", continuous+"routes:\n  moved.example.com: 8081\n")
+			f.propose("api", "routes:\n  "+tc.domain+": 8080\n")
+			f.approveInfrastructure()
+			err := f.locked(t.Context(), "drain", "")
+			if err == nil || !strings.Contains(err.Error(), "8080") || strings.Contains(contents(t, f.routes), ":8080") {
+				t.Fatalf("shared a held port: %v\n%s", err, contents(t, f.routes))
+			}
+			f.run("down", "web")
+			f.run("sync", "")
+			if got := contents(t, f.routes); !strings.Contains(got, tc.domain+" {") || !strings.Contains(got, ":8080") {
+				t.Fatalf("port still reserved after stop:\n%s", got)
+			}
+		})
+	}
+}
