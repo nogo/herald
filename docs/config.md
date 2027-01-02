@@ -37,7 +37,7 @@ Limits:
 - A stack cannot change its runtime. Use a new name.
 - A stack holds regular files only, no symbolic links and no submodules.
 - The review shows the complete diff, up to 192 KiB. Split a larger push. A binary file shows its name and Git hash.
-- Files that Herald reads itself are UTF-8 text with LF line ends. Herald refuses control and invisible characters in them, because the review page could show them differently from how a parser reads them. In other files, the review spells them out, such as `<U+000D>`.
+- Files that Herald reads itself are UTF-8 text with LF line ends. Herald refuses control and invisible characters in them, because the review page could show them differently from how a parser reads them. In other files, the review spells them out, such as `<U+000D>`. No-break and other special spaces count as invisible. So does the character U+FE0F, which many emoji carry.
 - One stack may take 15 minutes. Then it counts as failed, and the next stack starts.
 
 ## Routes

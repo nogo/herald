@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/nogo/herald/internal/config"
 	"go.yaml.in/yaml/v3"
@@ -168,6 +169,11 @@ func (s server) text(ctx context.Context, spec stack, name string) (string, erro
 		return "", fmt.Errorf("supply %s as text up to 1 MiB", name)
 	}
 	if !reviewable(text) {
+		// Nobody finds such a character by eye.
+		if i := strings.IndexFunc(text, hidden); i >= 0 && utf8.ValidString(text) {
+			r, _ := utf8.DecodeRuneInString(text[i:])
+			return "", fmt.Errorf("%s: line %d has %U: %w", name, strings.Count(text[:i], "\n")+1, r, errHidden)
+		}
 		return "", fmt.Errorf("%s: %w", name, errHidden)
 	}
 	return text, nil

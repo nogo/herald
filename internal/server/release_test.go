@@ -223,6 +223,13 @@ func TestReviewable(t *testing.T) {
 		"image: \x1b[31mred\n":                      false,
 		"image: \xff\n":                             false,
 		"nul: \x00\n":                               false,
+		"command: serve\u00a0# --allow-anonymous\n": false, // YAML sees no comment
+		"path /admin\ufe0f/*\n":                     false,
+		"path /admin\u3164/*\n":                     false,
+		"path /admin\u034f/*\n":                     false,
+		"path /admin\u2800/*\n":                     false,
+		"path /admin\U000e01ef/*\n":                 false,
+		"wide\u3000space\n":                         false,
 	} {
 		if got := reviewable(text); got != want {
 			t.Errorf("reviewable(%q) = %v, want %v", text, got, want)

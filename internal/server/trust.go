@@ -126,14 +126,22 @@ var errHidden = errors.New("use UTF-8 text with LF line ends and without control
 
 // reviewable refuses text that a browser shows differently from how a parser
 // reads it. YAML ends a comment at a carriage return, NEL or U+2028, while the
-// approval page keeps the hidden line inside the comment. Bidirectional and
-// zero-width characters reorder or hide what the operator approves.
+// approval page keeps the hidden line inside the comment. YAML does not count a
+// no-break space as space, so `serve<U+00A0># text` is one value and no comment.
+// Bidirectional, zero-width and blank characters reorder or hide what the
+// operator approves.
 func reviewable(text string) bool {
 	return utf8.ValidString(text) && !strings.ContainsFunc(text, hidden)
 }
 
 func hidden(r rune) bool {
-	return r != '\n' && r != '\t' && unicode.In(r, unicode.Cc, unicode.Cf, unicode.Zl, unicode.Zp)
+	switch r {
+	case '\n', '\t', ' ':
+		return false
+	case '\u2800': // the braille blank, which Unicode counts as a symbol
+		return true
+	}
+	return unicode.In(r, unicode.Cc, unicode.Cf, unicode.Zl, unicode.Zp, unicode.Zs, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector)
 }
 
 // visible spells out what reviewable refuses. A stack directory may hold a
