@@ -47,7 +47,9 @@ if [ "$mode" != publish ]; then
             -czf "$stage/$name.tar.gz" -C "$stage" "$name"
     done
     (cd "$stage" && sha256sum "$amd" "$arm" > checksums.txt)
+    sync "$stage/$amd" "$stage/$arm" "$stage/checksums.txt"
     mv "$stage/$amd" "$stage/$arm" "$stage/checksums.txt" dist/
+    sync dist .
 fi
 
 (cd dist && sha256sum "$amd" "$arm" | cmp - checksums.txt)
