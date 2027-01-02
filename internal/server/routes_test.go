@@ -47,6 +47,10 @@ func TestInspectSite(t *testing.T) {
 	proxy := func(dial string) string {
 		return `{"handler":"reverse_proxy","upstreams":[{"dial":"` + dial + `"}]}`
 	}
+	dynamic := func(source string) string { return `{"handler":"reverse_proxy","dynamic_upstreams":` + source + `}` }
+	through := func(proxy string) string {
+		return `{"handler":"reverse_proxy","transport":{"network_proxy":{"from":"url","url":"` + proxy + `"},"protocol":"http"},"upstreams":[{"dial":"192.0.2.7:80"}]}`
+	}
 	hi := `{"body":"hi","handler":"static_response"}`
 	for name, tc := range map[string]struct {
 		adapted, ports, want string
@@ -54,6 +58,17 @@ func TestInspectSite(t *testing.T) {
 		"two local ports":       {config(server(":443", at(domain, proxy("127.0.0.1:8081")+","+proxy("localhost:8080")))), "8081 8080", ""},
 		"no host is local":      {config(server(":443", at(domain, proxy(":8080")+","+proxy("[::1]:8081")+","+proxy("127.0.0.2:8082")))), "8080 8081 8082", ""},
 		"another machine":       {config(server(":443", at(domain, proxy("192.0.2.7:80")))), "", ""},
+		"network in front":      {config(server(":443", at(domain, proxy("tcp/127.0.0.1:8080")+","+proxy("tcp6/[::1]:8081")+","+proxy("tcp/192.0.2.7:8082")))), "8080 8081", ""},
+		"lookup":                {config(server(":443", at(domain, dynamic(`{"name":"localhost","port":"8080","source":"a"}`)))), "8080", ""},
+		"lookup without a port": {config(server(":443", at(domain, dynamic(`{"name":"localhost","source":"a"}`)))), "80", ""},
+		"lookup elsewhere":      {config(server(":443", at(domain, dynamic(`{"name":"api.example.com","port":"8080","source":"a"}`)))), "", ""},
+		"several lookups":       {config(server(":443", at(domain, dynamic(`{"source":"multi","sources":[{"name":"localhost","port":"8080","source":"a"},{"name":"_api._tcp.example.com","source":"srv"}]}`)))), "8080", ""},
+		"lookup by a client":    {config(server(":443", at(domain, dynamic(`{"name":"localhost","port":"{http.request.header.X}","source":"a"}`)))), "", "placeholder"},
+		"SRV name by a client":  {config(server(":443", at(domain, dynamic(`{"name":"{http.request.header.X}","source":"srv"}`)))), "", "placeholder"},
+		"local proxy":           {config(server(":443", at(domain, through("http://127.0.0.1:8080")+","+through("socks5://me:pw@localhost")))), "8080 1080", ""},
+		"proxy elsewhere":       {config(server(":443", at(domain, through("http://192.0.2.9:8080")))), "", ""},
+		"proxy by a client":     {config(server(":443", at(domain, through("{http.request.header.X}")))), "", "placeholder"},
+		"proxy port by client":  {config(server(":443", at(domain, through("http://localhost:{http.request.header.X}")))), "", "placeholder"},
 		"second site":           {config(server(":443", at("evil.example.com", hi)+","+at(domain, hi))), "", "check its brackets"},
 		"second port":           {config(server(":443", at(domain, hi)), server(":8080", at(domain, hi))), "", "check its brackets"},
 		"site without a name":   {config(server(":443", at(domain, hi)), server(":8080", `{"handle":[`+hi+`]}`)), "", "check its brackets"},
@@ -107,6 +122,12 @@ func TestCheckSite_RealCaddy(t *testing.T) {
 		"log to a socket":    {"log {\n\toutput net unix//run/herald-caddy/admin.sock\n}\nreverse_proxy 127.0.0.1:8080\n", "use a port"},
 		"log in capitals":    {"log {\n\toutput net UNIX//run/herald-caddy/admin.sock\n}\nreverse_proxy 127.0.0.1:8080\n", "use a port"},
 		"log behind a space": {"log {\n\toutput net \" unix//run/herald-caddy/admin.sock\"\n}\nreverse_proxy 127.0.0.1:8080\n", "use a port"},
+		"network in front":   {"reverse_proxy tcp/127.0.0.1:8080\n", ""},
+		"lookup":             {"reverse_proxy {\n\tdynamic a localhost 8080\n}\n", ""},
+		"local proxy":        {"reverse_proxy 192.0.2.7:80 {\n\ttransport http {\n\t\tforward_proxy_url http://127.0.0.1:8080\n\t}\n}\n", ""},
+		"newer proxy name":   {"reverse_proxy 192.0.2.7:80 {\n\ttransport http {\n\t\tnetwork_proxy url http://127.0.0.1:8080\n\t}\n}\n", ""},
+		"proxy by a client":  {"reverse_proxy 192.0.2.7:80 {\n\ttransport http {\n\t\tnetwork_proxy url {header.X}\n\t}\n}\n", "placeholder"},
+		"lookup by a client": {"reverse_proxy {\n\tdynamic a {header.X} 8080\n}\n", "placeholder"},
 		"other placeholders": {"header X-Path {path}\nreverse_proxy 127.0.0.1:8080 {\n\theader_up X-Real {remote_host}\n}\n", ""},
 	} {
 		ports, err := checkSite(t.Context(), "web.example.com", tc.text)

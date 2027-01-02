@@ -147,7 +147,7 @@ Herald replaces the executable, managed systemd units, Caddy service override an
 
 The helper and approval service restart. Sign in again to review pending changes. Running apps keep their current units. To apply new native sandbox rules to an existing app, run `sudo herald deploy NAME` when you can restart it. Do the same for a Quadlet stack whose `.network` file changed under v6.0.0, because that version never applied such a change.
 
-Versions after v6.0.0 refuse more in files that Herald reads: no-break spaces, emoji with U+FE0F, and placeholders in the upstream of a `.caddy` file. This also counts for the revision that you approved before. Run `sudo herald sync` after the upgrade. If it names a file, push a corrected one and approve it. Until then, Herald does not deploy, and running apps and live routes stay as they are. A live route with such a placeholder stays open until you replace it.
+Versions after v6.0.0 refuse more in files that Herald reads: no-break spaces, emoji with U+FE0F, and placeholders in the upstream, proxy or `dynamic` lookup of a `.caddy` file. This also counts for the revision that you approved before. Run `sudo herald sync` after the upgrade. If it names a file, push a corrected one and approve it. Until then, Herald does not deploy, and running apps and live routes stay as they are. A live route with such a placeholder stays open until you replace it.
 
 They also refuse two Quadlet files that generate the same service, such as `mail.network` and `mail-network.container`. If two running stacks have such files, the next deploy of either one fails and names both. Rename one of them.
 

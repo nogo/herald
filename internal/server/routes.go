@@ -2,12 +2,14 @@ package server
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
 	"net/netip"
+	"net/url"
 	"os"
 	"regexp"
 	"slices"
@@ -357,7 +359,7 @@ func inspectSite(domain, adapted string) (ports []string, err error) {
 		}
 		// Caddy fills in a placeholder later, so a client could name a control socket.
 		if strings.Contains(text, "{") {
-			err = errors.New("an upstream or log address must not use a placeholder, write the address out")
+			err = errors.New("an upstream, proxy or log address must not use a placeholder, write the address out")
 		}
 		// Caddy ignores case and outer spaces here.
 		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(text)), "unix") {
@@ -370,8 +372,35 @@ func inspectSite(domain, adapted string) (ports []string, err error) {
 	return ports, err
 }
 
+// upstream returns the address that an object of Caddy's JSON spreads over other
+// keys than dial: a lookup by the directive dynamic, or a proxy on the way.
+func upstream(object map[string]any) (string, bool) {
+	text := func(key string) string { value, _ := object[key].(string); return value }
+	switch {
+	case text("source") == "a":
+		return text("name") + ":" + cmp.Or(text("port"), "80"), true // Caddy's default
+	case text("source") == "srv": // DNS names the port, so only a placeholder matters
+		return text("service") + text("proto") + text("name"), true
+	case text("from") == "url":
+		// Go parses no placeholder in a host or port. The raw text still shows it.
+		u, err := url.Parse(text("url"))
+		if err != nil || u.Host == "" {
+			return text("url"), true
+		}
+		port := u.Port()
+		if port == "" && strings.HasPrefix(u.Scheme, "socks5") {
+			port = "1080"
+		}
+		return u.Hostname() + ":" + port, true
+	}
+	return "", false
+}
+
 // localPort returns the port of an upstream on this server.
 func localPort(dial string) (string, bool) {
+	if _, address, network := strings.Cut(dial, "/"); network { // tcp/127.0.0.1:8080
+		dial = address
+	}
 	i := strings.LastIndex(dial, ":")
 	if i < 0 {
 		return "", false
@@ -383,7 +412,7 @@ func localPort(dial string) (string, bool) {
 }
 
 // eachString visits every key and every text of a JSON value, with the key that
-// leads to the text.
+// leads to the text. It visits an upstream under other keys as a dial too.
 func eachString(value any, key string, visit func(key, text string)) {
 	switch v := value.(type) {
 	case string:
@@ -393,6 +422,9 @@ func eachString(value any, key string, visit func(key, text string)) {
 			eachString(item, key, visit)
 		}
 	case map[string]any:
+		if dial, ok := upstream(v); ok {
+			visit("dial", dial)
+		}
 		for k, item := range v {
 			visit("", k)
 			eachString(item, k, visit)
