@@ -112,6 +112,7 @@ func TestPlanQuadlet_Refuses(t *testing.T) {
 		"volume device":        {"mail.volume": "[Volume]\nDevice=/dev/sda1\n"},
 		"volume name":          {"mail.volume": "[Volume]\nVolumeName=budget-data\n"},
 		"key before a section": {"mail.container": "Image=x\n"},
+		"one service twice":    {"mail.container": "[Container]\nImage=x\nNetwork=mail.network\n", "mail.network": "[Network]\n", "mail-network.container": "[Container]\nImage=x\nNetwork=none\n"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := planQuadlet("mail", units, "990", "991"); !errors.Is(err, errRefused) {

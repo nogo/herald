@@ -100,13 +100,18 @@ type PinCall struct {
 // Done is the empty reply of an operation that only succeeds or fails.
 type Done struct{}
 
-// quadletExt lists the Quadlet files a stack may ship and the suffix of the
-// service each generates. .pod, .build, .image and .kube are left out: a
-// rootful build runs as root, and pods and kube files need checks of their own.
+// quadletExt is the suffix of the service that each kind of Quadlet file
+// generates. A stack may ship only the kinds in quadletKeys: a rootful build runs
+// as root, and pods and kube files need checks of their own. The operator's own
+// files can be of any kind.
 var quadletExt = map[string]string{
 	".container": ".service",
+	".kube":      ".service",
 	".network":   "-network.service",
 	".volume":    "-volume.service",
+	".image":     "-image.service",
+	".build":     "-build.service",
+	".pod":       "-pod.service",
 }
 
 // StackUser is the system user a stack's containers run as.
@@ -122,20 +127,27 @@ func checkStack(stack string) error {
 }
 
 // checkUnits validates file names and contents. Names carry the stack name
-// and a known extension, without a path; contents are text.
+// and a known extension, without a path; contents are text. Two files must not
+// generate one service, as mail.network and mail-network.container do.
 func checkUnits(stack string, units map[string]string) error {
 	if len(units) == 0 {
 		return refuse("no units for stack %q", stack)
 	}
-	for name, content := range units {
-		ext := filepath.Ext(name)
+	files := map[string]string{} // by the service they generate
+	for _, name := range slices.Sorted(maps.Keys(units)) {
+		ext, content := filepath.Ext(name), units[name]
 		base := strings.TrimSuffix(name, ext)
-		if quadletExt[ext] == "" || filepath.Base(name) != name || (base != stack && !strings.HasPrefix(base, stack+"-")) {
+		if quadletKeys[ext] == nil || filepath.Base(name) != name || (base != stack && !strings.HasPrefix(base, stack+"-")) {
 			return refuse("unit %q: name it %s<ext> or %s-<name><ext>, where <ext> is .container, .network or .volume", name, stack, stack)
 		}
 		if strings.ContainsRune(content, 0) || len(content) > 1<<20 {
 			return refuse("unit %q: not a text file under 1 MB", name)
 		}
+		svc := serviceOf(name)
+		if other, twice := files[svc]; twice {
+			return refuse("units %q and %q both generate %s; rename one of them", other, name, svc)
+		}
+		files[svc] = name
 	}
 	return nil
 }
@@ -398,13 +410,17 @@ func (rt *Runtime) downQuadlet(ctx context.Context, stack string) error {
 	return run(ctx, "systemctl", "daemon-reload")
 }
 
-// checkCollisions refuses units whose names another stack, the operator's
-// own Quadlet files or a system unit already use. Every Quadlet file under
+// checkCollisions refuses units whose service another stack, the operator's
+// own Quadlet files or a system unit already define. Every Quadlet file under
 // /etc/containers/systemd generates one shared namespace of system services,
 // and a generated unit would override one from /usr/lib.
 func (rt *Runtime) checkCollisions(ctx context.Context, stack string, units map[string]string) error {
 	root := filepath.Dir(rt.QuadletDir)
 	own := filepath.Join(rt.QuadletDir, stack)
+	files := map[string]string{} // by the service they generate
+	for name := range units {
+		files[serviceOf(name)] = name
+	}
 	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
 			if errors.Is(err, os.ErrNotExist) {
@@ -415,8 +431,12 @@ func (rt *Runtime) checkCollisions(ctx context.Context, stack string, units map[
 		if d.IsDir() && (path == own || path == filepath.Join(root, "users")) {
 			return filepath.SkipDir
 		}
-		if _, dup := units[d.Name()]; dup && !d.IsDir() {
-			return refuse("unit %q: %s already exists; rename the stack's file", d.Name(), path)
+		if d.IsDir() || quadletExt[filepath.Ext(path)] == "" {
+			return nil
+		}
+		svc := serviceOf(d.Name())
+		if name, taken := files[svc]; taken {
+			return refuse("unit %q: it would generate %s, which %s already does; rename one of them", name, svc, path)
 		}
 		return nil
 	})

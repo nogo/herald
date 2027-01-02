@@ -264,22 +264,47 @@ func TestApplyQuadlet_Refusals(t *testing.T) {
 
 // Units of every stack and the operator's own Quadlet files share one
 // namespace of system services.
-func TestApplyQuadlet_RefusesNameAnotherFileHas(t *testing.T) {
-	log := fakeBin(t)
+func TestApplyQuadlet_RefusesServiceAnotherFileGenerates(t *testing.T) {
+	for name, tc := range map[string]struct{ stack, unit, other string }{
+		"same file name":         {"mail", "mail-db.container", "mail-db.container"},
+		"container of a stack":   {"mail", "mail.network", "herald/mail-network/mail-network.container"},
+		"network of a stack":     {"mail-network", "mail-network.container", "herald/mail/mail.network"},
+		"kube file":              {"mail", "mail.container", "mail.kube"},
+		"another stack's volume": {"mail-data-volume", "mail-data-volume.container", "herald/mail/mail-data.volume"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			log := fakeBin(t)
+			rt := newRuntime(t, newStore(t))
+			other := filepath.Join(filepath.Dir(rt.QuadletDir), tc.other)
+			if err := writeFileAtomic(other, []byte(container), 0644); err != nil {
+				t.Fatal(err)
+			}
+			units := map[string]string{tc.unit: container, tc.stack + "-app.container": container}
+			if filepath.Ext(tc.unit) == ".network" {
+				units[tc.unit] = "[Network]\n"
+			}
+			err := rt.applyQuadlet(t.Context(), QuadletApply{Stack: tc.stack, Units: units})
+			if !errors.Is(err, errRefused) || !strings.Contains(err.Error(), tc.unit) || !strings.Contains(err.Error(), other) {
+				t.Fatalf("err = %v, want refused with %s and %s", err, tc.unit, other)
+			}
+			if calls, _ := os.ReadFile(log); strings.Contains(string(calls), "useradd") {
+				t.Error("a refused deploy created a user")
+			}
+		})
+	}
+}
+
+// A similar name is no clash, and neither is what the stack itself has installed.
+func TestApplyQuadlet_AcceptsItsOwnAndOtherServices(t *testing.T) {
+	fakeBin(t)
 	rt := newRuntime(t, newStore(t))
-	other := filepath.Join(filepath.Dir(rt.QuadletDir), "mail-db.container")
-	if err := os.MkdirAll(filepath.Dir(other), 0755); err != nil {
+	if err := writeFileAtomic(filepath.Join(rt.QuadletDir, "mail-network", "mail-network-db.container"), []byte(container), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(other, []byte(container), 0644); err != nil {
-		t.Fatal(err)
-	}
-	err := rt.applyQuadlet(context.Background(), QuadletApply{Stack: "mail", Units: map[string]string{"mail-db.container": container}})
-	if !errors.Is(err, errRefused) || !strings.Contains(err.Error(), "already exists") {
-		t.Fatalf("err = %v, want refused for the existing file", err)
-	}
-	if calls, _ := os.ReadFile(log); strings.Contains(string(calls), "useradd") {
-		t.Error("a refused deploy created a user")
+	for range 2 {
+		if err := rt.applyQuadlet(t.Context(), QuadletApply{Stack: "mail", Units: map[string]string{"mail.container": container, "mail.network": "[Network]\n"}}); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
