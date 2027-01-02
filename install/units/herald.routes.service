@@ -7,7 +7,10 @@ StartLimitIntervalSec=0
 [Service]
 Type=oneshot
 User=caddy
-ExecStart=/usr/bin/caddy reload --config /etc/herald/Caddyfile --adapter caddyfile
+# systemd does not watch the routes while this runs. A deploy that writes them
+# after Caddy has read them would never go live, so look again after each reload.
+# A failed reload looks again too, and the last one decides the result.
+ExecStart=/bin/sh -c 'loaded=none; while now=$$(sha256sum "$$1"); [ "$$now" != "$$loaded" ]; do loaded=$$now; /usr/bin/caddy reload --config /etc/herald/Caddyfile --adapter caddyfile; result=$$?; done; exit $$result' sh /var/lib/herald-routes/sites.caddy
 NoNewPrivileges=yes
 ProtectSystem=strict
 PrivateTmp=yes

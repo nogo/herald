@@ -21,7 +21,7 @@ you -----> caddy --> approvals --> decision
 | `herald.approvals.service` | `hreview` | Passkey login, review page, decisions |
 | `herald.webhook@.service` | `hhook` | Verify one signed event, then exit |
 | `herald.drain.service` | `herald` | The worker: apply decisions and events, then exit |
-| `herald.routes.service` | `caddy` | Reload routes |
+| `herald.routes.service` | `caddy` | Reload routes, again when they change meanwhile |
 | `herald-helper.service` | root | Secrets, stack users, units, firewall |
 
 ## Rules between the parts
