@@ -21,7 +21,7 @@ Herald does not provision or harden Linux. Your infrastructure script does. It m
 Use the [GitHub CLI](https://cli.github.com/manual/gh_attestation_verify) on your workstation. Choose a [v6 release](https://github.com/nogo/herald/releases) and the server architecture, `amd64` or `arm64`. In an empty directory, run the following commands. Stop if verification fails.
 
 ```sh
-tag=v6.0.0
+tag=v6.1.0
 arch=amd64
 archive="herald_linux_${arch}.tar.gz"
 gh release download "$tag" --repo nogo/herald --pattern "$archive"
