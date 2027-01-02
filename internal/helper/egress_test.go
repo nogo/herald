@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nogo/herald/internal/config"
 )
@@ -117,5 +118,29 @@ func TestApplyQuadlet_OldBridgeStaysBehindTheFirewallUntilTheStart(t *testing.T)
 	rules, err = apply("mail-new.network", nil)
 	if err != nil || strings.Contains(rules, before) || !strings.Contains(rules, after) {
 		t.Fatalf("after the start (%v), want the new bridge only in\n%s", err, rules)
+	}
+}
+
+// The host reloads its firewall while a slow deploy holds the runtime lock.
+func TestRestoreEgress_DoesNotWaitForADeploy(t *testing.T) {
+	log := fakeBin(t)
+	rt := newRuntime(t, newStore(t))
+	if err := rt.setEgress(t.Context(), "mail", []string{"hz1"}, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(log); err != nil {
+		t.Fatal(err)
+	}
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	done := make(chan error, 1)
+	go func() { done <- rt.RestoreEgress(context.Background()) }()
+	select {
+	case err := <-done:
+		if err != nil || !strings.Contains(readLog(t, log), "hz1") {
+			t.Fatalf("rules did not come back: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the firewall waits for the deploy")
 	}
 }

@@ -51,7 +51,8 @@ as root.`,
 
 	// helperRestoreEgressCmd applies the recorded egress firewall. nftables
 	// forgets it on reboot; herald-helper.service runs this as ExecStartPre,
-	// ordered before any user manager starts a stack's containers.
+	// ordered before any user manager starts a stack's containers. The running
+	// helper does the same on SIGHUP.
 	helperRestoreEgressCmd := &cobra.Command{
 		Use:    "restore-egress",
 		Short:  "Apply the recorded egress firewall of Quadlet stacks",
@@ -112,6 +113,10 @@ func pinCommand(use, short string, pinned bool) *cobra.Command {
 }
 
 func (cli *application) runHelperServe(cmd *cobra.Command, args []string, opts *helperOptions) error {
+	// First of all, because a SIGHUP that nobody handles ends the process.
+	reload := make(chan os.Signal, 1)
+	signal.Notify(reload, syscall.SIGHUP)
+	defer signal.Stop(reload)
 	if err := requireRoot(); err != nil {
 		return err
 	}
@@ -168,7 +173,15 @@ func (cli *application) runHelperServe(cmd *cobra.Command, args []string, opts *
 		}
 	}()
 	logger.Info("herald helper ready", "store", opts.helperDir, "worker", opts.helperWorkerUser)
-	<-ctx.Done()
+	for ctx.Err() == nil {
+		select {
+		case <-ctx.Done():
+		case <-reload: // the host's firewall was reloaded, which removed the table
+			if err := srv.Runtime.RestoreEgress(ctx); err != nil {
+				logger.Error("restoring the egress firewall failed, Quadlet stacks run without it", "error", err)
+			}
+		}
+	}
 	shutdown, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	return hs.Shutdown(shutdown)

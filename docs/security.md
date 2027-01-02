@@ -44,6 +44,8 @@ The worker trusts the approval service to check your passkey. The journal belong
 | `quadlet` | its data, its secrets and the public internet. An escape lands in its own user |
 | `compose` | what `compose.yml` grants. An escape is root |
 
+The helper keeps the firewall rules of Quadlet stacks in its own nftables table and restores them when `nftables.service` restarts or reloads. If a Quadlet container is stopping at that moment, systemd restores them only after it has stopped. If you stop that service, or another tool runs `flush ruleset`, run `sudo systemctl reload-or-restart herald-helper.service`. Until then, these stacks reach your private network.
+
 Native apps can reach other services on localhost. Require authentication on sensitive local endpoints. Use Quadlet for workloads you do not trust with loopback access.
 
 Caddy exposes the approval page over HTTPS. Its administrative socket stays in a directory accessible only to Caddy and root. The helper socket accepts root and the worker. Only Caddy and root can open the approval and webhook sockets. Native units also mask the Herald and Caddy control paths and the default Docker and Podman sockets. Keep these permissions even with the sandbox in place. A socket created after startup may appear inside an existing sandbox.

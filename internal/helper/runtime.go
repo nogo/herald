@@ -43,7 +43,8 @@ type Runtime struct {
 	Logger     *slog.Logger
 	Settle     time.Duration // how long an app gets after its start before settled looks at it
 
-	mu sync.Mutex // serialises runtime operations and pin changes: users, units, slices and pins are shared state
+	mu       sync.Mutex // serialises runtime operations and pin changes: users, units, slices and pins are shared state
+	egressMu sync.Mutex // guards EgressFile and the nftables table made from it; a deploy takes it while it holds mu, never the other way round
 
 	// lookupUser finds a user by name; nil means user.Lookup. Tests replace
 	// it, since the users a fake useradd "creates" are not in /etc/passwd.

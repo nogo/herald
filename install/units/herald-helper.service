@@ -2,12 +2,17 @@
 Description=Herald helper - secrets and stack users (root)
 Documentation=https://github.com/nogo/herald
 Requires=herald-helper.socket
-After=herald-helper.socket
+After=herald-helper.socket nftables.service
+# A reload or restart of the host's firewall flushes the egress firewall too.
+# The helper then follows with its own reload or restart, which restores it.
+PartOf=nftables.service
+ReloadPropagatedFrom=nftables.service
 
 [Service]
 Type=simple
 ExecStartPre=/usr/local/bin/herald helper restore-egress --helper-dir /var/lib/herald
 ExecStart=/usr/local/bin/herald helper serve --helper-dir /var/lib/herald --worker-user herald
+ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
 RestartSec=5
 

@@ -44,6 +44,8 @@ type egressRule struct {
 // setEgress records a stack's rule and applies the whole table. With keep, the
 // bridges on record stay in the rule next to the new ones.
 func (rt *Runtime) setEgress(ctx context.Context, stack string, interfaces []string, keep bool) error {
+	rt.egressMu.Lock()
+	defer rt.egressMu.Unlock()
 	rules, err := rt.loadEgress()
 	if err != nil {
 		return err
@@ -83,11 +85,13 @@ func (rt *Runtime) loadEgress() (map[string]egressRule, error) {
 	return rules, nil
 }
 
-// RestoreEgress applies the recorded rules. nftables forgets them on reboot;
-// the helper starts at boot and calls this first.
+// RestoreEgress applies the recorded rules. nftables forgets them on a reboot
+// and when the host's firewall reloads: the helper's unit calls this before each
+// start, and the running helper on SIGHUP. It does not wait for a running deploy,
+// because the containers have no rules until it is done.
 func (rt *Runtime) RestoreEgress(ctx context.Context) error {
-	rt.mu.Lock()
-	defer rt.mu.Unlock()
+	rt.egressMu.Lock()
+	defer rt.egressMu.Unlock()
 	rules, err := rt.loadEgress()
 	if err != nil || len(rules) == 0 {
 		return err
