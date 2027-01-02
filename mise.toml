@@ -75,9 +75,13 @@ if go list -deps ./internal/approval | grep -E '^github.com/nogo/herald/(cmd|int
 fi
 """
 
+[tasks.portable]
+description = "Keep the command line buildable outside Linux"
+run = "GOOS=darwin CGO_ENABLED=0 go build -o /dev/null ."
+
 [tasks.check]
-description = "Full local verification: vet, fmt, tidy, test, lint, boundaries"
-depends = ["vet", "fmt:check", "tidy", "test", "lint", "boundaries"]
+description = "Full local verification: vet, fmt, tidy, test, lint, boundaries, portable"
+depends = ["vet", "fmt:check", "tidy", "test", "lint", "boundaries", "portable"]
 run = 'echo "All checks passed."'
 
 [tasks.package]

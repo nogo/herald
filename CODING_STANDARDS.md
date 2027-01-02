@@ -6,7 +6,7 @@ What herald is, its package map and its invariants live in [docs/architecture.md
 
 ## Check
 
-`mise run check` — vet, gofmt check, `go mod tidy` diff, `go test -race -count=1 ./...`, staticcheck and the package boundary check. CI runs the same command before a release, but skips staticcheck because it is not installed there. Run the check on a machine that has it. Must pass before a change is done.
+`mise run check` — vet, gofmt check, `go mod tidy` diff, `go test -race -count=1 ./...`, staticcheck, the package boundary check and a build for macOS. CI runs the same command before a release, but skips staticcheck because it is not installed there. Run the check on a machine that has it. Must pass before a change is done.
 
 ## Measure
 

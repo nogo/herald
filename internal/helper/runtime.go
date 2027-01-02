@@ -22,7 +22,6 @@ import (
 	"github.com/nogo/herald/internal/atomicfile"
 	"github.com/nogo/herald/internal/config"
 	"github.com/nogo/herald/internal/secrets"
-	"golang.org/x/sys/unix"
 )
 
 // Runtime performs the root steps of a Quadlet deploy. Each stack runs under
@@ -651,7 +650,7 @@ func replaceDir(dir string, files map[string]string) error {
 	if err := atomicfile.SyncDir(staging); err != nil {
 		return err
 	}
-	err = unix.Renameat2(unix.AT_FDCWD, tmp, unix.AT_FDCWD, dir, unix.RENAME_EXCHANGE)
+	err = exchange(tmp, dir)
 	if errors.Is(err, os.ErrNotExist) {
 		err = os.Rename(tmp, dir)
 	}
