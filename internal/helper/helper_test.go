@@ -3,6 +3,7 @@ package helper
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -568,6 +569,46 @@ func TestApplyQuadlet_RestartsOnlyWhatChanged(t *testing.T) {
 	units := map[string]string{"mail.container": strings.Replace(container, "Image=x", "Image=x:two", 1), "mail-db.container": container}
 	if err := rt.applyQuadlet(t.Context(), QuadletApply{Stack: "mail", Units: units}); err == nil {
 		t.Error("a crashed container with an unchanged unit counts as deployed")
+	}
+}
+
+// systemd keeps the number of restarts until the next manual start.
+func TestApplyQuadlet_RecoveredCrash(t *testing.T) {
+	for name, tc := range map[string]struct {
+		state    string
+		up       time.Duration
+		restarts bool
+	}{
+		"crashed once, long ago": {"active", 24 * time.Hour, false},
+		"up between two crashes": {"active", 5 * time.Second, true},
+		"waits for a restart":    {"activating", 24 * time.Hour, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			log := fakeBin(t)
+			rt := newRuntime(t, newStore(t))
+			apply := func(tag string) error {
+				units := map[string]string{"mail.container": strings.Replace(container, "Image=x", "Image=x:"+tag, 1), "mail-db.container": container}
+				return rt.applyQuadlet(t.Context(), QuadletApply{Stack: "mail", Units: units})
+			}
+			if err := apply("one"); err != nil {
+				t.Fatal(err)
+			}
+			// The database keeps its count, whatever the release does.
+			script := fmt.Sprintf("#!/bin/sh\necho \"systemctl $*\" >> %s\ncase \"$*\" in *ActiveState*mail-db.service) echo ActiveState=%s; echo NRestarts=1; echo ActiveEnterTimestamp=@%d; exit;; esac\n%s",
+				log, tc.state, time.Now().Add(-tc.up).Unix(), running)
+			if err := os.WriteFile(filepath.Join(filepath.Dir(log), "systemctl"), []byte(script), 0755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(log, nil, 0644); err != nil {
+				t.Fatal(err)
+			}
+			if err := apply("two"); (err != nil) != tc.restarts {
+				t.Errorf("release: %v, want a failure: %t", err, tc.restarts)
+			}
+			if got := strings.Contains(readLog(t, log), "restart mail-db.service"); got != tc.restarts {
+				t.Errorf("restarted the database: %t, want %t:\n%s", got, tc.restarts, readLog(t, log))
+			}
+		})
 	}
 }
 

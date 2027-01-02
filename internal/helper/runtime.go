@@ -344,7 +344,7 @@ func (rt *Runtime) applyQuadlet(ctx context.Context, in QuadletApply) error {
 		}
 		file := strings.TrimSuffix(svc, ".service") + ".container"
 		installed, err := os.ReadFile(filepath.Join(dir, file))
-		return !in.Fresh && err == nil && string(installed) == plan.units[file] && steady(ctx, svc)
+		return !in.Fresh && err == nil && string(installed) == plan.units[file] && keepsRunning(ctx, svc)
 	})
 	if len(gone) > 0 {
 		if err := run(ctx, "systemctl", append([]string{"stop"}, gone...)...); err != nil {
@@ -746,6 +746,28 @@ func steady(ctx context.Context, service string) bool {
 	out, err := exec.CommandContext(ctx, "systemctl", "show", "-p", "ActiveState,NRestarts", service).Output()
 	state := strings.Fields(string(out))
 	return err == nil && slices.Contains(state, "ActiveState=active") && slices.Contains(state, "NRestarts=0")
+}
+
+// recovered is how long a service runs after a crash before the crash is over.
+const recovered = time.Minute
+
+// keepsRunning reports whether an app release may leave a service alone. systemd
+// counts restarts until the next manual start, so a database that crashed once,
+// weeks ago, still has a count. A service that came back just now may be in a
+// crash loop: it restarts with the release, and start then looks at it.
+func keepsRunning(ctx context.Context, service string) bool {
+	if steady(ctx, service) {
+		return true
+	}
+	const since = "ActiveEnterTimestamp=@"
+	out, err := exec.CommandContext(ctx, "systemctl", "show", "--timestamp=unix", "-p", "ActiveState,ActiveEnterTimestamp", service).Output()
+	state := strings.Fields(string(out))
+	i := slices.IndexFunc(state, func(s string) bool { return strings.HasPrefix(s, since) })
+	if err != nil || i < 0 || !slices.Contains(state, "ActiveState=active") {
+		return false
+	}
+	start, err := strconv.ParseInt(strings.TrimPrefix(state[i], since), 10, 64)
+	return err == nil && time.Since(time.Unix(start, 0)) >= recovered
 }
 
 // restartServices restarts a stack's services. systemctl only says that one

@@ -75,7 +75,7 @@ reverse_proxy 127.0.0.1:8080
 
 With `repo`, write `@IMAGE@` where the image belongs. Herald replaces it with the image of the released commit. Use `image: '@IMAGE@'` on an active Compose service or `Image=@IMAGE@` in the Quadlet container. Herald also checks the image after Compose resolves the project.
 
-An app release restarts only what it changes, so a database in the same stack runs on. After a change below `stacks/NAME/`, and with `deploy NAME`, all containers of the stack start anew.
+An app release restarts only what it changes, so a database in the same stack runs on. A Quadlet container that is down or came back from a crash less than a minute ago restarts too. After a change below `stacks/NAME/`, and with `deploy NAME`, all containers of the stack start anew.
 
 Each stack gets 5 seconds after its start. Compose must report at least one running service. With `repo`, at least one service using `@IMAGE@` must still run. A migration can exit successfully alongside it. A failed or restarting service fails the deploy.
 
