@@ -97,6 +97,12 @@ type PinCall struct {
 	Pinned bool   `json:"pinned"`
 }
 
+// PinState is the reply to a pin. Without Installed, the helper has nothing of
+// this stack, so the name may be a typing error.
+type PinState struct {
+	Installed bool `json:"installed"`
+}
+
 // Done is the empty reply of an operation that only succeeds or fails.
 type Done struct{}
 
@@ -209,15 +215,30 @@ func (s *Server) runtimeRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST "+OpQuadletDown, handle(s.Logger, OpQuadletDown, func(ctx context.Context, c caller, in StackCall) (Done, error) {
 		return Done{}, rt.guard(ctx, c, in.Stack, func() error { return rt.downQuadlet(ctx, in.Stack) })
 	}))
-	mux.HandleFunc("POST "+OpPin, handle(s.Logger, OpPin, func(_ context.Context, c caller, in PinCall) (Done, error) {
+	mux.HandleFunc("POST "+OpPin, handle(s.Logger, OpPin, func(_ context.Context, c caller, in PinCall) (PinState, error) {
 		if c != callerRoot {
-			return Done{}, refuse("only root may pin or unpin a stack")
+			return PinState{}, refuse("only root may pin or unpin a stack")
 		}
 		if err := checkStack(in.Stack); err != nil {
-			return Done{}, err
+			return PinState{}, err
 		}
-		return Done{}, rt.setPin(in.Stack, in.Pinned)
+		return PinState{Installed: rt.installed(in.Stack)}, rt.setPin(in.Stack, in.Pinned)
 	}))
+}
+
+// installed reports whether the helper runs a stack, as Quadlet units, a native
+// service or a host-managed Podman service. Compose stacks never reach it.
+func (rt *Runtime) installed(stack string) bool {
+	for _, path := range []string{
+		filepath.Join(rt.QuadletDir, stack),
+		filepath.Join(rt.UnitDir, NativeService(stack)),
+		filepath.Join(filepath.Dir(rt.PinFile), "images", stack+".env"),
+	} {
+		if _, err := os.Lstat(path); err == nil {
+			return true
+		}
+	}
+	return false
 }
 
 func (rt *Runtime) setPin(stack string, pinned bool) error {

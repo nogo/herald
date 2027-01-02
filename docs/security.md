@@ -52,7 +52,7 @@ Native apps can reach other services on localhost. Require authentication on sen
 
 Caddy exposes the approval page over HTTPS. Its administrative socket stays in a directory accessible only to Caddy and root. The helper socket accepts root and the worker. Only Caddy and root can open the approval and webhook sockets. Native units also mask the Herald and Caddy control paths and the default Docker and Podman sockets. Keep these permissions even with the sandbox in place. A socket created after startup may appear inside an existing sandbox.
 
-Without Docker, a compromised worker is not root. It can still deploy any Quadlet or native stack and use that stack's secrets. To freeze a stack against this, run `sudo herald helper pin NAME`. It then refuses every deploy and stop until `unpin`.
+Without Docker, a compromised worker is not root. It can still deploy any Quadlet or native stack and use that stack's secrets. To freeze a stack against this, run `sudo herald helper pin NAME`. It then refuses every deploy and stop until `unpin`. A pin has no effect on a Compose stack. The command warns when the helper has no such stack.
 
 ## Secrets
 

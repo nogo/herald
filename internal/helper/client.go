@@ -77,10 +77,10 @@ func (c *Client) DownQuadlet(ctx context.Context, stack string) error {
 	return err
 }
 
-// Pin sets whether the worker may change the stack. Root only.
-func (c *Client) Pin(ctx context.Context, stack string, pinned bool) error {
-	_, err := call[PinCall, Done](ctx, c, OpPin, PinCall{Stack: stack, Pinned: pinned})
-	return err
+// Pin sets whether the worker may change the stack. Root only. It stores a pin
+// for a stack that is not installed too, because that one may be stopped.
+func (c *Client) Pin(ctx context.Context, stack string, pinned bool) (PinState, error) {
+	return call[PinCall, PinState](ctx, c, OpPin, PinCall{Stack: stack, Pinned: pinned})
 }
 
 // UploadNative sends a native stack's binary and returns the SHA-256 the

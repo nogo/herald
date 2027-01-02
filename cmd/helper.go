@@ -103,10 +103,14 @@ func pinCommand(use, short string, pinned bool) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if err := c.Pin(cmd.Context(), args[0], pinned); err != nil {
+			state, err := c.Pin(cmd.Context(), args[0], pinned)
+			if err != nil {
 				return err
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "  %s   %sned\n", args[0], use)
+			if pinned && !state.Installed {
+				fmt.Fprintf(cmd.ErrOrStderr(), "Warning: no Quadlet, native or Podman stack %s is installed, so this pin protects nothing now. Check the name. A pin has no effect on a Compose stack.\n", args[0])
+			}
 			return nil
 		},
 	}

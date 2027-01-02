@@ -345,6 +345,28 @@ func TestPin_OnlyRootDeploysAPinnedStack(t *testing.T) {
 	}
 }
 
+// A pin for a typing error or a Compose stack protects nothing. The operator
+// hears about it from the command.
+func TestInstalled(t *testing.T) {
+	rt := newRuntime(t, newStore(t))
+	rt.UnitDir = t.TempDir()
+	for name, path := range map[string]string{
+		"quadlet": filepath.Join(rt.QuadletDir, "quadlet", "quadlet.container"),
+		"native":  filepath.Join(rt.UnitDir, "herald-native.service"),
+		"podman":  filepath.Join(filepath.Dir(rt.PinFile), "images", "podman.env"),
+	} {
+		if rt.installed(name) {
+			t.Errorf("%s counts as installed before its deploy", name)
+		}
+		if err := writeFileAtomic(path, nil, 0644); err != nil {
+			t.Fatal(err)
+		}
+		if !rt.installed(name) {
+			t.Errorf("%s does not count as installed", name)
+		}
+	}
+}
+
 func TestPin_RefusedForWorkerOverSocket(t *testing.T) {
 	if os.Getuid() == 0 {
 		t.Skip("running as root")
