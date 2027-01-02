@@ -26,7 +26,8 @@ import (
 // host, the input hook traffic to the host itself. The public internet stays
 // open, since pulling images needs it. Replies on connections others opened stay
 // allowed, and so does DNS, but no other port, to the bridge's own resolver and
-// to the host's DNS servers.
+// to the host's DNS servers. IPv6 needs neighbour discovery with the host itself,
+// because connection tracking does not count its answers as replies.
 // Native stacks get the same ranges from systemd, see nativeUnit.
 
 const egressTable = "herald_egress"
@@ -167,6 +168,7 @@ func egressRuleset(rules map[string]egressRule, resolvers []string) string {
 		}
 		// Podman's resolver for the network listens on the bridge's gateway.
 		line("    iifname { %s } meta l4proto { tcp, udp } th dport 53 accept", quoted(all))
+		line("    iifname { %s } icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-solicit } accept", quoted(all))
 	}
 	jumps()
 	line("  }")

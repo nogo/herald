@@ -27,6 +27,8 @@ func TestEgressRuleset(t *testing.T) {
 		`iifname { "hz1", "hz2" } jump ` + mail,
 		`iifname { "hz3" } jump ` + monitor,
 		`iifname { "hz1", "hz2", "hz3" } meta l4proto { tcp, udp } th dport 53 accept`,
+		// Before the jumps, whose chains drop fe80::/10. Only for the host itself.
+		`iifname { "hz1", "hz2", "hz3" } icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-solicit } accept` + "\n    iifname { \"hz1\", \"hz2\" } jump " + mail,
 		"chain " + mail + " { # stack mail\n" + dns + "    ip daddr @private_v4 counter drop",
 		"chain " + monitor + " { # stack monitor\n" + dns + "    ip daddr @private_v4 counter drop",
 		"100.64.0.0/10",
@@ -38,6 +40,9 @@ func TestEgressRuleset(t *testing.T) {
 	// Both hooks jump: traffic leaving the host and traffic to the host.
 	if n := strings.Count(got, "jump "+mail); n != 2 {
 		t.Errorf("mail jumps %d times, want 2 (forward and input):\n%s", n, got)
+	}
+	if n := strings.Count(got, "icmpv6"); n != 1 {
+		t.Errorf("neighbour discovery passes %d chains, want the input chain only:\n%s", n, got)
 	}
 	if strings.Contains(got, "# stack offline") {
 		t.Errorf("rule without bridges got a chain:\n%s", got)
