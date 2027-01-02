@@ -60,6 +60,7 @@ To remove a stack, run `down NAME` first. Then delete it from the repository. He
 | `deploying` | A worker is busy with it now |
 | `deploy was interrupted` | The worker stopped before it had a result. Run `deploy NAME` |
 | `the worker stopped before it reached every stack` | Approvals and pushes are kept. Run `sync` |
+| `was pushed, but has no request` | Git took the push, but the hook ended before it opened the request. Run `sync` |
 | `deployed` | The runtime confirmed the start, and the app still ran 5 seconds later |
 | `failed` | Herald could not read the app repository, or the new version did not start. The line says why and when. `last good` names the version before it. `not done after 15 min` means that the time ran out. Fix the cause and run `sync`, or `deploy NAME` for a `manual` stack |
 | `waits for approval`, `rejected` | The current commit has no approval |

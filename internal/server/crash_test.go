@@ -1,7 +1,9 @@
 package server
 
 import (
+	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -108,6 +110,66 @@ func TestDrain_KeptApprovalCoversOnlyItsCommit(t *testing.T) {
 	f.run("sync", "")
 	if got := f.web(); got.Outcome != "awaiting approval" || got.Version != "" {
 		t.Fatalf("released an unapproved commit: %+v", got)
+	}
+}
+
+// Git has accepted the push by then, so the agent saw a success.
+func TestStatus_PushWhoseHookDiedHasNoRequest(t *testing.T) {
+	for _, first := range []bool{true, false} {
+		t.Run(fmt.Sprintf("first push %t", first), func(t *testing.T) {
+			fakeDocker(t, "")
+			f := newFixture(t)
+			if !first {
+				f.propose("web", continuous)
+				f.decide("approve")
+			}
+			unlock := lock(t, f.server)
+			f.stack("api", continuous+"release: manual\n")
+			tip := f.commit(f.infra)
+			c := exec.Command("git", "push", f.repo(), "HEAD:main")
+			c.Dir, c.SysProcAttr = f.infra, &syscall.SysProcAttr{Setpgid: true} // reach the hook too
+			if err := c.Start(); err != nil {
+				t.Fatal(err)
+			}
+			main := filepath.Join(f.repo(), "refs/heads/main")
+			for end := time.Now().Add(20 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+				if got, _ := os.ReadFile(main); strings.TrimSpace(string(got)) == tip {
+					break
+				}
+				if time.Now().After(end) {
+					t.Fatal("Git never took the push")
+				}
+			}
+			out := f.out.(*bytes.Buffer)
+			status := func() string {
+				t.Helper()
+				out.Reset()
+				if err := f.status(t.Context(), false); err != nil {
+					t.Fatalf("status: %v\n%s", err, out)
+				}
+				return out.String()
+			}
+			// The hook may still wait for its turn, so nobody has to act yet.
+			if got := status(); !strings.Contains(got, "test · working") {
+				t.Errorf("while the hook waits:\n%s", got)
+			}
+			if err := syscall.Kill(-c.Process.Pid, syscall.SIGKILL); err != nil {
+				t.Fatal(err)
+			}
+			_ = c.Wait()
+			unlock()
+			if got := status(); !strings.Contains(got, "test · 1 needs you") || !strings.Contains(got, "infrastructure "+short(tip)+" was pushed, but has no request\n         → sudo herald sync\n") || strings.Contains(got, "git remote add") {
+				t.Errorf("after the hook died:\n%s", got)
+			}
+			f.run("sync", "")
+			if got := status(); strings.Contains(got, "has no request") || !strings.Contains(got, "infrastructure "+short(tip)+" waits for approval") {
+				t.Errorf("after sync:\n%s", got)
+			}
+			f.decide("reject")
+			if got := status(); strings.Contains(got, "has no request") {
+				t.Errorf("after the rejection:\n%s", got)
+			}
+		})
 	}
 }
 

@@ -228,6 +228,16 @@ func (s server) status(ctx context.Context, art bool) error {
 	if j.Owed.any() && !active {
 		add(news{name: s.id, text: "the worker stopped before it reached every stack", next: []string{"sudo herald sync"}, needsYou: true, failed: true})
 	}
+	// The hook opens the request after Git took the push. If the hook died before
+	// that, the agent saw a successful push and nothing else tells the operator.
+	lost := false
+	if tip, err := read(s.git(ctx, "rev-parse", "refs/heads/main"), 64); err == nil {
+		tip = strings.TrimSpace(tip)
+		lost = tip != j.Approved && tip != j.Rejected && tip != j.Pending[""].Revision
+		if lost {
+			add(news{name: s.id, text: "infrastructure " + short(tip) + " was pushed, but has no request", next: []string{"sudo herald sync"}, needsYou: !active})
+		}
+	}
 	// Best effort: without the manifest, stacks is empty and the journal is still
 	// right about everything else.
 	stacks, _ := s.verify(ctx, j.Approved)
@@ -266,7 +276,7 @@ func (s server) status(ctx context.Context, art bool) error {
 	headline, second := "all quiet", "nothing approved yet"
 	if j.Approved != "" {
 		second = "infrastructure " + short(j.Approved)
-	} else if len(j.Pending) == 0 {
+	} else if len(j.Pending) == 0 && !lost {
 		headline = "waiting for a push"
 		add(news{name: s.id, text: "on the machine with your server repository:", next: []string{"git remote add " + s.id + " herald@" + s.host() + ":" + s.repo(), "git push " + s.id + " main"}})
 	}

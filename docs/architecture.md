@@ -40,7 +40,7 @@ you -----> caddy --> approvals --> decision
 
 Each account owns its own files, so a command has to run as the right one. When root calls Herald, it starts itself again as `herald` or `hreview`. The `herald` process gets a pipe and a session of its own, never root's terminal. A compromised worker could otherwise read what root types, or type into root's shell. Keep this for every new command.
 
-`status` reads the journal and the worker lock. It does not ask the runtimes.
+`status` reads the journal, the worker lock and the infrastructure repository. It does not ask the runtimes.
 
 ## Packages
 
