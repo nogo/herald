@@ -330,6 +330,8 @@ func nativeUnit(in NativeApply, bin, heraldBin string, creds map[string]string, 
 		line("IPAddressDeny=%s", r)
 	}
 	line("IPAddressAllow=localhost")
+	// systemd cannot filter by port, so a native app reaches every port of a
+	// resolver. The firewall of a Quadlet stack allows DNS only.
 	for _, a := range resolvers {
 		line("IPAddressAllow=%s", a)
 	}

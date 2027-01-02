@@ -38,7 +38,7 @@ type Runtime struct {
 	UnitDir    string         // /etc/systemd/system: where native stacks' services go
 	HeraldBin  string         // the herald binary, run by a native service as exec-creds
 	EgressFile string         // /var/lib/herald/egress.json: the network bridges of each Quadlet stack
-	ResolvConf string         // /etc/resolv.conf: its nameservers stay reachable for every stack
+	ResolvConf string         // /etc/resolv.conf: every stack may ask its nameservers
 	Store      *secrets.Store // the helper's store, for the stack's secret values
 	Logger     *slog.Logger
 	Settle     time.Duration // how long an app gets after its start before settled looks at it

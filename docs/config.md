@@ -92,7 +92,7 @@ Each stack gets 5 seconds after its start. Compose must report at least one runn
 
 Quadlet and native stacks follow the same fixed rules:
 
-- They reach the internet and the host's DNS servers, but no private address: not your LAN, not your VPN. Native apps also reach localhost. Authenticate sensitive local endpoints. Prefer Quadlet when an app must stay off the host loopback network.
+- They reach the internet and the host's DNS servers, but no other private address: not your LAN, not your VPN. Quadlet stacks reach these DNS servers on port 53 only. Native apps also reach localhost. Authenticate sensitive local endpoints. Prefer Quadlet when an app must stay off the host loopback network.
 - They may use up to 2 GB of memory and 1024 tasks.
 
 An app that needs more, or a private address, must use Compose. Set its limits in `compose.yml`.

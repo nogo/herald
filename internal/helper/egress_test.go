@@ -18,6 +18,8 @@ func TestEgressRuleset(t *testing.T) {
 		"offline": {}, // Network=none: no bridges, no chain
 	}
 	mail, monitor := egressChain("mail"), egressChain("monitor")
+	// The DNS server is often the router, and its other ports are its settings.
+	const dns = "    ip daddr { 192.168.42.1 } meta l4proto { tcp, udp } th dport 53 accept\n    ip6 daddr { fd00::1 } meta l4proto { tcp, udp } th dport 53 accept\n"
 	got := egressRuleset(rules, []string{"192.168.42.1", "fd00::1"})
 	for _, want := range []string{
 		"table inet herald_egress {}\ndelete table inet herald_egress\n",
@@ -25,8 +27,8 @@ func TestEgressRuleset(t *testing.T) {
 		`iifname { "hz1", "hz2" } jump ` + mail,
 		`iifname { "hz3" } jump ` + monitor,
 		`iifname { "hz1", "hz2", "hz3" } meta l4proto { tcp, udp } th dport 53 accept`,
-		"chain " + mail + " { # stack mail\n    ip daddr { 192.168.42.1 } accept\n    ip6 daddr { fd00::1 } accept\n    ip daddr @private_v4 counter drop",
-		"chain " + monitor + " { # stack monitor\n    ip daddr { 192.168.42.1 } accept\n    ip6 daddr { fd00::1 } accept\n    ip daddr @private_v4 counter drop",
+		"chain " + mail + " { # stack mail\n" + dns + "    ip daddr @private_v4 counter drop",
+		"chain " + monitor + " { # stack monitor\n" + dns + "    ip daddr @private_v4 counter drop",
 		"100.64.0.0/10",
 	} {
 		if !strings.Contains(got, want) {
@@ -72,7 +74,7 @@ func TestApplyQuadlet_InstallsEgressBeforeStart(t *testing.T) {
 	if nft < 0 || restart < 0 || nft > restart {
 		t.Fatalf("want the firewall applied before the restart:\n%s", calls)
 	}
-	if !strings.Contains(calls, "ip daddr { 127.0.0.53 } accept") {
+	if !strings.Contains(calls, "ip daddr { 127.0.0.53 } meta l4proto { tcp, udp } th dport 53 accept") {
 		t.Errorf("resolver missing:\n%s", calls)
 	}
 	data, err := os.ReadFile(rt.EgressFile)

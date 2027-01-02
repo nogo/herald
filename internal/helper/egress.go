@@ -24,8 +24,9 @@ import (
 // the LAN, a VPN such as NetBird (100.64.0.0/10), the host's own services on
 // private addresses, other stacks. The forward hook sees traffic leaving the
 // host, the input hook traffic to the host itself. The public internet stays
-// open, since pulling images needs it. Replies on connections others opened,
-// DNS to the bridge's own resolver and the host's DNS servers stay allowed.
+// open, since pulling images needs it. Replies on connections others opened stay
+// allowed, and so does DNS, but no other port, to the bridge's own resolver and
+// to the host's DNS servers.
 // Native stacks get the same ranges from systemd, see nativeUnit.
 
 const egressTable = "herald_egress"
@@ -109,8 +110,8 @@ func (rt *Runtime) applyEgress(ctx context.Context, rules map[string]egressRule)
 	return nil
 }
 
-// nameservers lists the resolvers in resolv.conf: a container may use them
-// directly, so they stay reachable.
+// nameservers lists the resolvers in resolv.conf: an app may ask them directly,
+// so they stay reachable for DNS.
 func nameservers(path string) []string {
 	f, err := os.Open(path)
 	if err != nil {
@@ -179,11 +180,12 @@ func egressRuleset(rules map[string]egressRule, resolvers []string) string {
 			}
 		}
 		line("  chain %s { # stack %s", egressChain(s), s)
+		// DNS only: the resolver is often the router, with its settings on other ports.
 		if len(v4) > 0 {
-			line("    ip daddr { %s } accept", strings.Join(v4, ", "))
+			line("    ip daddr { %s } meta l4proto { tcp, udp } th dport 53 accept", strings.Join(v4, ", "))
 		}
 		if len(v6) > 0 {
-			line("    ip6 daddr { %s } accept", strings.Join(v6, ", "))
+			line("    ip6 daddr { %s } meta l4proto { tcp, udp } th dport 53 accept", strings.Join(v6, ", "))
 		}
 		line("    ip daddr @private_v4 counter drop")
 		line("    ip6 daddr @private_v6 counter drop")
