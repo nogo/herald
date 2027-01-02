@@ -616,7 +616,7 @@ func TestDeploy_ResolvedProjectMustUseBuiltImage(t *testing.T) {
 func TestStatus_DockerCannotSupplyCommands(t *testing.T) {
 	r := record{Runtime: "compose"}
 	r.result("failed", composeError("compose up failed"+reply(helper.OutputHint+"example").reason(nil), "web"))
-	got := recordNews("web", r, false)
+	got := recordNews("web", r, false, false)
 	if len(got.next) != 2 || got.next[0] != "sudo docker compose -p herald-web logs" || !strings.Contains(strings.Join(got.more, " "), "example") {
 		t.Fatalf("news: %+v", got)
 	}
@@ -626,7 +626,7 @@ func TestStatus_HelperLogCommand(t *testing.T) {
 	const command = "sudo journalctl -u web.service -u web-db.service"
 	r := record{}
 	r.result("failed", helperError(fmt.Errorf("restart failed\n%s%s", helper.OutputHint, command)))
-	if got := recordNews("web", r, false); len(got.next) != 2 || got.next[0] != command {
+	if got := recordNews("web", r, false, false); len(got.next) != 2 || got.next[0] != command {
 		t.Fatalf("missing journal command: %+v", got)
 	}
 	r.result("deployed", nil)

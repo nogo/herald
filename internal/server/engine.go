@@ -136,7 +136,8 @@ func (s server) down(ctx context.Context, name string) error {
 		r.result("stopped", nil)
 	}
 	j.Records[name] = r
-	s.tell(recordNews(name, r, true))
+	_, gone := s.approved(ctx, j)
+	s.tell(recordNews(name, r, true, gone(name)))
 	return withShown(err, s.write(j), s.publish(j))
 }
 
@@ -221,7 +222,7 @@ func (s server) reconcile(ctx context.Context, operation, target string) error {
 		if err := s.release(ctx, &j, name, spec, target != "", pushed, allowed); err != nil {
 			r := j.Records[name]
 			r.result("failed", err)
-			s.tell(recordNews(name, r, true))
+			s.tell(recordNews(name, r, true, false))
 			failures = append(failures, fmt.Errorf("%s: %w", name, err))
 		}
 	}

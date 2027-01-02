@@ -65,6 +65,7 @@ To remove a stack, run `down NAME` first. Then delete it from the repository. He
 | `failed` | Herald could not read the app repository, or the new version did not start. The line says why and when. `last good` names the version before it. `not done after 15 min` means that the time ran out. Fix the cause and run `sync`, or `deploy NAME` for a `manual` stack |
 | `waits for approval`, `rejected` | The current commit has no approval |
 | `stopped`, `could not be stopped` | The result of `down` |
+| `no longer in the infrastructure` | You deleted the stack from the repository. If it still runs, `down NAME` stops it |
 
 Below each stack, `sudo herald` lists its live routes. Commits show their first 7 digits. `deployed` does not prove that the app still runs or that the public URL works. Herald does not roll back. Push a fix, or revert and push.
 

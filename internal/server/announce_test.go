@@ -299,6 +299,59 @@ func TestSync_KeepsTheTimeOfARejection(t *testing.T) {
 	}
 }
 
+// deploy answers "there is no stack" for a stack that left the infrastructure.
+func TestStatus_StackThatIsGone(t *testing.T) {
+	for name, tc := range map[string]struct {
+		record record
+		want   string
+		down   bool
+		failed bool
+	}{
+		"runs":             {record{Outcome: "deployed", Version: newSHA}, "deployed 9e01b7c, no longer in the infrastructure", true, false},
+		"stopped":          {record{Outcome: "stopped", Held: true}, "stopped, no longer in the infrastructure", false, false},
+		"failed":           {record{Outcome: "failed", Reason: "boom"}, "failed: boom", true, true},
+		"could not stop":   {record{Outcome: "stop failed", Held: true}, "could not be stopped", true, true},
+		"interrupted":      {record{Outcome: "pending"}, "deploy was interrupted", true, true},
+		"old version runs": {record{Outcome: "rejected", Version: newSHA}, "no longer in the infrastructure", true, false},
+		"closed request":   {record{Outcome: "approval superseded", Version: newSHA}, "no longer in the infrastructure", true, false},
+		"never released":   {record{Outcome: "approval superseded"}, "no longer in the infrastructure", false, false},
+		"held release":     {record{Outcome: "approval expired", Version: newSHA, Held: true}, "no longer in the infrastructure", false, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fakeDocker(t, "")
+			f := newFixture(t)
+			f.propose("web", continuous)
+			f.decide("approve")
+			j, err := f.load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			tc.record.Runtime = "compose"
+			j.Records["old"] = tc.record
+			if err := f.write(j); err != nil {
+				t.Fatal(err)
+			}
+			out := f.out.(*bytes.Buffer)
+			out.Reset()
+			if err := f.status(t.Context(), false); (err != nil) != tc.failed {
+				t.Errorf("status: %v, want a failure %t", err, tc.failed)
+			}
+			got := out.String()
+			if !strings.Contains(got, "old   "+tc.want) || strings.Contains(got, "deploy old") || strings.Contains(got, "→ sudo herald down old\n") != tc.down {
+				t.Errorf("want %q and down %t:\n%s", tc.want, tc.down, got)
+			}
+			out.Reset()
+			f.run("down", "old")
+			if got := out.String(); !strings.Contains(got, "stopped just now, no longer in the infrastructure\n") || strings.Contains(got, "deploy old") {
+				t.Errorf("down:\n%s", got)
+			}
+			if err := f.status(t.Context(), false); err != nil {
+				t.Errorf("after down: %v", err)
+			}
+		})
+	}
+}
+
 func TestStatus_ClosedReleaseRequest(t *testing.T) {
 	for _, reason := range []string{"manual", "expired"} {
 		t.Run(reason, func(t *testing.T) {

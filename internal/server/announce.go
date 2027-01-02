@@ -125,13 +125,35 @@ func (s server) requestNews(r approval.Request) news {
 	return news{name: r.Stack, text: what + " waits for approval, " + span(left) + " left", next: []string{s.reviewLink(r)}, needsYou: true}
 }
 
+// approved reads the stacks of the approved infrastructure, and says which names
+// it does not have any more. Best effort: if the commit cannot be read, no stack
+// counts as gone, and the journal is still right about everything else.
+func (s server) approved(ctx context.Context, j journal) (stacks map[string]stack, gone func(name string) bool) {
+	stacks, err := s.verify(ctx, j.Approved)
+	return stacks, func(name string) bool { _, ok := stacks[name]; return err == nil && !ok }
+}
+
 // recordNews says how the last operation on a stack ended. It does not know
-// whether the app still runs. active says that a worker is busy now.
-func recordNews(name string, r record, active bool) news {
+// whether the app still runs. active says that a worker is busy now, and gone
+// that the approved infrastructure has no such stack, so only down works.
+func recordNews(name string, r record, active, gone bool) news {
+	const left = "no longer in the infrastructure"
 	deploy, down := "sudo herald deploy "+name, "sudo herald down "+name
 	n := news{name: name, text: r.Outcome}
 	if r.Version != "" {
 		n.more = []string{"last good " + short(r.Version)}
+	}
+	if gone {
+		deploy = down
+		switch r.Outcome {
+		case "awaiting approval", "rejected", "approval expired", "approval superseded":
+			// The release does not matter any more, only what still runs.
+			n.text = left
+			if r.Version != "" && !r.Held {
+				n.next = []string{down}
+			}
+			return n
+		}
 	}
 	// interrupted is work that no worker does any more.
 	interrupted := func(text, command string) {
@@ -154,8 +176,14 @@ func recordNews(name string, r record, active bool) news {
 	switch r.Outcome {
 	case "deployed":
 		n.text, n.more = "deployed "+short(r.Version)+ago(r.At), nil
+		if gone {
+			n.text, n.next = n.text+", "+left, []string{down}
+		}
 	case "stopped":
 		n.text, n.more = "stopped"+ago(r.At)+", "+deploy+" resumes it", nil
+		if gone {
+			n.text = "stopped" + ago(r.At) + ", " + left
+		}
 	case "rejected":
 		n.text = "release " + short(r.Rejected) + " rejected" + ago(r.At)
 	case "failed":
@@ -238,22 +266,16 @@ func (s server) status(ctx context.Context, art bool) error {
 			add(news{name: s.id, text: "infrastructure " + short(tip) + " was pushed, but has no request", next: []string{"sudo herald sync"}, needsYou: !active})
 		}
 	}
-	// Best effort: without the manifest, stacks is empty and the journal is still
-	// right about everything else.
-	stacks, _ := s.verify(ctx, j.Approved)
+	stacks, gone := s.approved(ctx, j)
 	for _, name := range slices.Sorted(maps.Keys(j.Records)) {
 		r := j.Records[name]
 		// The open request says it better.
 		if _, open := j.Pending[name]; open && r.Outcome == "awaiting approval" {
 			continue
 		}
-		n := recordNews(name, r, active)
-		if r.Outcome == "approval superseded" {
-			if spec, ok := stacks[name]; !ok {
-				n.text, n.next, n.needsYou = "no longer in the infrastructure", nil, false
-			} else if spec.Release == "manual" {
-				n.text = "an approved change waits"
-			}
+		n := recordNews(name, r, active, gone(name))
+		if r.Outcome == "approval superseded" && stacks[name].Release == "manual" {
+			n.text = "an approved change waits"
 		}
 		n.more = append(n.more, r.serves()...)
 		// The worker leaves a manual stack alone, so only this line tells.
