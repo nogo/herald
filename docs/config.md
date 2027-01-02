@@ -62,6 +62,7 @@ reverse_proxy 127.0.0.1:8080
 ```
 
 - `import`, Unix sockets and placeholders that read files or the environment are refused. An upstream, a proxy, a `dynamic` lookup and a log address take no placeholder at all. A local port in one of the first three belongs to the stack, like the port of a plain route.
+- `tls internal` works, for a domain that no public authority can check. Caddy then signs the certificate itself, and your devices must trust its root certificate. Its log says `failed to install root certificate`, because Caddy may not change the trusted certificates of the server. That is harmless.
 - Before a route goes live, Herald loads the complete routes with `caddy validate`, as the user `herald`. A route file cannot use a certificate or a log file that only Caddy may open. If the check fails, the old routes stay.
 
 ## Runtimes

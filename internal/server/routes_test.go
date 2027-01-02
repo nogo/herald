@@ -157,6 +157,24 @@ func TestCheckSites_RealCaddyNamesABadPassword(t *testing.T) {
 	}
 }
 
+// The worker's home belongs to root, and Caddy wants to keep an authority there.
+func TestCheckSites_RealCaddyAcceptsInternalCertificates(t *testing.T) {
+	bin := realCaddy(t)
+	f := newFixture(t)
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	home, tmp := filepath.Join(t.TempDir(), "missing"), t.TempDir()
+	put(t, home, "no directory can be here")
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_DATA_HOME", "")
+	t.Setenv("TMPDIR", tmp)
+	if err := f.checkSites(t.Context(), site("web.example.com", "tls internal\nrespond hi")); err != nil {
+		t.Error(err)
+	}
+	if left, err := os.ReadDir(tmp); err != nil || len(left) > 0 {
+		t.Errorf("the check left %v behind, %v", left, err)
+	}
+}
+
 // refusing puts a Caddy in front that cannot load a config with the word broken.
 func refusing(t *testing.T) {
 	t.Helper()

@@ -241,7 +241,15 @@ func (s server) checkSites(ctx context.Context, text string) error {
 
 // caddy runs a check on a Caddyfile and returns what it prints.
 func caddy(ctx context.Context, check, caddyfile string) (string, error) {
+	// For tls internal, validate creates a certificate authority. This one is thrown
+	// away: the real one belongs to Caddy, and the worker cannot write to its home.
+	data, err := os.MkdirTemp("", "herald-caddy-")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(data)
 	c := command(ctx, "caddy", check, "--adapter", "caddyfile", "--config", "/dev/stdin")
+	c.Env = append(c.Env, "XDG_DATA_HOME="+data)
 	var stderr bytes.Buffer
 	c.Stdin, c.Stderr = strings.NewReader(caddyfile), &stderr
 	out, err := read(c, 4<<20)
