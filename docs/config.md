@@ -61,7 +61,7 @@ basic_auth {
 reverse_proxy 127.0.0.1:8080
 ```
 
-- `import`, Unix sockets and placeholders that read files or the environment are refused.
+- `import`, Unix sockets and placeholders that read files or the environment are refused. An upstream and a log address take no placeholder at all.
 - Before a route goes live, Herald loads the complete routes with `caddy validate`, as the user `herald`. A route file cannot use a certificate or a log file that only Caddy may open. If the check fails, the old routes stay.
 
 ## Runtimes

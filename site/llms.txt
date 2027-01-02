@@ -16,7 +16,7 @@ Herald deploys Podman Quadlet, native and Docker Compose stacks on one server. A
 - For runtime podman, infrastructure owns the systemd unit and initial repository. Edit only stacks/NAME/image with the same repository and a full sha256 digest. An update keeps the previous image and removes older untagged ones. No repo, secrets or routes.
 - stack.yml keys: runtime, repo, branch, release, routes, secrets. Nothing else, no key twice, no anchors, tags or empty values. There is no server.json. A stack keeps its runtime, a push that changes it is refused. Use a new name.
 - routes maps a domain to a port on 127.0.0.1 (1024-65535), to IP:PORT of another machine or to a .caddy file of the stack. A domain and a local port belong to one stack. Free a local port on the running stack before another stack takes it. A failed or interrupted down keeps the port reserved. A stack without runtime has routes only.
-- A .caddy file holds what goes inside the site, without the domain and its brackets. No import, no Unix sockets, no {$X}, {env.X} or {file.X}.
+- A .caddy file holds what goes inside the site, without the domain and its brackets. No import, no Unix sockets, no {$X}, {env.X} or {file.X}. Write the address of an upstream out, without any placeholder.
 - secrets maps a name to manual, hex, base64 or alphanumeric. compose: ${APP_NAME}, capital letters. native: a variable. quadlet: Secret=STACK.NAME,type=env,target=VARIABLE.
 - compose stacks get every file of their directory. Mount them read-only (./conf:/conf:ro). Never mount ./data: use a volume or /srv/NAME.
 - quadlet stacks take several units: app.container is NAME.container, others are NAME-PART.container, .network or .volume.

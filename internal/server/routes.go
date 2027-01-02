@@ -133,7 +133,7 @@ func claimPorts(ctx context.Context, owners map[string]string, name string, rout
 			var err error
 			ports, err = checkSite(ctx, domain, to.Site)
 			if err != nil {
-				return err
+				return fmt.Errorf("stacks/%s/%s: %w", name, to.Target, err)
 			}
 		}
 		for _, port := range ports {
@@ -351,13 +351,19 @@ func inspectSite(domain, adapted string) (ports []string, err error) {
 		if strings.Contains(text, "{env.") || strings.Contains(text, "{file.") {
 			err = errors.New("placeholders must not read files or the environment")
 		}
-		if key != "dial" {
+		// A log goes to an address, everything else to a dial.
+		if key != "dial" && key != "address" {
 			return
 		}
-		if strings.HasPrefix(text, "unix") {
+		// Caddy fills in a placeholder later, so a client could name a control socket.
+		if strings.Contains(text, "{") {
+			err = errors.New("an upstream or log address must not use a placeholder, write the address out")
+		}
+		// Caddy ignores case and outer spaces here.
+		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(text)), "unix") {
 			err = errors.New("use a port, Herald's own control sockets are Unix sockets")
 		}
-		if port, ok := localPort(text); ok {
+		if port, ok := localPort(text); ok && key == "dial" {
 			ports = append(ports, port)
 		}
 	})

@@ -62,6 +62,8 @@ func TestInspectSite(t *testing.T) {
 		"reads the environment": {config(server(":443", at(domain, `{"body":"{env.HOME}","handler":"static_response"}`))), "", "placeholders must not read"},
 		"reads a file":          {config(server(":443", at(domain, `{"handler":"headers","response":{"set":{"{file./etc/x}":["a"]}}}`))), "", "placeholders must not read"},
 		"control socket":        {config(server(":443", at(domain, proxy("unix//run/herald-approvals.sock")))), "", "use a port"},
+		"socket from a client":  {config(server(":443", at(domain, proxy("{http.request.header.X-Up}")))), "", "placeholder"},
+		"log into a socket":     {config(server(":443", at(domain, `{"address":"unix//run/herald-caddy/admin.sock","output":"net"}`))), "", "use a port"},
 		"nothing":               {"{}", "", "check its brackets"},
 	} {
 		ports, err := inspectSite(domain, tc.adapted)
@@ -87,19 +89,25 @@ func realCaddy(t *testing.T) string {
 func TestCheckSite_RealCaddy(t *testing.T) {
 	realCaddy(t)
 	for name, tc := range map[string]struct{ text, want string }{
-		"handlers":          {"@api path /api/*\nhandle @api {\n\treverse_proxy h2c://127.0.0.1:8081\n}\nhandle {\n\treverse_proxy 127.0.0.1:8080\n}\n", ""},
-		"password":          {"basic_auth {\n\tme $2a$14$stand.in\n}\nreverse_proxy 127.0.0.1:8080\n", ""},
-		"second site":       {"}\nevil.example.com {\n respond hi\n", "check its brackets"},
-		"same name, HTTP":   {"}\nhttp://web.example.com:8080 {\n respond hi\n", "check its brackets"},
-		"open bracket":      {"handle {\n respond hi\n", "check its brackets"},
-		"name of the check": {"}\nherald.invalid {\n respond hi\n", "check its brackets"},
-		"unknown word":      {"respnd hi\n", "unrecognized directive"},
-		"import":            {"respond hi\n\timport /etc/hosts\n", "import is not allowed"},
-		"quoted import":     {"\"import\" /etc/hosts\n", "import is not allowed"},
-		"import in block":   {"handle {\n\t`import` /etc/hosts\n}\n", "import is not allowed"},
-		"early variable":    {"respond \"{$HOME}\"\n", "reads the environment"},
-		"late variable":     {"respond \"{env.HOME}\"\n", "placeholders must not read"},
-		"control socket":    {"reverse_proxy unix//run/herald-caddy/admin.sock\n", "use a port"},
+		"handlers":           {"@api path /api/*\nhandle @api {\n\treverse_proxy h2c://127.0.0.1:8081\n}\nhandle {\n\treverse_proxy 127.0.0.1:8080\n}\n", ""},
+		"password":           {"basic_auth {\n\tme $2a$14$stand.in\n}\nreverse_proxy 127.0.0.1:8080\n", ""},
+		"second site":        {"}\nevil.example.com {\n respond hi\n", "check its brackets"},
+		"same name, HTTP":    {"}\nhttp://web.example.com:8080 {\n respond hi\n", "check its brackets"},
+		"open bracket":       {"handle {\n respond hi\n", "check its brackets"},
+		"name of the check":  {"}\nherald.invalid {\n respond hi\n", "check its brackets"},
+		"unknown word":       {"respnd hi\n", "unrecognized directive"},
+		"import":             {"respond hi\n\timport /etc/hosts\n", "import is not allowed"},
+		"quoted import":      {"\"import\" /etc/hosts\n", "import is not allowed"},
+		"import in block":    {"handle {\n\t`import` /etc/hosts\n}\n", "import is not allowed"},
+		"early variable":     {"respond \"{$HOME}\"\n", "reads the environment"},
+		"late variable":      {"respond \"{env.HOME}\"\n", "placeholders must not read"},
+		"control socket":     {"reverse_proxy unix//run/herald-caddy/admin.sock\n", "use a port"},
+		"named by a client":  {"reverse_proxy {header.X-Up}\n", "placeholder"},
+		"named by a var":     {"vars up unix//run/herald-caddy/admin.sock\nreverse_proxy {vars.up}\n", "placeholder"},
+		"log to a socket":    {"log {\n\toutput net unix//run/herald-caddy/admin.sock\n}\nreverse_proxy 127.0.0.1:8080\n", "use a port"},
+		"log in capitals":    {"log {\n\toutput net UNIX//run/herald-caddy/admin.sock\n}\nreverse_proxy 127.0.0.1:8080\n", "use a port"},
+		"log behind a space": {"log {\n\toutput net \" unix//run/herald-caddy/admin.sock\"\n}\nreverse_proxy 127.0.0.1:8080\n", "use a port"},
+		"other placeholders": {"header X-Path {path}\nreverse_proxy 127.0.0.1:8080 {\n\theader_up X-Real {remote_host}\n}\n", ""},
 	} {
 		ports, err := checkSite(t.Context(), "web.example.com", tc.text)
 		if tc.want == "" && (err != nil || !slices.Contains(ports, "8080")) || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
