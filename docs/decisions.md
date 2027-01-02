@@ -22,6 +22,7 @@ What holds, why, and what was rejected. The list starts with the rewrite of 2026
 
 ## Stacks and releases
 
+- A new directory or unit of Herald takes a dot after `herald`, such as `/var/lib/herald.cache`. Stack names have no dot, so an app can never get the same name. The older names with a hyphen stay, because a move breaks Git remotes and the mounts of running Compose stacks.
 - A stack is one directory with everything Herald needs, so it can move to another server. There is no file for the whole server: the review and the fast-forward rule show a push to the wrong one.
 - People edit `stack.yml`, so it is YAML. `stack.json` works too. Rejected: one `server.json`, because Herald ignored a stack directory without an entry. Rejected: settings inside `compose.yml`, because Quadlet and native stacks have no such file.
 - `stack.yml` is strict YAML from one parser, `go.yaml.in/yaml/v3`. The stdlib has no YAML, and its JSON parser accepts a key twice.
