@@ -145,7 +145,7 @@ Herald validates the Caddy configuration and packaged units. If a deployment hol
 
 Herald replaces the executable, managed systemd units, Caddy service override and tmpfiles rules. Use separate systemd drop-ins for local settings. The command keeps your Caddyfile, SSH key, passkey registration, repository, secrets and app data. It preserves the optional webhook socket's active state.
 
-The helper and approval service restart. Sign in again to review pending changes. Running apps keep their current units. To apply new native sandbox rules to an existing app, run `sudo herald deploy NAME` when you can restart it.
+The helper and approval service restart. Sign in again to review pending changes. Running apps keep their current units. To apply new native sandbox rules to an existing app, run `sudo herald deploy NAME` when you can restart it. Do the same for a Quadlet stack whose `.network` file changed under v6.0.0, because that version never applied such a change.
 
 Versions after v6.0.0 refuse more in files that Herald reads: no-break spaces, emoji with U+FE0F, and placeholders in the upstream of a `.caddy` file. This also counts for the revision that you approved before. Run `sudo herald sync` after the upgrade. If it names a file, push a corrected one and approve it. Until then, Herald does not deploy, and running apps and live routes stay as they are. A live route with such a placeholder stays open until you replace it.
 

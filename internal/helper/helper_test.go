@@ -118,6 +118,9 @@ func fakeBin(t *testing.T, failing ...string) string {
 		if name == "systemctl" {
 			script += running
 		}
+		if name == "podman" {
+			script += "case \"$*\" in 'network ls'*) echo '[]';; esac\n"
+		}
 		for _, f := range failing {
 			if f == name {
 				script += "echo boom >&2; exit 1\n"

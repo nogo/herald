@@ -2,6 +2,7 @@ package helper
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -78,7 +79,7 @@ const (
 //
 // Without Fresh, only containers whose unit changed restart: an app release must
 // not take the stack's database down. Fresh restarts all of them, so that they
-// read a new secret.
+// read a new secret, and makes each network anew whose unit changed.
 type QuadletApply struct {
 	Stack   string            `json:"stack"`
 	Units   map[string]string `json:"units"`
@@ -310,6 +311,12 @@ func (rt *Runtime) applyQuadlet(ctx context.Context, in QuadletApply) error {
 	if err != nil {
 		return err
 	}
+	var stale []string
+	if in.Fresh { // only then every container restarts, and a network in use cannot go
+		if stale, err = staleNetworks(ctx, plan.networks); err != nil {
+			return err
+		}
+	}
 	unused := installedImages(dir)
 	services := mainServices(plan.units)
 	var gone []string
@@ -340,6 +347,9 @@ func (rt *Runtime) applyQuadlet(ctx context.Context, in QuadletApply) error {
 		return err
 	}
 	if err := run(ctx, "systemctl", "daemon-reload"); err != nil {
+		return err
+	}
+	if err := removeNetworks(ctx, restart, stale); err != nil {
 		return err
 	}
 	if err := rt.start(ctx, restart...); err != nil {
@@ -504,6 +514,57 @@ func (rt *Runtime) deliverSecrets(ctx context.Context, stack string, wanted conf
 		cmd.Stdin = strings.NewReader(values[secret])
 		if out, err := cmd.CombinedOutput(); err != nil {
 			return fmt.Errorf("storing podman secret %s: %w: %s", name, err, strings.TrimSpace(string(out)))
+		}
+	}
+	return nil
+}
+
+// staleNetworks lists the .network files whose network exists, but was made from
+// another version of the unit. Quadlet creates a network only when it is missing,
+// so on its own a changed unit never takes effect.
+func staleNetworks(ctx context.Context, want map[string]string) ([]string, error) {
+	if len(want) == 0 {
+		return nil, nil
+	}
+	out, err := exec.CommandContext(ctx, "podman", "network", "ls", "--format", "json").Output()
+	if err != nil {
+		return nil, fmt.Errorf("listing podman networks, sudo podman network ls shows why: %w", err)
+	}
+	var networks []struct {
+		Name   string            `json:"name"`
+		Labels map[string]string `json:"labels"`
+	}
+	if err := json.Unmarshal(out, &networks); err != nil {
+		return nil, fmt.Errorf("decoding podman networks: %w", err)
+	}
+	var stale []string
+	for _, n := range networks {
+		base, quadlet := strings.CutPrefix(n.Name, quadletPrefix)
+		file := base + ".network"
+		if hash, own := want[file]; quadlet && own && n.Labels[networkLabel] != hash {
+			stale = append(stale, file)
+		}
+	}
+	return stale, nil
+}
+
+// removeNetworks stops a stack's services and removes the networks of the given
+// .network files. Podman removes only a network without containers, and the next
+// start creates it anew. Volumes have no such step: a new one would be empty.
+func removeNetworks(ctx context.Context, services, files []string) error {
+	if len(files) == 0 {
+		return nil
+	}
+	stop := append([]string{"stop"}, services...)
+	for _, file := range files {
+		stop = append(stop, serviceOf(file)) // while it is active, the start creates nothing
+	}
+	if err := run(ctx, "systemctl", stop...); err != nil {
+		return err
+	}
+	for _, file := range files {
+		if err := run(ctx, "podman", "network", "rm", quadletPrefix+strings.TrimSuffix(file, ".network")); err != nil {
+			return err
 		}
 	}
 	return nil

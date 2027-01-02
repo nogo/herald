@@ -60,6 +60,14 @@ var mountOptions = []string{"ro", "rw", "noexec", "nosuid", "nodev"}
 
 const helperService = "herald-helper.service"
 
+// networkLabel holds the hash of the unit that a network was made from. It lives
+// on the network itself, so a deploy after an interrupted one still sees that the
+// network is older than its unit.
+const networkLabel = "herald.unit"
+
+// quadletPrefix starts the Podman name of every network that Quadlet makes.
+const quadletPrefix = "systemd-"
+
 var logDrivers = []string{"journald", "k8s-file", "none", "passthrough"}
 
 // unitLine is one key=value line of a Quadlet file.
@@ -213,6 +221,7 @@ type quadletPlan struct {
 	units      map[string]string // file name -> rendered content
 	hostPaths  []string          // bind-mount sources, checked on disk before install
 	interfaces []string          // bridge interfaces of the stack's networks, for the egress firewall
+	networks   map[string]string // .network file name -> value of its networkLabel
 }
 
 // planQuadlet checks a stack's units and renders them with uid and gid, the
@@ -230,7 +239,7 @@ func planQuadlet(stack string, units map[string]string, uid, gid string) (*quadl
 		}
 		files = append(files, f)
 	}
-	plan := &quadletPlan{units: map[string]string{}}
+	plan := &quadletPlan{units: map[string]string{}, networks: map[string]string{}}
 	for _, f := range files {
 		if err := checkDeps(stack, f); err != nil {
 			return nil, err
@@ -266,6 +275,11 @@ func planQuadlet(stack string, units map[string]string, uid, gid string) (*quadl
 			iface := bridgeName(stack, f.name)
 			f.add("Network", "PodmanArgs", "--interface-name="+iface)
 			plan.interfaces = append(plan.interfaces, iface)
+			sum := sha256.Sum256([]byte(f.render()))
+			plan.networks[f.name] = hex.EncodeToString(sum[:])[:16]
+			// In a section of its own at the end: the last label of a name wins, so
+			// a Label= of the stack cannot replace this one.
+			f.sections = append(f.sections, unitSection{"Network", []unitLine{{"Label", networkLabel + "=" + plan.networks[f.name]}}})
 		case ".volume":
 			f.add("Volume", "User", uid)
 			f.add("Volume", "Group", gid)

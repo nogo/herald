@@ -271,3 +271,63 @@ func TestReplaceDir_FailedStagingKeepsInstalledUnits(t *testing.T) {
 		}
 	}
 }
+
+// Quadlet creates a network only when it is missing. A changed unit must still
+// reach the network, or an approved Internal=true protects nothing.
+func TestApplyQuadlet_RecreatesAChangedNetwork(t *testing.T) {
+	log := fakeBin(t)
+	rt := newRuntime(t, newStore(t))
+	networks := filepath.Join(t.TempDir(), "networks") // what Podman has
+	podman := "#!/bin/sh\necho \"podman $*\" >> " + log + "\ncase \"$*\" in 'network ls'*) cat " + networks + ";; esac\n"
+	if err := os.WriteFile(filepath.Join(filepath.Dir(log), "podman"), []byte(podman), 0755); err != nil {
+		t.Fatal(err)
+	}
+	apply := func(settings string, fresh bool) string {
+		t.Helper()
+		if err := os.WriteFile(log, nil, 0644); err != nil {
+			t.Fatal(err)
+		}
+		if err := rt.applyQuadlet(t.Context(), QuadletApply{Stack: "mail", Fresh: fresh, Units: map[string]string{
+			"mail.container": strings.Replace(container, "Network=none", "Network=mail.network", 1), "mail.network": "[Network]\n" + settings}}); err != nil {
+			t.Fatal(err)
+		}
+		// As Podman does, keep the labels of the network that exists.
+		if calls := readLog(t, log); strings.Contains(calls, "network rm") || settings == "" {
+			unit := readLog(t, filepath.Join(rt.QuadletDir, "mail", "mail.network"))
+			_, label, _ := strings.Cut(unit, "Label="+networkLabel+"=")
+			label, _, _ = strings.Cut(label, "\n")
+			put := `[{"name":"systemd-mail","labels":{"` + networkLabel + `":"` + label + `"}},{"name":"systemd-other"}]`
+			if err := os.WriteFile(networks, []byte(put), 0644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return readLog(t, log)
+	}
+	if err := os.WriteFile(networks, []byte("[]"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if calls := apply("", true); strings.Contains(calls, "network rm") {
+		t.Errorf("first deploy removed a network:\n%s", calls)
+	}
+	if calls := apply("", true); strings.Contains(calls, "network rm") {
+		t.Errorf("an unchanged network was removed:\n%s", calls)
+	}
+	calls := apply("Internal=true\n", true)
+	stop, rm, start := strings.Index(calls, "systemctl stop mail.service mail-network.service\n"), strings.Index(calls, "podman network rm systemd-mail\n"), strings.Index(calls, "systemctl restart mail.service\n")
+	if stop < 0 || rm < stop || start < rm {
+		t.Errorf("want stop, remove, start for a changed network:\n%s", calls)
+	}
+	if calls := apply("Internal=true\n", true); strings.Contains(calls, "network rm") {
+		t.Errorf("the new network was removed again:\n%s", calls)
+	}
+	// Herald 6.0.0 wrote no label. An app release must not take the database down for it.
+	if err := os.WriteFile(networks, []byte(`[{"name":"systemd-mail"}]`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if calls := apply("Internal=true\n", false); strings.Contains(calls, "network rm") || strings.Contains(calls, "restart") {
+		t.Errorf("an app release touched the network:\n%s", calls)
+	}
+	if calls := apply("Internal=true\n", true); !strings.Contains(calls, "podman network rm systemd-mail\n") {
+		t.Errorf("a deploy kept a network of unknown settings:\n%s", calls)
+	}
+}
