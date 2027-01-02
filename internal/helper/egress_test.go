@@ -6,6 +6,8 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
+
+	"github.com/nogo/herald/internal/config"
 )
 
 func TestEgressRuleset(t *testing.T) {
@@ -86,5 +88,34 @@ func TestApplyQuadlet_InstallsEgressBeforeStart(t *testing.T) {
 	}
 	if !strings.Contains(readLog(t, log), "jump "+egressChain("mail")) {
 		t.Error("restore did not apply the recorded rules")
+	}
+}
+
+// A new version can name another network and then fail. The old container runs on
+// and must not get out through its old bridge.
+func TestApplyQuadlet_OldBridgeStaysBehindTheFirewallUntilTheStart(t *testing.T) {
+	log := fakeBin(t)
+	rt := newRuntime(t, newStore(t))
+	apply := func(network string, wanted config.Secrets) (string, error) {
+		t.Helper()
+		if err := os.WriteFile(log, nil, 0644); err != nil {
+			t.Fatal(err)
+		}
+		err := rt.applyQuadlet(t.Context(), QuadletApply{Stack: "mail", Secrets: wanted, Units: map[string]string{
+			"mail.container": strings.Replace(container, "Network=none", "Network="+network, 1), network: "[Network]\n"}})
+		rules := readLog(t, log)
+		return rules[strings.LastIndex(rules, "table inet herald_egress {\n"):], err
+	}
+	before, after := bridgeName("mail", "mail.network"), bridgeName("mail", "mail-new.network")
+	if _, err := apply("mail.network", nil); err != nil {
+		t.Fatal(err)
+	}
+	rules, err := apply("mail-new.network", config.Secrets{"MISSING": "manual"})
+	if err == nil || !strings.Contains(rules, before) || !strings.Contains(rules, after) {
+		t.Fatalf("after a failed deploy (%v), want both bridges in\n%s", err, rules)
+	}
+	rules, err = apply("mail-new.network", nil)
+	if err != nil || strings.Contains(rules, before) || !strings.Contains(rules, after) {
+		t.Fatalf("after the start (%v), want the new bridge only in\n%s", err, rules)
 	}
 }

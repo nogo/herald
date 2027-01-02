@@ -41,11 +41,21 @@ type egressRule struct {
 	Interfaces []string `json:"interfaces,omitempty"`
 }
 
-// setEgress records a stack's rule and applies the whole table.
-func (rt *Runtime) setEgress(ctx context.Context, stack string, interfaces []string) error {
+// setEgress records a stack's rule and applies the whole table. With keep, the
+// bridges on record stay in the rule next to the new ones.
+func (rt *Runtime) setEgress(ctx context.Context, stack string, interfaces []string, keep bool) error {
 	rules, err := rt.loadEgress()
 	if err != nil {
 		return err
+	}
+	if keep {
+		all := rules[stack].Interfaces
+		for _, iface := range interfaces {
+			if !slices.Contains(all, iface) { // an nft set refuses duplicates
+				all = append(all, iface)
+			}
+		}
+		interfaces = all
 	}
 	rules[stack] = egressRule{Interfaces: interfaces}
 	data, err := json.MarshalIndent(rules, "", "  ")

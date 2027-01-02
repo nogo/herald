@@ -293,7 +293,9 @@ func (rt *Runtime) applyQuadlet(ctx context.Context, in QuadletApply) error {
 	// stack starts. The limits cap the stack's slice: every container and
 	// conmon of the stack together. Without MemorySwapMax=0 the stack would
 	// spill past MemoryMax into all of the host's swap.
-	if err := rt.setEgress(ctx, in.Stack, plan.interfaces); err != nil {
+	// The old bridges stay in the rule as well: until the start below succeeds,
+	// the old containers may run on.
+	if err := rt.setEgress(ctx, in.Stack, plan.interfaces, true); err != nil {
 		return err
 	}
 	if err := run(ctx, "systemctl", "set-property", StackSlice(in.Stack), "MemoryMax="+memoryLimit, "MemorySwapMax=0", "TasksMax="+strconv.Itoa(tasksLimit)); err != nil {
@@ -351,6 +353,11 @@ func (rt *Runtime) applyQuadlet(ctx context.Context, in QuadletApply) error {
 		if err := atomicfile.SyncDir(dir); err != nil {
 			return err
 		}
+	}
+	// No container is on an old bridge any more. Best effort: a rule for a bridge
+	// that nobody uses blocks nothing, and the next deploy tries again.
+	if err := rt.setEgress(ctx, in.Stack, plan.interfaces, false); err != nil {
+		rt.Logger.Warn("old bridges stay in the egress firewall", "stack", in.Stack, "error", err)
 	}
 	// Each app release has its own image tag, so the disk would fill with
 	// releases. Best effort: Podman keeps an image that a container uses.
