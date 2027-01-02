@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/nogo/herald/internal/approval"
+	"github.com/nogo/herald/internal/atomicfile"
 )
 
 type journal struct {
@@ -94,7 +95,7 @@ func (s server) write(j journal) error {
 	if err != nil {
 		return err
 	}
-	return save(filepath.Join(s.dir, "journal.json"), data, 0600)
+	return atomicfile.Write(filepath.Join(s.dir, "journal.json"), data, 0600)
 }
 
 // noStack helps with a mistyped name.

@@ -260,24 +260,3 @@ func command(ctx context.Context, bin string, args ...string) *exec.Cmd {
 	c.WaitDelay = 10 * time.Second
 	return c
 }
-
-func save(path string, data []byte, mode os.FileMode) error {
-	f, err := os.CreateTemp(filepath.Dir(path), ".next-")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(f.Name())
-	if _, err = f.Write(data); err == nil {
-		err = f.Chmod(mode)
-	}
-	if err == nil {
-		err = f.Sync() // an empty journal after a power cut would block every operation
-	}
-	if closeErr := f.Close(); err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		return err
-	}
-	return os.Rename(f.Name(), path)
-}

@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nogo/herald/internal/atomicfile"
 	"github.com/nogo/herald/internal/helper"
 )
 
@@ -204,7 +205,7 @@ func (s server) compose(ctx context.Context, name, definition, image string, spe
 		}
 	}()
 	path := filepath.Join(dir, "compose.yml")
-	if err := save(path, []byte(definition), 0644); err != nil {
+	if err := atomicfile.Write(path, []byte(definition), 0644); err != nil {
 		return err
 	}
 	var secrets map[string]string

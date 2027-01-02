@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nogo/herald/internal/atomicfile"
 	"github.com/nogo/herald/internal/config"
 	"github.com/nogo/herald/internal/sockhttp"
 )
@@ -97,7 +98,7 @@ func (s *Server) nativeRoutes(mux *http.ServeMux) {
 // helper computed, never one the caller claims.
 func (rt *Runtime) storeBinary(stack string, body io.Reader) (string, error) {
 	dir := filepath.Join(rt.NativeDir, stack)
-	if err := os.MkdirAll(dir, 0755); err != nil {
+	if err := atomicfile.MkdirAll(dir, 0755); err != nil {
 		return "", fmt.Errorf("creating %s: %w", dir, err)
 	}
 	f, err := os.CreateTemp(dir, ".upload-")
@@ -106,21 +107,27 @@ func (rt *Runtime) storeBinary(stack string, body io.Reader) (string, error) {
 	}
 	defer os.Remove(f.Name())
 	h := sha256.New()
-	if _, err := io.Copy(io.MultiWriter(f, h), body); err != nil {
-		f.Close()
-		return "", fmt.Errorf("receiving binary: %w", err)
+	n, err := io.Copy(io.MultiWriter(f, h), body)
+	if err == nil && n == 0 {
+		err = errors.New("empty native executable")
 	}
-	if err := f.Close(); err != nil {
+	if err == nil {
+		err = f.Chmod(0755)
+	}
+	if err == nil {
+		err = f.Sync()
+	}
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
 		return "", fmt.Errorf("storing binary: %w", err)
 	}
 	sum := hex.EncodeToString(h.Sum(nil))
-	if err := os.Chmod(f.Name(), 0755); err != nil {
-		return "", fmt.Errorf("storing binary: %w", err)
-	}
 	if err := os.Rename(f.Name(), filepath.Join(dir, sum)); err != nil {
 		return "", fmt.Errorf("storing binary: %w", err)
 	}
-	return sum, nil
+	return sum, atomicfile.SyncDir(dir)
 }
 
 // checkNative validates every value that goes into the unit.
@@ -224,6 +231,9 @@ func (rt *Runtime) downNative(ctx context.Context, stack string) error {
 	}
 	if err := os.Remove(unit); err != nil {
 		return fmt.Errorf("removing %s: %w", unit, err)
+	}
+	if err := atomicfile.SyncDir(rt.UnitDir); err != nil {
+		return err
 	}
 	return run(ctx, "systemctl", "daemon-reload")
 }

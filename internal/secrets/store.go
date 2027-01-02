@@ -22,6 +22,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nogo/herald/internal/atomicfile"
 	"github.com/nogo/herald/internal/config"
 )
 
@@ -69,7 +70,7 @@ func (s *Store) write(ctx context.Context, key, value string, publish func(from,
 		return err
 	}
 	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0700); err != nil {
+	if err := atomicfile.MkdirAll(dir, 0700); err != nil {
 		return fmt.Errorf("storing secret %s: %w", key, err)
 	}
 	f, err := os.CreateTemp(dir, ".next-")
@@ -85,6 +86,9 @@ func (s *Store) write(ctx context.Context, key, value string, publish func(from,
 	}
 	if err == nil {
 		err = publish(f.Name(), path)
+	}
+	if err == nil {
+		err = atomicfile.SyncDir(dir)
 	}
 	if err != nil {
 		return fmt.Errorf("storing secret %s: %w", key, err)
@@ -134,7 +138,7 @@ func (s *Store) Delete(key string) error {
 	if err := os.Remove(path); err != nil {
 		return missing(key, err)
 	}
-	return nil
+	return atomicfile.SyncDir(filepath.Dir(path))
 }
 
 // Ensure checks that a stack has every secret, and creates the missing ones that

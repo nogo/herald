@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/nogo/herald/internal/approval"
+	"github.com/nogo/herald/internal/atomicfile"
 )
 
 // The private journal is authoritative. The portal can read the projection
@@ -32,7 +33,7 @@ func (s server) publish(j journal) error {
 	if err != nil {
 		return err
 	}
-	return save(s.reviews.Inbox, data, 0640)
+	return atomicfile.Write(s.reviews.Inbox, data, 0640)
 }
 
 func (s server) request(j *journal, key, kind, rev, base, detail string) error {
@@ -84,7 +85,7 @@ func (s server) reviewDiff(ctx context.Context, base, tip string) (string, error
 	}
 	// A proposal can bring Git attributes that hide a change. This file wins over
 	// them, and Git then shows every text as text and names every binary file.
-	if err := save(filepath.Join(s.repo(), "info", "attributes"), []byte("* !diff\n"), 0600); err != nil {
+	if err := atomicfile.Write(filepath.Join(s.repo(), "info", "attributes"), []byte("* !diff\n"), 0600); err != nil {
 		return "", err
 	}
 	diff, err := read(s.git(ctx, "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--full-index", base, tip, "--", "stacks"), maxDiff)
@@ -215,6 +216,9 @@ func (s server) decisions(ctx context.Context, j *journal, tip string) error {
 			return err
 		}
 		if err := s.removeMarker(s.reviews.Decisions, file); err != nil {
+			return err
+		}
+		if err := atomicfile.SyncDir(s.reviews.Decisions); err != nil {
 			return err
 		}
 	}

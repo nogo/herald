@@ -43,7 +43,7 @@ Tools run through `go run` at a pinned version, so nothing needs installing.
 
 ### Concurrency and state
 - Serialize worker operations with the journal lock. Keep authentication challenges bounded and short lived. A mutex field carries a comment saying what it guards.
-- Write state to a temporary file in the same directory and use os.Rename to publish it.
+- Publish state with `atomicfile.Write`. Code that streams or publishes differently keeps its order: write a temporary file, set the mode, sync, close, rename, then sync the directory. Without the syncs, a power cut can leave an empty file.
 - Pass a context to external commands. Bound captured output and keep app logs out of the worker.
 
 ### Tests
@@ -57,7 +57,7 @@ Tools run through `go run` at a pinned version, so nothing needs installing.
 - Never a fixed `time.Sleep` as the wait. Wait on a channel or `WaitGroup`, or poll a condition until a deadline and fail with a message.
 
 ### Dependencies
-- The stdlib first. Current direct dependencies: cobra, x/term, go-webauthn for passkey verification and go.yaml.in/yaml for `stack.yml`. A new one needs a reason the stdlib can't meet, and `go mod tidy` must leave go.mod clean.
+- The stdlib first. Current direct dependencies: cobra, x/term, x/sys for `renameat2`, go-webauthn for passkey verification and go.yaml.in/yaml for `stack.yml`. A new one needs a reason the stdlib can't meet, and `go mod tidy` must leave go.mod clean.
 - Pure Go, no CGO: herald ships as one static binary.
 - Logging is `log/slog`. Use an explicit writer for worker progress.
 

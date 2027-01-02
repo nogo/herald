@@ -13,6 +13,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/nogo/herald/internal/atomicfile"
 )
 
 type Request struct {
@@ -69,7 +71,10 @@ func (p Paths) Decide(req Request, action string) error {
 					return errors.New("decision already queued or inaccessible")
 				}
 			}
-			return os.Mkdir(filepath.Join(p.Decisions, item.ID+"."+action), 0700)
+			if err := os.Mkdir(filepath.Join(p.Decisions, item.ID+"."+action), 0700); err != nil {
+				return err
+			}
+			return atomicfile.SyncDir(p.Decisions)
 		}
 	}
 	return errors.New("review expired or superseded")
@@ -102,19 +107,5 @@ func enrollmentDigest(code string) string {
 }
 
 func writeState(dir, name string, data []byte) error {
-	f, err := os.CreateTemp(dir, ".next-")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(f.Name())
-	if _, err = f.Write(data); err == nil {
-		err = f.Sync() // an empty operator.json after a power cut would lock the operator out
-	}
-	if closeErr := f.Close(); err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		return err
-	}
-	return os.Rename(f.Name(), filepath.Join(dir, name))
+	return atomicfile.Write(filepath.Join(dir, name), data, 0600)
 }

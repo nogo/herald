@@ -18,8 +18,10 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/nogo/herald/internal/atomicfile"
 	"github.com/nogo/herald/internal/config"
 	"github.com/nogo/herald/internal/secrets"
+	"golang.org/x/sys/unix"
 )
 
 // Runtime performs the root steps of a Quadlet deploy. Each stack runs under
@@ -345,6 +347,11 @@ func (rt *Runtime) applyQuadlet(ctx context.Context, in QuadletApply) error {
 			return fmt.Errorf("recording the start of %s: %w", svc, err)
 		}
 	}
+	if len(restart) > 0 {
+		if err := atomicfile.SyncDir(dir); err != nil {
+			return err
+		}
+	}
 	// Each app release has its own image tag, so the disk would fill with
 	// releases. Best effort: Podman keeps an image that a container uses.
 	for _, image := range unused {
@@ -367,6 +374,9 @@ func (rt *Runtime) downQuadlet(ctx context.Context, stack string) error {
 	}
 	if err := os.RemoveAll(dir); err != nil {
 		return fmt.Errorf("removing units: %w", err)
+	}
+	if err := atomicfile.SyncDir(rt.QuadletDir); err != nil {
+		return err
 	}
 	return run(ctx, "systemctl", "daemon-reload")
 }
@@ -545,15 +555,15 @@ func installedImages(dir string) []string {
 	return out
 }
 
-// replaceDir swaps dir for a new root-owned directory holding exactly files.
-// The new set is written beside it and renamed into place, so the generator
-// never sees half of it.
+// replaceDir stages outside the generator's recursive systemd/ search.
+// Exchange keeps the live name occupied even if the helper dies mid-update.
 func replaceDir(dir string, files map[string]string) error {
 	parent := filepath.Dir(dir)
-	if err := os.MkdirAll(parent, 0755); err != nil {
+	if err := atomicfile.MkdirAll(parent, 0755); err != nil {
 		return fmt.Errorf("creating %s: %w", parent, err)
 	}
-	tmp, err := os.MkdirTemp(parent, ".new-")
+	staging := filepath.Dir(filepath.Dir(parent))
+	tmp, err := os.MkdirTemp(staging, ".herald-units-")
 	if err != nil {
 		return fmt.Errorf("staging units: %w", err)
 	}
@@ -562,32 +572,31 @@ func replaceDir(dir string, files map[string]string) error {
 		return fmt.Errorf("staging units: %w", err)
 	}
 	for name, content := range files {
-		if err := os.WriteFile(filepath.Join(tmp, name), []byte(content), 0644); err != nil {
+		if err := atomicfile.Write(filepath.Join(tmp, name), []byte(content), 0644); err != nil {
 			return fmt.Errorf("writing %s: %w", name, err)
 		}
 	}
-	old := dir + ".old"
-	if err := os.RemoveAll(old); err != nil {
-		return fmt.Errorf("clearing %s: %w", old, err)
+	if err := atomicfile.SyncDir(tmp); err != nil {
+		return err
 	}
-	if err := os.Rename(dir, old); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("moving old units aside: %w", err)
+	if err := atomicfile.SyncDir(staging); err != nil {
+		return err
 	}
-	if err := os.Rename(tmp, dir); err != nil {
+	err = unix.Renameat2(unix.AT_FDCWD, tmp, unix.AT_FDCWD, dir, unix.RENAME_EXCHANGE)
+	if errors.Is(err, os.ErrNotExist) {
+		err = os.Rename(tmp, dir)
+	}
+	if err != nil {
 		return fmt.Errorf("installing units: %w", err)
 	}
-	return os.RemoveAll(old)
+	return errors.Join(atomicfile.SyncDir(parent), atomicfile.SyncDir(staging))
 }
 
 func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+	if err := atomicfile.MkdirAll(filepath.Dir(path), 0755); err != nil {
 		return fmt.Errorf("creating %s: %w", filepath.Dir(path), err)
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, perm); err != nil {
-		return fmt.Errorf("writing %s: %w", tmp, err)
-	}
-	return os.Rename(tmp, path)
+	return atomicfile.Write(path, data, perm)
 }
 
 // cmdTimeout bounds one external command; an image pull on restart may be slow.

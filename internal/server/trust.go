@@ -14,6 +14,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/nogo/herald/internal/atomicfile"
 )
 
 var objectPattern = regexp.MustCompile("^[a-f0-9]{40}$")
@@ -21,13 +23,19 @@ var objectPattern = regexp.MustCompile("^[a-f0-9]{40}$")
 func (s server) repo() string { return filepath.Join(s.dir, "server.git") }
 
 func (s server) init(ctx context.Context) error {
-	if err := os.MkdirAll(s.dir, 0700); err != nil {
+	if err := atomicfile.MkdirAll(s.dir, 0700); err != nil {
 		return err
 	}
 	if err := os.Mkdir(s.repo(), 0700); err != nil {
 		return fmt.Errorf("creating a fresh server repo: %w", err)
 	}
 	if err := command(ctx, "git", "init", "--bare", "--object-format=sha1", "-b", "main", s.repo()).Run(); err != nil {
+		return err
+	}
+	if err := atomicfile.SyncDir(s.dir); err != nil {
+		return err
+	}
+	if err := atomicfile.SyncDir(s.repo()); err != nil {
 		return err
 	}
 	binary, err := os.Executable()
@@ -37,7 +45,7 @@ func (s server) init(ctx context.Context) error {
 	quote := func(v string) string { return "'" + strings.ReplaceAll(v, "'", "'\\''") + "'" }
 	prefix := "#!/bin/sh\nexport HERALD_DIR=" + quote(s.dir) + " HERALD_SERVER=" + quote(s.id) + " HERALD_ORIGIN=" + quote(s.origin) + " HERALD_PENDING=" + quote(s.reviews.Inbox) + " HERALD_DECISIONS=" + quote(s.reviews.Decisions) + " HERALD_ROUTES=" + quote(s.routes) + "\nexec " + quote(binary) + " "
 	for hook, action := range map[string]string{"pre-receive": "check-push", "post-receive": "receive"} {
-		if err := save(filepath.Join(s.repo(), "hooks", hook), []byte(prefix+action+"\n"), 0700); err != nil {
+		if err := atomicfile.Write(filepath.Join(s.repo(), "hooks", hook), []byte(prefix+action+"\n"), 0700); err != nil {
 			return err
 		}
 	}

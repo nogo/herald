@@ -171,7 +171,7 @@ func TestPlanQuadlet_GeneratorAcceptsRenderedUnits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir := t.TempDir()
+	dir := filepath.Join(t.TempDir(), "systemd", "herald")
 	if err := replaceDir(filepath.Join(dir, "mail"), plan.units); err != nil {
 		t.Fatal(err)
 	}
@@ -246,5 +246,28 @@ func TestCheckHostPath(t *testing.T) {
 	}
 	if err := checkHostPath(filepath.Join(top, "missing"), top, me); !errors.Is(err, errRefused) {
 		t.Errorf("missing path: err = %v, want refused", err)
+	}
+}
+
+func TestReplaceDir_FailedStagingKeepsInstalledUnits(t *testing.T) {
+	base := t.TempDir()
+	dir := filepath.Join(base, "systemd", "herald", "mail")
+	if err := replaceDir(dir, map[string]string{"mail.container": "old"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := replaceDir(dir, map[string]string{"mail.container": "new", "missing/mail.network": ""}); err == nil {
+		t.Fatal("accepted a unit it could not write")
+	}
+	if got := readLog(t, filepath.Join(dir, "mail.container")); got != "old" {
+		t.Fatalf("installed unit: got %q, want old", got)
+	}
+	if err := replaceDir(dir, map[string]string{"web.container": "new"}); err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]string{dir: "web.container", base: "systemd"} {
+		files, err := os.ReadDir(path)
+		if err != nil || len(files) != 1 || files[0].Name() != want {
+			t.Errorf("%s: got %v, %v, want only %s", path, files, err, want)
+		}
 	}
 }

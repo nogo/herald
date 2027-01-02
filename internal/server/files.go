@@ -13,6 +13,8 @@ import (
 	"strings"
 
 	"go.yaml.in/yaml/v3"
+
+	"github.com/nogo/herald/internal/atomicfile"
 )
 
 // unpack writes the stack's directory from the approved commit to a place where
@@ -24,7 +26,7 @@ func (s server) unpack(ctx context.Context, name string, spec stack) (string, bo
 	if _, err := os.Stat(dir); err == nil {
 		return dir, false, nil
 	}
-	if err := os.MkdirAll(parent, 0700); err != nil {
+	if err := atomicfile.MkdirAll(parent, 0700); err != nil {
 		return "", false, err
 	}
 	next, err := os.MkdirTemp(parent, ".next-")
@@ -38,8 +40,10 @@ func (s server) unpack(ctx context.Context, name string, spec stack) (string, bo
 		}
 	}
 	// A container may run as any user, and the worker's umask hides new files.
+	var dirs []string
 	err = filepath.WalkDir(next, func(path string, d os.DirEntry, err error) error {
 		if err == nil && d.IsDir() {
+			dirs = append(dirs, path)
 			err = os.Chmod(path, 0755)
 		}
 		return err
@@ -47,7 +51,16 @@ func (s server) unpack(ctx context.Context, name string, spec stack) (string, bo
 	if err != nil {
 		return "", false, err
 	}
-	return dir, true, os.Rename(next, dir)
+	// Persist child entries before the tree becomes available to Compose.
+	for _, subdir := range slices.Backward(dirs) {
+		if err := atomicfile.SyncDir(subdir); err != nil {
+			return "", false, err
+		}
+	}
+	if err := os.Rename(next, dir); err != nil {
+		return "", false, err
+	}
+	return dir, true, atomicfile.SyncDir(parent)
 }
 
 func (s server) unpackFile(ctx context.Context, path string, f file) error {

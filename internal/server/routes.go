@@ -13,6 +13,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/nogo/herald/internal/atomicfile"
 )
 
 // route is where Caddy sends one domain of a stack that runs. Target is the
@@ -201,7 +203,7 @@ func (s server) publishRoutes(text string) error {
 	if text == "" {
 		return nil
 	}
-	if err := save(s.routes, []byte(text), 0640); err != nil {
+	if err := atomicfile.Write(s.routes, []byte(text), 0640); err != nil {
 		return fmt.Errorf("publishing Caddy routes: %w", err)
 	}
 	return nil

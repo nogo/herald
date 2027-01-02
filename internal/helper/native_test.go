@@ -244,3 +244,29 @@ func TestUploadNative_FailedUpdatesKeepInstalledBinary(t *testing.T) {
 		t.Fatalf("want installed binary and latest upload, got %v, %v", files, err)
 	}
 }
+
+func TestStoreBinary_RejectsEmptyUpload(t *testing.T) {
+	rt := nativeRuntime(t)
+	if _, err := rt.storeBinary("anvil", strings.NewReader("")); err == nil {
+		t.Fatal("accepted an empty executable")
+	}
+	if files, err := os.ReadDir(filepath.Join(rt.NativeDir, "anvil")); err != nil || len(files) != 0 {
+		t.Fatalf("files after failed upload: %v, %v", files, err)
+	}
+}
+
+func TestWriteFileAtomic_LeavesUnrelatedTemporaryFileAlone(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "pinned")
+	if err := os.WriteFile(path+".tmp", []byte("other"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeFileAtomic(path, []byte("anvil\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := readLog(t, path+".tmp"); got != "other" {
+		t.Fatalf("overwrote temporary file: %q", got)
+	}
+	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0600 {
+		t.Fatalf("wrong permissions: %v, %v", info, err)
+	}
+}

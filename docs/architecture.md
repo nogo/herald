@@ -53,6 +53,7 @@ Each account owns its own files, so a command has to run as the right one. When 
 | `internal/helper` | Privileged operations and their policy |
 | `internal/secrets` | Encrypted store |
 | `internal/config` | Types and rules shared by worker and helper |
+| `internal/atomicfile` | File writes that survive a power cut |
 | `internal/sockhttp` | JSON calls over a Unix socket |
 
 `internal/approval` must not import the worker, the helper or the secret store. `mise run boundaries` checks this.
