@@ -1,5 +1,7 @@
 [Unit]
 Description=Verify one Herald webhook
+# Anyone can make a request fail, and each one is a unit that systemd would keep.
+CollectMode=inactive-or-failed
 
 [Service]
 User=hhook

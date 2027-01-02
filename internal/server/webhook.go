@@ -46,18 +46,20 @@ func (s server) webhook() error {
 	if len(key) < 32 {
 		return errors.New("webhook secret needs at least 32 bytes")
 	}
-	return s.respond(conn, key)
+	s.respond(conn, key)
+	return nil
 }
 
-func (s server) respond(conn io.ReadWriter, key []byte) error {
+// respond answers one delivery. A sender that hangs up is no failure of the
+// receiver, so a lost answer is not an error.
+func (s server) respond(conn io.ReadWriter, key []byte) {
 	// Bound the request line, headers, chunk framing and body together.
 	req, err := http.ReadRequest(bufio.NewReader(io.LimitReader(conn, 2<<20)))
 	code := http.StatusBadRequest
 	if err == nil {
 		code = s.accept(req, key)
 	}
-	_, err = fmt.Fprintf(conn, "HTTP/1.1 %d %s\r\nConnection: close\r\nContent-Length: 0\r\n\r\n", code, http.StatusText(code))
-	return err
+	_, _ = fmt.Fprintf(conn, "HTTP/1.1 %d %s\r\nConnection: close\r\nContent-Length: 0\r\n\r\n", code, http.StatusText(code))
 }
 
 func (s server) accept(req *http.Request, key []byte) int {

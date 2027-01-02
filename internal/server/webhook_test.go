@@ -26,9 +26,7 @@ func TestReceiverAcknowledgesOnlyQueuedWork(t *testing.T) {
 		}
 		var wire bytes.Buffer
 		fmt.Fprintf(&wire, "POST /webhook HTTP/1.1\r\nHost: example.invalid\r\nContent-Length: %d\r\nX-GitHub-Event: push\r\nX-Hub-Signature-256: sha256=%x\r\n\r\n%s", len(body), mac.Sum(nil), body)
-		if err := s.respond(&wire, key); err != nil {
-			t.Fatal(err)
-		}
+		s.respond(&wire, key)
 		res, err := http.ReadResponse(bufio.NewReader(&wire), nil)
 		if err != nil {
 			t.Fatal(err)
