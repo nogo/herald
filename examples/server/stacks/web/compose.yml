@@ -1,6 +1,8 @@
 services:
   web:
-    # Keep a service using @IMAGE@ running even if a migration exits successfully.
+    # A service using @IMAGE@ must stay up. If a migration runs in a container of
+    # its own, wait for it here with depends_on and
+    # condition: service_completed_successfully. Otherwise its end fails the deploy.
     image: '@IMAGE@'
     pull_policy: never
     restart: unless-stopped

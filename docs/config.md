@@ -78,7 +78,7 @@ With `repo`, write `@IMAGE@` where the image belongs. Herald replaces it with th
 
 An app release restarts only what it changes, so a database in the same stack runs on. A Quadlet container that is down or came back from a crash less than a minute ago restarts too. After a change below `stacks/NAME/`, and with `deploy NAME`, all containers of the stack start anew.
 
-Each stack gets 5 seconds after its start. Compose must report at least one running service. With `repo`, at least one service using `@IMAGE@` must still run. A migration can exit successfully alongside it. A failed or restarting service fails the deploy.
+Each stack gets 5 seconds after its start. Compose must report at least one running service. With `repo`, at least one service using `@IMAGE@` must still run. A failed or restarting service fails the deploy.
 
 **quadlet.** Herald reads every `.container`, `.network` and `.volume` file. Name them `NAME.EXT` or `NAME-PART.EXT`. `app.container` is short for `NAME.container`. Without a `.network` file, Herald creates `NAME.network`. Two files must not generate the same service, also in different stacks: `mail.network` and `mail-network.container` are both `mail-network.service`. Each container needs `Network=` with a network of the stack, or `Network=none`. To keep data, add a `NAME.volume` file and mount it, such as `Volume=NAME.volume:/data`. The volume belongs to the stack's own user. To mount a host directory instead, create it before the first deploy. That deploy creates the user `herald-NAME`. Then give the directory to this user and run `deploy NAME`. Every directory above it must belong to root. For a private registry, log in root's Podman. Publish the image before the release. After a change to a `.network` file, the next deploy creates the network anew. A change to a `.volume` file has no effect on a volume that exists, because Herald never deletes data.
 
@@ -88,6 +88,7 @@ Each stack gets 5 seconds after its start. Compose must report at least one runn
 
 - Mount a file or directory of the stack read-only, such as `./Caddyfile:/etc/caddy/Caddyfile:ro`. The next version of the stack replaces it.
 - Keep data in a volume or below `/srv`. Herald refuses a mount such as `./data` that is not in the commit. Docker would create it for root, and the next version would start without the data.
+- A container that ends by itself, such as a migration, fails the deploy, even with exit code 0. Let the app wait for it with `depends_on` and `condition: service_completed_successfully`. Then Compose expects the end.
 - Bind published ports to 127.0.0.1.
 - Do not `include` remote files: their content is outside your review.
 

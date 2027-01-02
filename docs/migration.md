@@ -10,7 +10,7 @@ The [upgrade command](deploy.md#upgrades) accepts existing Herald 6 installation
 
 Before moving a local port to another stack, confirm that `sudo herald down NAME` succeeded or deploy the old stack on another port.
 
-For a Compose stack with an app repository, put `image: '@IMAGE@'` on a service that stays up. If only the database stays up and every service using the release image exits, Herald reports a failed start.
+For a Compose stack with an app repository, put `image: '@IMAGE@'` on a service that stays up. If only the database stays up and every service using the release image exits, Herald reports a failed start. If a migration runs in its own container, the app [must wait for it](config.md#runtimes).
 
 | Herald 5 | Now |
 | --- | --- |
