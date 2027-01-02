@@ -19,7 +19,7 @@ func TestUpgrade(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, scenario := range []string{"success", "rollback", "missing", "busy", "symlink", "age store", "old caddy"} {
+	for _, scenario := range []string{"success", "sync failure", "rollback", "rollback sync failure", "missing", "busy", "symlink", "age store", "old caddy"} {
 		t.Run(scenario, func(t *testing.T) {
 			dir := t.TempDir()
 			put := func(path, value string) {
@@ -72,13 +72,18 @@ func TestUpgrade(t *testing.T) {
 			}
 			src := strings.NewReplacer("/usr/", dir+"/usr/", "/etc/", dir+"/etc/", "/var/", dir+"/var/", "systemd-analyze", "verify_units", "systemd-tmpfiles", "tmpfiles_create").Replace(string(script))
 			put("upgrade.sh", `runuser() { :; }
+sync() {
+    if [ "$scenario" = "sync failure" ] && [ -f "$1" ]; then return 1; fi
+    if [ "$scenario" = "rollback sync failure" ] && [ -e failed ]; then return 1; fi
+    command sync "$@"
+}
 verify_units() { :; }
 tmpfiles_create() { :; }
 systemctl() {
     echo "$*" >> calls
     case "$*" in
         "is-active --quiet herald.webhook.socket") return 3 ;;
-        restart*) if [ "$scenario" = rollback ] && [ ! -e failed ]; then touch failed; return 1; fi ;;
+        restart*) case "$scenario" in rollback*) if [ ! -e failed ]; then touch failed; return 1; fi ;; esac ;;
     esac
     return 0
 }
@@ -113,7 +118,7 @@ systemctl() {
 			if read(binary) != "old" || read(socket) != "old socket" || read("etc/tmpfiles.d/herald.conf") != "original tmpfiles" {
 				t.Fatal("previous files lost")
 			}
-			if scenario == "rollback" && strings.Count(read("calls"), "restart ") != 2 {
+			if strings.HasPrefix(scenario, "rollback") && strings.Count(read("calls"), "restart ") != 2 {
 				t.Fatal("did not reactivate previous services")
 			}
 			if _, err := os.Stat(filepath.Join(dir, "etc/systemd/system/herald-helper.service")); !os.IsNotExist(err) {

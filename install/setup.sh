@@ -36,7 +36,7 @@ else
 fi
 [ -f "$key" ] && [ "$(awk 'END {print NR}' "$key")" = 1 ] || fail "expected one SSH public key"
 awk '$1 !~ /^(sk-)?ssh-ed25519(@openssh.com)?$/ || NF<2 {exit 1}' "$key" && ssh-keygen -l -f "$key" >/dev/null || fail "expected an Ed25519 public key"
-for command in systemctl systemd-tmpfiles git runuser useradd groupadd; do
+for command in sync mktemp mv systemctl systemd-tmpfiles git runuser useradd groupadd; do
     command -v "$command" >/dev/null || fail "missing $command"
 done
 if [ "$docker" = yes ]; then docker compose version >/dev/null || fail "install Docker Compose first"; fi
@@ -49,6 +49,23 @@ done
 for account in herald hreview hhook; do
     if id "$account" >/dev/null 2>&1; then fail "existing account $account"; fi
 done
+# Stage beside the destination so publication is a single rename.
+publish() (
+    dest=$1 mode=$2 src=$3
+    shift 3
+    tmp=$(mktemp "$dest.herald-new.XXXXXXXX")
+    trap 'rm -f "$tmp"' EXIT
+    if [ "$src" = - ]; then
+        cat > "$tmp"
+        chmod "$mode" "$tmp"
+    else
+        install -m "$mode" "$@" "$src" "$tmp"
+    fi
+    sync "$tmp"
+    mv -fT "$tmp" "$dest"
+    sync "${dest%/*}"
+)
+
 # From here on a failure leaves a half-configured host.
 trap '[ "$?" = 0 ] || echo "Installation failed. Fix the cause and start again from a fresh host." >&2' EXIT
 groupadd --system herald-events
@@ -65,16 +82,18 @@ install -d -m 2770 -o herald -g hreview /var/lib/herald-decisions
 if [ "$origin" != local ]; then
     install -d -m 755 /etc/systemd/system/caddy.service.d
     install -d -m 2750 -o herald -g caddy /var/lib/herald-routes
-    install -m 640 -o herald -g caddy /dev/null /var/lib/herald-routes/sites.caddy
+    publish /var/lib/herald-routes/sites.caddy 640 /dev/null -o herald -g caddy
 fi
-if [ "$binary" != /usr/local/bin/herald ]; then install -m 755 "$binary" /usr/local/bin/herald; fi
-cat > /etc/herald/server <<ENV
+# Persist newly created parent directories before installing the services.
+sync /var/lib/ /etc/ /etc/systemd/system/ /home/herald /home/ /usr/local/lib/herald /usr/local/lib/ /usr/local/
+if [ "$binary" != /usr/local/bin/herald ]; then publish /usr/local/bin/herald 755 "$binary"; fi
+publish /etc/herald/server 644 - <<ENV
 HERALD_SERVER=$server
 HERALD_ORIGIN=$origin
 HERALD_ROUTES=$routes
 ENV
 if [ "$origin" != local ]; then
-cat > /etc/herald/Caddyfile <<CONF
+publish /etc/herald/Caddyfile 644 - <<CONF
 {
     admin unix//run/herald-caddy/admin.sock
 }
@@ -95,7 +114,7 @@ $domain {
 import /var/lib/herald-routes/sites.caddy
 CONF
 fi
-cat > /usr/local/lib/herald/git-access <<'GATE'
+publish /usr/local/lib/herald/git-access 755 - <<'GATE'
 #!/bin/sh
 case "$SSH_ORIGINAL_COMMAND" in
     "git-upload-pack '/var/lib/herald-server/server.git'") exec git-upload-pack /var/lib/herald-server/server.git ;;
@@ -103,23 +122,25 @@ case "$SSH_ORIGINAL_COMMAND" in
     *) exit 1 ;;
 esac
 GATE
-chmod 755 /usr/local/lib/herald/git-access
-awk '{print "restrict,command=\042/usr/local/lib/herald/git-access\042 " $1 " " $2}' "$key" > /home/herald/.ssh/authorized_keys
+authorized=$(awk '{print "restrict,command=\042/usr/local/lib/herald/git-access\042 " $1 " " $2}' "$key")
+publish /home/herald/.ssh/authorized_keys 644 - <<KEY
+$authorized
+KEY
 usermod -p '*' herald
 for file in "$units"/*.socket "$units"/*.service "$units"/*.path; do
     case "$origin:${file##*/}" in
         local:herald.approvals.*|local:herald.webhook*|local:herald.routes.*) continue ;;
     esac
-    install -m 644 "$file" /etc/systemd/system/
+    publish "/etc/systemd/system/${file##*/}" 644 "$file"
 done
 conf=herald.conf
 if [ "$origin" = local ]; then conf=local.conf; fi
-install -m 644 "$units/$conf" /etc/tmpfiles.d/herald.conf
+publish /etc/tmpfiles.d/herald.conf 644 "$units/$conf"
 systemd-tmpfiles --create /etc/tmpfiles.d/herald.conf
 runuser -u herald -- /usr/local/bin/herald init
 if [ "$origin" != local ]; then
     runuser -u caddy -- /usr/bin/caddy validate --config /etc/herald/Caddyfile --adapter caddyfile
-    install -m 644 "$units/caddy.override" /etc/systemd/system/caddy.service.d/herald.conf
+    publish /etc/systemd/system/caddy.service.d/herald.conf 644 "$units/caddy.override"
 fi
 systemctl daemon-reload
 systemctl enable --now herald-helper.socket herald.drain.path

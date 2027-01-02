@@ -23,7 +23,7 @@ func TestInstaller(t *testing.T) {
 		name, args string
 		reject     bool
 	}{
-		{"local", "", false}, {"local webhook", "--webhook", true}, {"native", "", false}, {"webhook", "--webhook", false}, {"docker", "--with-docker", false}, {"existing", "", true}, {"webhook without credential", "--webhook", true}, {"invalid domain", "", true}, {"old caddy", "", true},
+		{"sync failure", "", true}, {"local", "", false}, {"local webhook", "--webhook", true}, {"native", "", false}, {"webhook", "--webhook", false}, {"docker", "--with-docker", false}, {"existing", "", true}, {"webhook without credential", "--webhook", true}, {"invalid domain", "", true}, {"old caddy", "", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -62,6 +62,10 @@ func TestInstaller(t *testing.T) {
 			}
 			script := strings.NewReplacer("systemd-tmpfiles", "fake_tmpfiles", "/etc/", dir+"/etc/", "/home/", dir+"/home/", "/usr/", dir+"/usr/", "/var/", dir+"/var/").Replace(string(src))
 			write("setup.sh", `set -eu
+sync() {
+    if [ "$scenario" = "sync failure" ] && [ -f "$1" ]; then exit 1; fi
+    command sync "$@"
+}
 id() { [ "$1" = caddy ]; }
 useradd() { echo "$*" >> grants; }
 groupadd() { echo "$*" >> grants; }
@@ -89,9 +93,16 @@ install() {
 			}
 			c := exec.CommandContext(t.Context(), "sh", append([]string{"setup.sh", "/bin/true", "lab", domain, "key.pub"}, strings.Fields(tc.args)...)...)
 			c.Dir = dir
+			c.Env = append(os.Environ(), "scenario="+tc.name)
 			out, err := c.CombinedOutput()
 			if (err != nil) != tc.reject {
 				t.Fatalf("installer: %v %s", err, out)
+			}
+			if tc.name == "sync failure" {
+				if _, err := os.Stat(filepath.Join(dir, "usr/local/bin/herald")); !os.IsNotExist(err) {
+					t.Fatal("published unsynced binary")
+				}
+				return
 			}
 			if tc.reject {
 				if _, err := os.Stat(filepath.Join(dir, "grants")); !os.IsNotExist(err) {

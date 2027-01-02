@@ -52,6 +52,9 @@ activate() {
     done
 }
 
+# A sync error must not stop a rollback halfway.
+sync_dir() { sync "$1" || echo "Could not sync $1, check the disk." >&2; }
+
 finish() {
     status=$?
     trap - EXIT HUP INT TERM
@@ -65,6 +68,7 @@ finish() {
             else
                 rm -f "$dest"
             fi
+            sync_dir "${dest%/*}"
         done
         # A failed start may have exhausted systemd's service start limit.
         systemctl reset-failed $restart $sockets || :
@@ -72,6 +76,7 @@ finish() {
     fi
     for dest in $targets; do
         rm -f "$dest.herald-old" "$dest.herald-new"
+        sync_dir "${dest%/*}"
     done
     exit "$status"
 }
@@ -90,7 +95,9 @@ stage() {
     fi
     targets="$dest $targets"
     install -m "$mode" "$src" "$dest.herald-new"
+    sync "$dest.herald-new"
     if [ -e "$dest" ]; then ln "$dest" "$dest.herald-old"; fi
+    sync "${dest%/*}"
     case "$dest" in
         "$override") restart="$restart caddy.service" ;;
         */herald.webhook.socket)
@@ -112,6 +119,7 @@ if [ -z "$targets" ]; then echo "Herald is already up to date."; exit 0; fi
 for dest in $targets; do
     changed="$dest $changed"
     mv -fT "$dest.herald-new" "$dest"
+    sync "${dest%/*}"
 done
 activate || fail "could not activate the new Herald services"
 echo "Herald upgraded."
