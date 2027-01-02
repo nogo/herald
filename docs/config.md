@@ -33,7 +33,7 @@ secrets:
 Limits:
 
 - A server has up to 256 stacks. A stack name has up to 25 lowercase letters, digits and hyphens, and starts with a letter.
-- Herald reserves `herald`, `helper`, `caddy`, `events` and names that start with `herald-`.
+- Herald reserves `herald`, `helper`, `caddy`, `events` and names that start with `herald-`. A native stack also cannot have the name `server`, `review`, `requests`, `decisions` or `routes`, because Herald keeps its own data in `/var/lib/herald-server` and so on.
 - A stack cannot change its runtime. Use a new name.
 - A stack holds regular files only, no symbolic links and no submodules.
 - The review shows the complete diff, up to 192 KiB. Split a larger push. A binary file shows its name and Git hash.

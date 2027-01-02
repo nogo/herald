@@ -135,6 +135,9 @@ func checkNative(in NativeApply) error {
 	if !sha256HexRe.MatchString(in.Binary) {
 		return refuse("binary %q is not a SHA-256 the helper returned", in.Binary)
 	}
+	if config.HeraldState(in.Stack) {
+		return refuse("stack name %q: its data would go to /var/lib/herald-%s, a directory of Herald itself; rename the stack", in.Stack, in.Stack)
+	}
 	return checkSecrets(in.Stack, in.Secrets)
 }
 

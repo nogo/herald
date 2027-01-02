@@ -56,3 +56,15 @@ func ValidStackName(name string) bool {
 	}
 	return stackNameRe.MatchString(name) && !strings.HasPrefix(name, "herald-")
 }
+
+// HeraldState reports whether /var/lib/herald-NAME is a directory of Herald
+// itself. A native stack keeps its data there, and systemd would move Herald's
+// directory and give it to the app. Other runtimes have no directory of that
+// name. A new directory of Herald takes a dot instead, which no stack name has.
+func HeraldState(name string) bool {
+	switch name {
+	case "server", "review", "requests", "decisions", "routes":
+		return true
+	}
+	return false
+}

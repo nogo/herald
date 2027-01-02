@@ -85,6 +85,17 @@ Herald keeps app output out of its own log. It may contain secrets. When Docker 
 - **Lost passkey.** On the server, as root: remove `/var/lib/herald-review/operator.json`, restart `herald.approvals.service`, then run `sudo herald enroll`. Root access is the only way back in, so keep it separate from the passkey.
 - **Herald cannot write the routes.** The new process can still be running. Herald records a failure and keeps the previous successful revision. Fix the write error and retry the deployment. If `down` could not remove a route, retry `down NAME`.
 - **Caddy refuses the routes.** The stack shows `failed`, or the worker says `kept the old routes`. The live routes did not change. Fix the `.caddy` file or `/etc/herald/Caddyfile`, then run `sync`.
+- **Herald's data belongs to an app.** In v6.0.0, a native stack named `server`, `review`, `requests`, `decisions` or `routes` took over Herald's directory of that name. Move it back as root. This example is for `server`. For `review`, the owner is `hreview`.
+
+  ```sh
+  sudo systemctl disable --now herald-server.service
+  sudo rm /var/lib/herald-server /etc/systemd/system/herald-server.service
+  sudo mv /var/lib/private/herald-server /var/lib/herald-server
+  sudo chown -R herald:herald /var/lib/herald-server
+  sudo systemctl daemon-reload
+  ```
+
+  The app could change these files. Check them, then give the stack another name.
 - **Lost journal.** Without `/var/lib/herald-server/journal.json`, nothing is approved. Running apps continue. Run `sync` and approve again.
 
 Back up these paths, encrypted:

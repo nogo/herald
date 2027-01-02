@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -134,6 +135,30 @@ func TestApplyNative_Refusals(t *testing.T) {
 				t.Fatalf("err = %v, want refused", err)
 			}
 		})
+	}
+}
+
+// systemd moves an existing state directory to the app that asks for its name.
+func TestApplyNative_RefusesEveryStateDirectoryOfHerald(t *testing.T) {
+	script, err := os.ReadFile("../../install/setup.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := map[string]bool{}
+	for _, m := range regexp.MustCompile(`/var/lib/herald-([a-z]+)`).FindAllStringSubmatch(string(script), -1) {
+		names[m[1]] = true
+	}
+	if len(names) < 5 {
+		t.Fatalf("found only %v in the installer", names)
+	}
+	sum := strings.Repeat("a", 64)
+	for name := range names {
+		if err := checkNative(NativeApply{Stack: name, Binary: sum}); !errors.Is(err, errRefused) {
+			t.Errorf("stack %s would get /var/lib/herald-%s: %v", name, name, err)
+		}
+	}
+	if err := checkNative(NativeApply{Stack: "anvil", Binary: sum}); err != nil {
+		t.Errorf("ordinary stack: %v", err)
 	}
 }
 

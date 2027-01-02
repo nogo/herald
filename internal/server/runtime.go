@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/nogo/herald/internal/atomicfile"
+	"github.com/nogo/herald/internal/config"
 	"github.com/nogo/herald/internal/helper"
 )
 
@@ -456,6 +457,11 @@ func (s server) checkStack(ctx context.Context, name string, spec stack) error {
 		_, err := s.image(ctx, spec)
 		return err
 	case "native":
+		// Only a push checks this. An approved commit with such a name must not
+		// block the other stacks.
+		if config.HeraldState(name) {
+			return fmt.Errorf("a native stack keeps its data in /var/lib/herald-%s, and that directory belongs to Herald, choose another name", name)
+		}
 		if _, ok := spec.files["app"]; !ok {
 			return errors.New("missing native app")
 		}
