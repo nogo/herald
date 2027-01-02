@@ -8,7 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
-	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -72,23 +72,9 @@ func sign(t *testing.T, key *ecdsa.PrivateKey, c exchange, create, verified bool
 	return input{Ticket: c.Ticket, Response: data}
 }
 
-func TestFreshPasskeyForEachDecision(t *testing.T) {
-	paths := Paths{State: t.TempDir(), Inbox: filepath.Join(t.TempDir(), "pending.json"), Decisions: t.TempDir()}
-	item := New("Infrastructure", "lab", "revision", "", "private diff")
-	data, _ := json.Marshal([]Request{item})
-	if err := os.WriteFile(paths.Inbox, data, 0600); err != nil {
-		t.Fatal(err)
-	}
-	h, err := Handler(paths, testOrigin)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var code bytes.Buffer
-	if err := paths.Enrollment(&code); err != nil {
-		t.Fatal(err)
-	}
-	fields := strings.Fields(code.String())
-	post := func(path string, in input, want int) exchange {
+// poster calls the portal as its own page does.
+func poster(t *testing.T, h http.Handler) func(path string, in input, want int) exchange {
+	return func(path string, in input, want int) exchange {
 		t.Helper()
 		data, _ := json.Marshal(in)
 		r := httptest.NewRequest("POST", testOrigin+path, bytes.NewReader(data))
@@ -107,6 +93,25 @@ func TestFreshPasskeyForEachDecision(t *testing.T) {
 		}
 		return result
 	}
+}
+
+func TestFreshPasskeyForEachDecision(t *testing.T) {
+	paths := Paths{State: t.TempDir(), Inbox: filepath.Join(t.TempDir(), "pending.json"), Decisions: t.TempDir()}
+	item := New("Infrastructure", "lab", "revision", "", "private diff")
+	data, _ := json.Marshal([]Request{item})
+	if err := os.WriteFile(paths.Inbox, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	h, err := Handler(paths, testOrigin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var code bytes.Buffer
+	if err := paths.Enrollment(&code); err != nil {
+		t.Fatal(err)
+	}
+	fields := strings.Fields(code.String())
+	post := poster(t, h)
 	page := httptest.NewRecorder()
 	h.ServeHTTP(page, httptest.NewRequest("GET", testOrigin+"/", nil))
 	if page.Code != 200 || strings.Contains(page.Body.String(), item.Detail) {
@@ -126,6 +131,7 @@ func TestFreshPasskeyForEachDecision(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	post = poster(t, h)
 	login := post("/begin", input{Action: "login"}, 200)
 	post("/finish", sign(t, key, login, false, false), 403)
 	login = post("/begin", input{Action: "login"}, 200)
@@ -149,23 +155,67 @@ func TestFreshPasskeyForEachDecision(t *testing.T) {
 	}
 }
 
-// Anyone can start a login. A flood must neither lock the operator out nor
-// drop a review that is already open.
+// Anyone can start a login. A flood must not lock the operator out, neither a
+// login that waits for the passkey nor a review that is already open.
 func TestLoginFloodKeepsOperatorWorking(t *testing.T) {
-	p := &portal{pending: map[string]challenge{}}
-	now := time.Now()
-	p.pending["open review"] = challenge{action: "review", expires: now}
-	p.pending["decision"] = challenge{action: "approve", expires: now}
-	for i := range maxLogins + 100 {
-		p.makeRoom()
-		p.pending[fmt.Sprint(i)] = challenge{action: "login", expires: now.Add(time.Duration(i+1) * time.Millisecond)}
+	paths := Paths{State: t.TempDir(), Inbox: filepath.Join(t.TempDir(), "pending.json"), Decisions: t.TempDir()}
+	h, err := Handler(paths, testOrigin)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if got := len(p.pending); got != maxLogins+2 {
-		t.Fatalf("%d challenges, want %d", got, maxLogins+2)
+	post := poster(t, h)
+	var code bytes.Buffer
+	if err := paths.Enrollment(&code); err != nil {
+		t.Fatal(err)
 	}
-	for _, key := range []string{"open review", "decision", fmt.Sprint(maxLogins + 99)} {
-		if _, ok := p.pending[key]; !ok {
-			t.Errorf("%s was dropped", key)
+	fields := strings.Fields(code.String())
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	register := post("/begin", input{Action: "enroll", Code: fields[len(fields)-1]}, 200)
+	post("/finish", sign(t, key, register, true, true), 200)
+
+	mine := post("/begin", input{Action: "login"}, 200)
+	for range 5000 {
+		post("/begin", input{Action: "login"}, 200)
+	}
+	proof := sign(t, key, mine, false, true)
+	post("/finish", proof, 200)
+	post("/finish", proof, 403) // one login, one use
+}
+
+// The browser keeps the ticket of a login, so the portal must recognize its own.
+func TestLoginTicket_RefusesForgedAndExpired(t *testing.T) {
+	h, err := Handler(Paths{State: t.TempDir()}, testOrigin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := h.(*portal)
+	ticket := func(expires time.Duration) string {
+		t.Helper()
+		text, err := p.seal(loginTicket{Expires: time.Now().Add(expires)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return text
+	}
+	good := ticket(time.Minute)
+	if c, ok := p.open(good); !ok || c.action != "login" {
+		t.Fatalf("refused its own ticket: %+v", c)
+	}
+	other, err := Handler(Paths{State: t.TempDir()}, testOrigin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := other.(*portal).open(good); ok {
+		t.Error("accepted a ticket of another process")
+	}
+	changed := []byte(good)
+	changed[len(changed)-3] ^= 1
+	for name, text := range map[string]string{"expired": ticket(-time.Second), "changed": string(changed), "cut": good[:20], "empty": "", "no base64": "!" + good} {
+		if _, ok := p.open(text); ok {
+			t.Errorf("accepted a ticket that is %s", name)
 		}
 	}
 }

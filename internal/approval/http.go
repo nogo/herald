@@ -2,8 +2,11 @@ package approval
 
 import (
 	"bytes"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"embed"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -43,13 +46,22 @@ type challenge struct {
 	enrollment string
 }
 
+// loginTicket is a login that waits for the passkey. Anyone can start one, so
+// the browser keeps it and a flood of logins takes no memory here.
+type loginTicket struct {
+	Session webauthn.SessionData
+	Expires time.Time
+}
+
 type portal struct {
 	paths   Paths
 	origin  string
 	auth    *webauthn.WebAuthn
-	mu      sync.Mutex // serializes challenges, enrollment and one-use review tickets
+	key     []byte     // signs login tickets, and a restart ends them all
+	mu      sync.Mutex // guards user, pending and used, and serializes decisions
 	user    operator
-	pending map[string]challenge
+	pending map[string]challenge // by ticket, never an anonymous login
+	used    map[string]time.Time // expiry of each finished login, by its challenge
 }
 
 func Handler(paths Paths, origin string) (http.Handler, error) {
@@ -61,7 +73,8 @@ func Handler(paths Paths, origin string) (http.Handler, error) {
 	if err != nil {
 		return nil, err
 	}
-	p := &portal{paths: paths, origin: origin, auth: wa, pending: map[string]challenge{}}
+	p := &portal{paths: paths, origin: origin, auth: wa, key: make([]byte, 32), pending: map[string]challenge{}, used: map[string]time.Time{}}
+	rand.Read(p.key)
 	data, err := os.ReadFile(filepath.Join(paths.State, "operator.json"))
 	if errors.Is(err, os.ErrNotExist) {
 		p.user.ID = []byte(rand.Text())
@@ -138,12 +151,20 @@ func (p *portal) handle(r *http.Request, in input) (any, error) {
 			delete(p.pending, key)
 		}
 	}
+	for login, expires := range p.used {
+		if time.Now().After(expires) {
+			delete(p.used, login)
+		}
+	}
 	switch r.URL.Path {
 	case "/begin":
 		return p.begin(in)
 	case "/finish":
 		c, ok := p.pending[in.Ticket]
 		delete(p.pending, in.Ticket)
+		if !ok {
+			c, ok = p.open(in.Ticket)
+		}
 		if !ok || c.action == "review" {
 			return nil, errDenied
 		}
@@ -153,26 +174,45 @@ func (p *portal) handle(r *http.Request, in input) (any, error) {
 	return nil, errDenied
 }
 
-// maxLogins bounds the memory that anonymous login challenges take.
-const maxLogins = 4096
+func (p *portal) mac(data []byte) []byte {
+	m := hmac.New(sha256.New, p.key)
+	m.Write(data)
+	return m.Sum(nil)
+}
 
-// makeRoom drops the oldest anonymous login when too many wait. Anyone can
-// start a login, so refusing new ones would let a stranger lock the operator
-// out. Tickets of a signed-in operator are never dropped.
-func (p *portal) makeRoom() {
-	oldest, logins := "", 0
-	for key, c := range p.pending {
-		if c.action != "login" {
-			continue
-		}
-		logins++
-		if oldest == "" || c.expires.Before(p.pending[oldest].expires) {
-			oldest = key
-		}
+// seal signs a login for the browser to keep. Nothing in it is encrypted.
+func (p *portal) seal(t loginTicket) (string, error) {
+	// Strangers can read a ticket. It must not tell more than the passkey
+	// options beside it, so drop the operator ID and the server's time zone.
+	t.Session.UserID = nil
+	t.Expires = t.Expires.UTC()
+	data, err := json.Marshal(t)
+	if err != nil {
+		return "", err
 	}
-	if logins >= maxLogins {
-		delete(p.pending, oldest)
+	return base64.RawURLEncoding.EncodeToString(append(p.mac(data), data...)), nil
+}
+
+// open returns the login of a ticket that this process signed, that is still
+// current and that nobody finished yet. A ticket only ever stands for a login.
+func (p *portal) open(ticket string) (challenge, bool) {
+	raw, err := base64.RawURLEncoding.DecodeString(ticket)
+	if err != nil || len(raw) < sha256.Size {
+		return challenge{}, false
 	}
+	sum, data := raw[:sha256.Size], raw[sha256.Size:]
+	if !hmac.Equal(sum, p.mac(data)) {
+		return challenge{}, false
+	}
+	var t loginTicket
+	if json.Unmarshal(data, &t) != nil || time.Now().After(t.Expires) {
+		return challenge{}, false
+	}
+	if _, done := p.used[t.Session.Challenge]; done {
+		return challenge{}, false
+	}
+	t.Session.UserID = p.user.ID
+	return challenge{action: "login", session: t.Session, expires: t.Expires}, true
 }
 
 func (p *portal) begin(in input) (any, error) {
@@ -220,7 +260,13 @@ func (p *portal) begin(in input) (any, error) {
 		return nil, errDenied
 	}
 	c.session = *session
-	p.makeRoom()
+	if c.action == "login" {
+		ticket, err := p.seal(loginTicket{Session: c.session, Expires: c.expires})
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"ticket": ticket, "options": options}, nil
+	}
 	key := rand.Text()
 	p.pending[key] = c
 	return map[string]any{"ticket": key, "options": options}, nil
@@ -251,6 +297,11 @@ func (p *portal) finish(r *http.Request, c challenge) (any, error) {
 	}
 	if credential.Authenticator.CloneWarning || !credential.Flags.UserVerified {
 		return nil, errDenied
+	}
+	if c.action == "login" {
+		// Base64 can spell one ticket in several ways, but its challenge is
+		// unique. Only a valid passkey gets here, so strangers cannot fill this.
+		p.used[c.session.Challenge] = c.expires
 	}
 	user := operator{ID: p.user.ID, Credentials: []webauthn.Credential{*credential}}
 	data, err := json.Marshal(user)
