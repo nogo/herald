@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -63,24 +64,34 @@ func (s server) git(ctx context.Context, args ...string) *exec.Cmd {
 	return c
 }
 
+var errTooLong = errors.New("input exceeds size limit")
+
+// capped collects what a command prints. A write past the limit fails, which
+// closes the output and so ends the command.
+type capped struct {
+	data  []byte
+	limit int64
+}
+
+func (c *capped) Write(p []byte) (int, error) {
+	if int64(len(c.data)+len(p)) > c.limit {
+		c.limit = -1 // what fits after a gap would look complete
+		return 0, errTooLong
+	}
+	c.data = append(c.data, p...)
+	return len(p), nil
+}
+
+// read returns what a command prints, up to limit bytes. A child of the command
+// can keep the output open after it, and must not hold the worker lock with that.
 func read(c *exec.Cmd, limit int64) (string, error) {
-	r, err := c.StdoutPipe()
-	if err != nil {
-		return "", err
+	out := capped{limit: limit}
+	c.Stdout, c.WaitDelay = &out, 2*time.Second
+	err := c.Run()
+	if out.limit < 0 {
+		return "", errTooLong
 	}
-	if err = c.Start(); err != nil {
-		return "", err
-	}
-	data, err := io.ReadAll(io.LimitReader(r, limit+1))
-	r.Close()
-	waitErr := c.Wait()
-	if int64(len(data)) > limit {
-		return "", errors.New("input exceeds size limit")
-	}
-	if err != nil {
-		return "", err
-	}
-	return string(data), waitErr
+	return string(out.data), err
 }
 
 func (s server) checkPush(ctx context.Context, r io.Reader) error {
